@@ -33,7 +33,7 @@ class LoopReleaseCardTest(LoopCase):
         results = [self.check(), self.check()]
 
         self.assertEqual(self.leases(), [])
-        self.assertEqual([self.card(1), self.card(2)], [("Todo", None, None)] * 2)
+        self.assertEqual([self.card(1), self.card(2)], [("Held", None, None), ("Todo", None, None)])
         self.assertEqual(self.card_records(*results), {1, 2})
 
     def test_a_needs_you_release_keeps_the_hold_stage_and_clears_the_rest(self):
@@ -64,7 +64,7 @@ class LoopReleaseCardTest(LoopCase):
 
         self.check()
 
-        self.assertEqual(self.card(), ("In Progress", "Coding", ROUTE))
+        self.assertEqual(self.card(), ("Active", "Coding", ROUTE))
         self.assertNotIn((1, "status", "Todo"), self.tracking.cards)
 
     def coding_round(self, head="a" * 40):
@@ -82,11 +82,11 @@ class LoopReleaseCardTest(LoopCase):
         with open_project(self.project.database) as store:
             return store.ticket_round(REPO, 1)
 
-    def fail_todo_once(self):
+    def fail_status_once(self, status):
         write, failed = self.tracking.write_card, []
 
         def flaky(repo, number, field, value):
-            if (field, value) == ("status", "Todo") and not failed:
+            if (field, value) == ("status", status) and not failed:
                 failed.append(number)
                 raise TrackingError("tracking API unavailable")
             write(repo, number, field, value)
@@ -94,12 +94,12 @@ class LoopReleaseCardTest(LoopCase):
         self.tracking.write_card = flaky
         return failed
 
-    def test_a_held_ticket_with_a_round_gets_its_card_requeued_after_a_failed_todo_write(self):
+    def test_a_held_ticket_with_a_round_gets_its_card_requeued_after_a_failed_status_write(self):
         ticket = working(1)
         ticket["labels"] = [{"name": "later"}]
         self.tracking.rows = [ticket]
         self.coding_round()
-        failed = self.fail_todo_once()
+        failed = self.fail_status_once("Held")
 
         first = self.check()
         second = self.check()
@@ -108,22 +108,22 @@ class LoopReleaseCardTest(LoopCase):
         self.assertIn(("release", "released: held"),
                       {(action["kind"], action["state"]) for action in first["actions"] + second["actions"]})
         self.check()
-        self.assertEqual(self.card(), ("Todo", None, None))
+        self.assertEqual(self.card(), ("Held", None, None))
         self.assertEqual(self.round().state, "coding")
 
-    def test_a_closed_issue_gets_its_card_requeued_after_a_failed_todo_write(self):
+    def test_a_closed_issue_gets_its_card_requeued_after_a_failed_status_write(self):
         ticket = working(1)
         ticket["state"] = "closed"
         self.tracking.rows = [ticket]
         self.open_lease(age=60)
-        failed = self.fail_todo_once()
+        failed = self.fail_status_once("Done")
 
         self.check()
 
         self.assertEqual((failed, self.leases(), self.card()[0]), ([1], [], "In Progress"))
         self.clock.now += 61
         self.check()
-        self.assertEqual(self.card(), ("Todo", None, None))
+        self.assertEqual(self.card(), ("Done", None, None))
 
     def test_a_closed_issue_whose_pr_merged_on_another_head_requeues_its_card_and_keeps_the_round_held(self):
         ticket = working(1)
@@ -138,11 +138,11 @@ class LoopReleaseCardTest(LoopCase):
         self.check()
 
         self.assertEqual(self.leases(), [])
-        self.assertEqual(self.card(), ("Todo", None, None))
+        self.assertEqual(self.card(), ("Done", None, None))
         self.assertEqual(self.round().blocked, MISMATCH)
-        self.assertNotIn((1, "status", "Done"), self.tracking.cards)
+        self.assertNotIn((1, "status", "Todo"), self.tracking.cards)
 
-    def test_a_mismatched_merge_whose_todo_write_keeps_failing_retries_only_from_the_idle_scan_backoff(self):
+    def test_a_mismatched_merge_whose_done_write_keeps_failing_retries_only_from_the_idle_scan_backoff(self):
         ticket = working(1)
         self.tracking.rows = [ticket]
         self.coding_round()
@@ -153,7 +153,7 @@ class LoopReleaseCardTest(LoopCase):
         write, attempts = self.tracking.write_card, []
 
         def failing(repo, number, field, value):
-            if (field, value) == ("status", "Todo"):
+            if (field, value) == ("status", "Done"):
                 attempts.append(number)
                 raise TrackingError("tracking API unavailable")
             write(repo, number, field, value)

@@ -21,3 +21,40 @@ class BoardTest(LoopCase):
             self.assertFalse([a for a in actions if a["kind"] in ("start", "restart", "resume_blocked")])
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_status_changes_once_per_transition(self):
+        active, blocked, parked, held, done, todo, pending = [row(i) for i in range(1, 8)]
+        self.tracking.rows = [active, blocked, parked, held, done, todo, pending]
+        self.open_lease(issue=1, age=60)
+        self.open_lease(issue=3, age=60)
+        self.open_lease(issue=7, age=60)
+        with open_project(self.project.database) as store:
+            lease = next(item for item in store.list_leases() if item.issue == 7)
+            store.complete_round(REPO, 7, dispatch=lease.session.dispatch, terminal=lease.session.terminal,
+                                 branch="task/a", worktree="/saved", pushed="a" * 40)
+        blocked["blocked_by"] = [{"number": 1, "state": "OPEN"}]
+        parked["card"]["step"] = {"text": "Waiting on: operator"}
+        held["labels"] = [{"name": "held"}]
+        done["state"] = "closed"
+        todo["milestone"] = None
+        todo["card"]["status"]["name"] = "Blocked"
+        self.check()
+        self.check()
+        self.assertCountEqual([(n, value) for n, field, value in self.tracking.cards if field == "status"],
+                              [(1, "Active"), (2, "Blocked"), (3, "Waiting"), (4, "Held"),
+                               (5, "Done"), (6, "Todo"), (7, "Active")])
+
+    def test_replacing_and_clearing_wait_reasons_preserves_other_labels(self):
+        self.open_lease(age=60)
+        ticket = self.tracking.rows[0]
+        ticket["labels"] = [{"name": name} for name in ("keep", "wait:old", "wait:host", "tier:hard")]
+        for detail, reason in (("operator", "operator"), ("host down", "host"), ("mac unavailable", "host"),
+                               ("ci", "ci"), ("issue:2", "ticket"), ("ticket:4", "ticket"),
+                               ("recurrence of crash", "evidence"), ("traced CI failure", "evidence"), (None, None)):
+            ticket["card"]["step"] = {"text": f"Waiting on: {detail}" if detail else "Working"}
+            self.check()
+            self.assertEqual(ticket["card"]["status"]["name"], "Waiting" if reason else "Active")
+            expected = {"keep", "tier:normal", "kind:backend"}
+            if reason:
+                expected.add("wait:" + reason)
+            self.assertEqual({label["name"] for label in ticket["labels"]}, expected)

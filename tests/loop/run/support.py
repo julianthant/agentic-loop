@@ -77,6 +77,11 @@ class FakeTracking:
     def issues_by_prefix(self, repo, prefix):
         return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]
 
+    def write_labels(self, repo, number, add, remove):
+        ticket = self.issue(repo, number)
+        labels = {item["name"] for item in ticket.get("labels", [])}
+        ticket["labels"] = [{"name": name} for name in sorted((labels | add) - remove)]
+
     def write_card(self, repo, number, field, value):
         self.cards.append((number, field, value))
         for row in self.rows:

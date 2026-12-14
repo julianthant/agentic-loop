@@ -82,7 +82,7 @@ class MachineReloadTest(LoopCase):
             self.jobs.wait(5)
             self.assertFalse(still_running["paused"])
             self.assertTrue(still_running["config_error"])
-            self.assertIn((4, "status", "In Progress"), self.tracking.cards)
+            self.assertIn((4, "status", "Active"), self.tracking.cards)
 
         with patch("fleet.loop.run.check_accounts") as read_usage:
             self.run_checks(checks)

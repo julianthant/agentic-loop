@@ -16,7 +16,7 @@ class ControlsTest(ControlsCase):
                          (7, "coder", SOL, "normal"))
         self.assertEqual(json.loads(out)["route"], SOL)
         claim, *writes = self.tracking.cards
-        self.assertEqual(writes, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "In Progress")])
+        self.assertEqual(writes, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "Active")])
         self.assertEqual(claim[:2], (7, "agent"))
         token, host, route, _ = read_claim(claim[2])
         self.assertEqual((len(token), host, route), (12, lease.session.host, SOL))

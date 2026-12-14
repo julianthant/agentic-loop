@@ -68,6 +68,7 @@ class ReadingTracking(Tracking):
 class BusyHandlersTest(TestCase):
     def serve(self, tracking):
         server = make_server(("127.0.0.1", 0), tracking, token=TOKEN)
+        server.daemon_threads = False
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)

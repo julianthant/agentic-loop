@@ -116,3 +116,28 @@ class FileEvidenceTest(BaseRedCase):
         self.suite(self.common, FILE)
         self.red_task()
         self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_static_annotation_on_a_test_file_is_not_a_failing_test(self):
+        self.suite(self.common, FILE)
+        self.job_rows[TASK_RUN] = [job("lint", "failure")]
+        self.tracking.ci_errors = lambda repo, sha, cursor=None: {"jobs": [
+            {"run_id": TASK_RUN, "name": "lint", "errors": [f"{FILE}:10: unused import"]}]}
+        self.red_task()
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_workflow_base_does_not_use_suite_fallback_on_coder_round(self):
+        self.suite(self.common, FILE)
+        self.red_task(self.base_run())
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_partial_error_read_cannot_prove_the_only_failure(self):
+        self.suite(self.common, FILE)
+        self.tracking.ci_errors = lambda repo, sha, cursor=None: {"jobs": [
+            {"run_id": TASK_RUN, "name": "checks", "errors": [f"FAIL {FILE}"], "error": "log incomplete"}]}
+        self.red_task()
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_newer_green_run_supersedes_peer_red(self):
+        first = self.peer(103)
+        self.red_task(first, self.peer(104), first | {"id": 105, "run_number": 105, "conclusion": "success"})
+        self.assertEqual(self.ticket().ci_rounds, 1)

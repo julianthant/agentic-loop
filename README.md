@@ -188,7 +188,7 @@ environment, so set those in the shell profile.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
 - `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.
+  state `Queued`, Status `Todo`, with no agent route, hold or leftover claim. Rerunning the same request resumes or replays it.
   `fleet settle-round <n> --reason <text>` (orchestrator only) ends a closed ticket's round held because its PR merged on a different head or base. Inspect the merge first: the command drops the round, records the reason in the event log and runs the post-merge cleanup, which removes the task worktree and branch at the handed-off head. It prints the resources it `kept`, and the loop retries a cleanup that failed. It refuses an open issue, a round without that hold, and a round whose PR is still open.
 - `fleet force-land <n> --reason "<public reason>"` lets an authenticated operator bypass required checks for one unleased ticket. It requires GitHub admin access and admin enforcement off for the base branch. See [operator setup and retries](docs/force-land.md).
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
@@ -267,8 +267,8 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
-- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
-  `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
+- Release: close a held or non-work ticket's coder session, delete its lease and requeue its card: Status `Todo`, no Agent, no Agent state (a `Needs you` hold stays). The next check reports `released: held` and a `card` action, and
+  requeues any In Progress card with no lease, round or start in flight. A ticket closed without a merge gets the same card and keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous

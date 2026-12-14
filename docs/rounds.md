@@ -386,9 +386,9 @@ Each issue POST charges the UTC day at the time of the write. A create with an
 uncertain reply keeps its charge for that day and is checked for an existing Bug
 before retrying.
 
-A run rejected at admission writes no Bug or comment. Fleet wakes the
-orchestrator through the same terminal lookup used for red staging CI and
-includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
+
+When the newest `[full_suite].not_run_escalation` runs (default 3) are all `not run`, Fleet sends the registered orchestrator one escalation naming the streak length, the latest run's reason, run ID and SHA. A completed run ends the streak; the next streak escalates again.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
 healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 

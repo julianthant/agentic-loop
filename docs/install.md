@@ -14,6 +14,6 @@
   check has run, it opens one Orca tab titled `fleet loop` running `fleet loop` for the served
   roots, and records that outage so it opens no second tab for it. A failed open is retried.
 - The service lists each staging or production branch whose newest finished run failed, and sends
-  the orchestrator's Orca tab (titled `orchestrator`) one message per red run. A rerun of the
+  the registered orchestrator terminal (or else a tab titled `orchestrator`) one message per red run. A rerun of the
   same run sends nothing. A green run on the branch takes it off the list. The list and the wakes
   are kept in the machine's `accounts.sqlite3` with the other checks.

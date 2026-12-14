@@ -9,10 +9,14 @@ EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml
 
 
 class ProjectConfigTest(unittest.TestCase):
-    def load(self, text):
+    def load(self, text, workflows=()):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "fleet.toml").write_text(text)
+            if workflows:
+                (root / ".github" / "workflows").mkdir(parents=True)
+            for name in workflows:
+                (root / ".github" / "workflows" / name).write_text("on: pull_request\n")
             return load_project(root)
 
     def test_example_file_loads(self):
@@ -97,6 +101,21 @@ class ProjectConfigTest(unittest.TestCase):
         for bad in ("", 'host = "elsewhere"', "host = 1"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "custody.window.host"):
                 self.load(EXAMPLE + f"\n[custody.window]\n{bad}\n")
+
+    def test_release_workflow_may_name_several_workflow_files(self):
+        files = ("staging.yml", "production.yaml", "codeql.yml")
+        text = EXAMPLE.replace('release_workflow = "release.yml"',
+                               'release_workflow = ["staging.yml", "production.yaml", "codeql.yml"]')
+        self.assertEqual(self.load(text, files)["release_workflow"], list(files))
+        self.assertEqual(self.load(EXAMPLE)["release_workflow"], "release.yml")
+
+    def test_release_workflow_list_refuses_partial_unknown_or_repeated_names(self):
+        files = ("staging.yml", "codeql.yml")
+        for bad in ('[]', '["Staging"]', '["staging"]', '["workflows/staging.yml"]', '["missing.yml"]',
+                    '["staging.yml", "staging.yml"]', '["staging.yml", 1]', "1"):
+            text = EXAMPLE.replace('release_workflow = "release.yml"', f"release_workflow = {bad}")
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "'release_workflow'"):
+                self.load(text, files)
 
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):

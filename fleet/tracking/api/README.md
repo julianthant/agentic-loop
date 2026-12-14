@@ -14,8 +14,10 @@ serve checks the whole file against one schema and installs it only as an answer
 and until it has good data for a source, reads of that source answer from the cache with the original fetch
 time and `restored: true`, so `age_seconds` and `stale` stay true. Ordinary issue and lease reads then need no
 GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes cached
-comments reports the older fetch time and is stale when either part is. A missing, unreadable, other-version or
-schema-violating file logs one `tracking snapshot … unusable` line and starts cold with nothing restored.
+comments reports the older fetch time and is stale when either part is; issue and list reads that use restored
+details or comments report their fetch time and `restored: true`. Once the poll confirms a source, its cached
+answer is dropped for good. A missing, unreadable, other-version or
+schema-violating file, or one whose details do not match its issue list, logs one `tracking snapshot … unusable` line and starts cold with nothing restored.
 
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
 A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send

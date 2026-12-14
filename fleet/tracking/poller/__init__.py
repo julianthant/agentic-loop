@@ -312,6 +312,7 @@ class Poller:
                     project.issue_observation = object()
                 project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
+                project.retire(issues=issues, issue_details=detail_sample, comments=discussions)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
                             and (number not in issues.data

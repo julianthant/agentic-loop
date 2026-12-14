@@ -81,6 +81,11 @@ class ProjectPoll:
         used, mark = self.answer(name, sample)
         return view(replace(used, error=sample.error), now) | mark
 
+    def retire(self, **samples):
+        for name, sample in samples.items():
+            if sample.last_good_at is not None:
+                self.answers.pop(name, None)
+
     def discussion(self):
         with self.state_lock:
             return self.answer("comments", self.discussions)[0]
@@ -92,9 +97,13 @@ class ProjectPoll:
             pending = self.card_requests.get(number, 0)
             discussions = self.discussions
         sources = {name: self._answered(name, sample, now) for name, sample in samples.items()}
+        discussions, mark = self.answer("comments", discussions)
+        if sources["issues"]["data"] is not None:
+            for other in (sources["issue_details"], discussions.status(now) | mark):
+                if other.get("restored"):
+                    sources["issues"] = with_oldest(sources["issues"], other)
         if number is None:
             return sources
-        discussions, mark = self.answer("comments", discussions)
         if discussions.data is not None and not discussions.error:
             sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now) | mark
         return sources, observation, pending

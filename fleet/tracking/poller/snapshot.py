@@ -21,7 +21,11 @@ def fail(path, expected):
 
 
 def number(value, path):
-    if not isinstance(value, Real) or isinstance(value, bool) or not isfinite(value):
+    try:
+        usable = isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
+    except OverflowError:
+        usable = False
+    if not usable:
         fail(path, "a number")
 
 
@@ -140,8 +144,8 @@ def parse(payload, repository):
     if (len(issues) != len(raw["issues"]["data"]) or len(details) != len(raw["issue_details"]["data"])
             or len(comments) != len(raw["comments"]["data"])):
         raise SnapshotError("an issue number repeats")
-    if not details.keys() <= issues.keys():
-        raise SnapshotError("issue details name an issue outside the list")
+    if details.keys() != issues.keys():
+        raise SnapshotError("issue details do not match the issue list")
     return {"issues": (issues, raw["issues"]["last_good_at"]),
             "issue_details": (details, raw["issue_details"]["last_good_at"]),
             "comments": (comments, raw["comments"]["last_good_at"])}

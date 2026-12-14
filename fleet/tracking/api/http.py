@@ -35,7 +35,7 @@ JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
+           "issues": {"repo", "number", "fresh", "comments"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
            "outcomes": {"repo", "since"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
@@ -334,6 +334,14 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             fresh = "fresh" in params
             if fresh and (route != "issues" or params["fresh"] != "1" or raw_number is None):
                 raise APIError(400, "Expected fresh=1 with an issue number")
+            if route == "issues" and "comments" in params:
+                if params["comments"] != "1" or raw_number is None:
+                    raise APIError(400, "Expected comments=1 with an issue number")
+                tracking.project(repo)
+                number = issue_number(raw_number)
+                return self.send_json(tracking.poller.issue_flights.read(
+                    (repo, number, "comments"), lambda: tracking.poller.comments(repo, number),
+                    fresh=True, deadline=self.issue_deadline))
             if route == "issues" and raw_number is not None:
                 caller = "issues"
                 if fresh:

@@ -11,7 +11,7 @@ from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refus
 from fleet.loop.run.ownership import guarded_close
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
-from fleet.orca.launch import launched, listing_absent
+from fleet.orca.launch import launched, listing_absent, local_execution_host
 from fleet.store import open_project, seats
 from fleet.store.verdicts import legacy_verdicts
 
@@ -97,7 +97,7 @@ def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner, local_host
         if not known.get("worktree"):
             return False
         listing = orca.call("terminal", "list", "--worktree", f"path:{known['worktree']}", "--limit", "1000")
-        execution = known["execution_host"] or ("local" if host == local_host else None)
+        execution = known["execution_host"] or local_execution_host(host, local_host)
         if not listing_absent(listing, terminal, known["pane"], execution, dispatch,
                               require_identity=True, pane_identity=True):
             return False

@@ -11,6 +11,7 @@ from unittest import mock
 
 from fleet.cli import install
 from fleet.github.checkout import git
+from tests.config import write_workflows
 
 PROJECT = """repository = "example-org/example-app"
 board = 1
@@ -33,6 +34,7 @@ class InstallTest(unittest.TestCase):
         self.home = self.dir / "home"
         self.root = self.dir / "app"
         self.root.mkdir()
+        write_workflows(self.root, "release.yml")
         (self.root / "fleet.toml").write_text(PROJECT)
         self.environ = {"PATH": "/opt/tools/bin:/usr/bin", "FLEET_CONFIG_DIR": str(self.dir / "config")}
 

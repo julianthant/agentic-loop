@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.loop.mail.settle import settle_by_hand
+from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import LoopCase, REPO, ROUTE, row
@@ -77,6 +78,38 @@ class ParkedWaitBackstopTest(RoundCase):
         self.settle()
         self.check()
         self.assertEqual(self.subjects(), [f"#1 {reason}"])
+
+    def test_a_settled_dependency_wait_holds_through_a_missing_sample_and_a_changed_unresolved_list(self):
+        reason = "Waiting on: ticket:other/project#4, ticket:unknown/project#3"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        resolved = {}
+        fresh_issue = self.tracking.fresh_issue
+
+        def lookup(repo, number):
+            if (repo, number) in resolved:
+                return row(number, status="In Progress") | {"state": resolved[repo, number]}
+            if repo in ("other/project", "unknown/project"):
+                raise TrackingError(f"no fresh issues for {repo}")
+            return fresh_issue(repo, number)
+
+        def restart_checks():
+            self.loop._blocker_samples.clear()
+            for _ in range(2):
+                self.check()
+                self.assertEqual(self.subjects(), [])
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
+            self.check()
+            self.check()
+            self.assertEqual(self.subjects(), [f"#1 {reason} (unresolved: other/project#4, unknown/project#3)"])
+            settled = self.settle()
+            restart_checks()
+            resolved["other/project", 4] = "open"
+            restart_checks()
+            self.clock.now += SETTLED_WAIT_SECONDS
+            self.check()
+            self.check()
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [settled.message_id])
 
 
 class LeasedStepWaitBackstopTest(LoopCase):

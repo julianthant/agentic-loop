@@ -9,6 +9,7 @@ from time import monotonic
 from unittest import TestCase
 from urllib.request import urlopen
 
+from fleet.loop.decide import HOLD_LABEL
 from fleet.loop.run.inputs import TIMEOUT, TrackingClient, TrackingError
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.poller import STALE_AFTER, Poller, Response
@@ -53,6 +54,34 @@ class CommentFailureGitHub(FakeGitHub):
             self.rest_calls.append((path, etag))
             return Response(500, {}, {})
         return super().rest(path, None, deadline)
+
+
+class FailingDetails(FakeGitHub):
+    def graphql(self, query, variables):
+        if "query IssueDetails" in query:
+            self.graph_calls.append(variables)
+            return Response(503, {}, {})
+        return super().graphql(query, variables)
+
+
+class LaterGitHub(CommentFailureGitHub):
+    def __init__(self, comment="A comment"):
+        super().__init__()
+        self.comment = comment
+
+    def rest(self, path, etag, deadline=None):
+        if "/issues?" in path:
+            self.rest_calls.append((path, etag))
+            return Response(200, {}, [{"number": 7, "node_id": "issue", "body": "Open issue",
+                                       "labels": [{"name": HOLD_LABEL}]}])
+        if "/issues/comments?" in path and not self.comments_fail:
+            self.rest_calls.append((path, etag))
+            return Response(200, {}, [{"id": 12, "body": self.comment,
+                                       "issue_url": "https://api.github.com/repos/team/project/issues/7"}])
+        if "/issues/7/comments?" in path:
+            self.rest_calls.append((path, etag))
+            return Response(200, {}, [{"id": 12, "body": self.comment}])
+        return super().rest(path, etag, deadline)
 
 
 class WarmRestartTest(TestCase):
@@ -170,6 +199,8 @@ class WarmRestartTest(TestCase):
             "saved card revision": detail("card_revision", 1),
             "comment without body": comment("body", None),
             "text comment id": comment("id", "12"),
+            "unrepresentable fetch time": changed(lambda copy: copy["issues"].__setitem__("last_good_at", 10 ** 400)),
+            "issues without details": changed(lambda copy: copy["issue_details"].__setitem__("data", [])),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -294,13 +325,6 @@ class WarmRestartTest(TestCase):
         self.assertEqual(listed["card"]["stage"], {"name": "Reviewing"})
 
     def test_failed_detail_batch_after_a_restart_keeps_the_saved_checkpoint(self):
-        class FailingDetails(FakeGitHub):
-            def graphql(self, query, variables):
-                if "query IssueDetails" in query:
-                    self.graph_calls.append(variables)
-                    return Response(503, {}, {})
-                return super().graphql(query, variables)
-
         self.warm()
         poller, _ = self.start(FailingDetails())
         poller.poll(REPO)
@@ -314,3 +338,45 @@ class WarmRestartTest(TestCase):
         leases, _ = self.get(url, f"/api/leases?repo={REPO}&number=7")
         self.assertEqual(leases, [])
         self.assertEqual((github.rest_calls, github.graph_calls), ([], []))
+
+    def test_live_issues_with_restored_details_report_the_details_age(self):
+        self.warm()
+        poller, url = self.start(FailingDetails())
+        poller.poll(REPO)
+        issue, _ = self.get(url, f"/api/issues?repo={REPO}&number=7")
+        self.assertEqual((issue["age_seconds"], issue["stale"], issue.get("restored")), (300, True, True))
+        listed, _ = self.get(url, f"/api/issues?repo={REPO}")
+        self.assertEqual((listed["age_seconds"], listed["stale"], listed.get("restored")), (300, True, True))
+        client = TrackingClient(url)
+        for call in (lambda: client.issue(REPO, 7), lambda: client.issues(REPO)):
+            with self.assertRaisesRegex(TrackingError, "no fresh issues"):
+                call()
+
+    def test_list_batch_from_restored_comments_reports_their_age(self):
+        poller, _ = self.start(LaterGitHub())
+        poller.poll(REPO)
+        self.now = 400
+        github = LaterGitHub()
+        github.comments_fail = True
+        poller, url = self.start(github)
+        poller.poll(REPO)
+        listed, _ = self.get(url, f"/api/issues?repo={REPO}")
+        self.assertEqual([row["number"] for row in listed["data"]], [7])
+        self.assertEqual((listed["age_seconds"], listed["stale"], listed.get("restored")), (300, True, True))
+        with self.assertRaisesRegex(TrackingError, "no fresh issues"):
+            TrackingClient(url).issues(REPO)
+
+    def test_confirmed_comments_retire_the_restored_answer(self):
+        poller, _ = self.start(LaterGitHub())
+        poller.poll(REPO)
+        self.now = 400
+        github = LaterGitHub("New ruling")
+        poller, url = self.start(github)
+        poller.poll(REPO)
+        self.now = 412
+        github.comments_fail = True
+        poller.poll(REPO)
+        self.assertNotIn("A comment", json.dumps(poller.cached_comments(REPO, 7)))
+        issue, _ = self.get(url, f"/api/issues?repo={REPO}&number=7")
+        self.assertEqual([row["body"] for row in issue["data"]["comments"]], ["New ruling"])
+        self.assertNotIn("restored", issue)

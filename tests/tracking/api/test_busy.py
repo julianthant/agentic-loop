@@ -160,7 +160,7 @@ class StatusCopiesTest(TestCase):
         directory = Path(self.enterContext(TemporaryDirectory()))
         tracking = Tracking({REPO: Project(directory / "project.sqlite3")}, poller)
 
-        with mock.patch("fleet.tracking.poller.deepcopy", side_effect=AssertionError("copied poller data")):
+        with mock.patch("fleet.tracking.poller.project.deepcopy", side_effect=AssertionError("copied poller data")):
             status = tracking.status()
 
         sources = status["sources"][REPO]

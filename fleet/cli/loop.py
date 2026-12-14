@@ -11,6 +11,8 @@ from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
 from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
+from fleet.orca.launch import LOCAL_EXECUTION_HOST
+from fleet.store.seat_schema import backfill_execution_host
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.tracking.supervise.code import CODE_ROOT, checkout_head, record_loop_start, stale_loop_notice
 
@@ -68,6 +70,7 @@ def run(args):
     orcas[local_host] = local
     accounts = AccountsStore(directory / "accounts.sqlite3")
     try:
+        accounts.reservations(backfill_execution_host, local_host, LOCAL_EXECUTION_HOST)
         run_id = bind(local, handle, accounts)
     except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
         log(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)

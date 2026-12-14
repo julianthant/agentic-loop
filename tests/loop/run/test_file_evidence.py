@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from fleet.store.runs import record_run
 
 from .test_landing_base_red import BaseRedCase, TASK_RUN, job
@@ -155,3 +157,16 @@ class FileEvidenceTest(BaseRedCase):
         self.common = self.base
         self.red_task(self.peer(103), self.peer(104))
         self.assert_parked("ci_failed")
+
+    def test_unproven_landing_failure_retries_without_reading_required_checks(self):
+        self.errors[TASK_RUN] = ["AssertionError: expected the saved value"]
+        with patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [])) as checks:
+            self.red_landing()
+        checks.assert_not_called()
+        self.assertEqual((len(self.coders()), self.ticket().ci_rounds), (1, 1))
+
+    def test_unmatched_required_check_still_vetoes_suite_proof(self):
+        self.suite(self.common, FILE)
+        with self.required(("PR metadata", "CI", "fail")):
+            self.red_landing()
+        self.assertEqual((len(self.coders()), self.ticket().ci_rounds), (1, 1))

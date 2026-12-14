@@ -9,7 +9,7 @@ EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml
 
 
 class ProjectConfigTest(unittest.TestCase):
-    def load(self, text, workflows=()):
+    def load(self, text, workflows=("release.yml",)):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "fleet.toml").write_text(text)
@@ -109,9 +109,13 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(self.load(text, files)["release_workflow"], list(files))
         self.assertEqual(self.load(EXAMPLE)["release_workflow"], "release.yml")
 
-    def test_release_workflow_list_refuses_partial_unknown_or_repeated_names(self):
+        single = EXAMPLE.replace('"release.yml"', '["release.yml"]')
+        self.assertEqual(self.load(single)["release_workflow"], ["release.yml"])
+
+    def test_release_workflow_refuses_partial_unknown_or_repeated_names(self):
         files = ("staging.yml", "codeql.yml")
-        for bad in ('[]', '["Staging"]', '["staging"]', '["workflows/staging.yml"]', '["missing.yml"]',
+        for bad in ('"staging"', '"missing.yml"', '""', '"workflows/staging.yml"', '[]',
+                    '["Staging"]', '["staging"]', '["workflows/staging.yml"]', '["missing.yml"]',
                     '["staging.yml", "staging.yml"]', '["staging.yml", 1]', "1"):
             text = EXAMPLE.replace('release_workflow = "release.yml"', f"release_workflow = {bad}")
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "'release_workflow'"):

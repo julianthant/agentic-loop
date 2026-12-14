@@ -43,8 +43,21 @@ class ReleaseRunsTest(unittest.TestCase):
                          for fields in ({"branch": "main"}, {"branch": "staging"}, {"event": "pull_request"})]
         self.assertEqual(self.workflow_paths(), sorted(expected))
 
+    def test_release_pull_after_a_full_page_of_development_runs(self):
+        endpoint = f"{self.root}/codeql.yml/runs?per_page=100&page="
+        development = [{"id": n, "pull_requests": [{"number": n, "base": {"ref": "development"}}]}
+                       for n in range(1, 101)]
+        release = {"id": 101, "event": "pull_request", "head_branch": "feature", "conclusion": "failure",
+                   "pull_requests": [{"number": 101, "base": {"ref": "staging"}}]}
+        self.github.serve(endpoint + "1&event=pull_request", {"workflow_runs": development}, '"first"')
+        self.github.serve(endpoint + "2&event=pull_request", {"workflow_runs": [release]}, '"second"')
+        self.assertEqual(self.runs(["staging.yml", "codeql.yml"]), {101: release})
+
     def test_one_named_workflow_keeps_the_branch_reads_alone(self):
-        self.runs("release.yml")
-        self.assertEqual(self.workflow_paths(), sorted(
-            f"{self.root}/release.yml/runs?" + urlencode({"per_page": 100, "page": 1, "branch": branch})
-            for branch in ("staging", "main")))
+        for setting in ("release.yml", ["release.yml"]):
+            with self.subTest(setting=setting):
+                self.github.rest_calls.clear()
+                self.runs(setting)
+                self.assertEqual(self.workflow_paths(), sorted(
+                    f"{self.root}/release.yml/runs?" + urlencode({"per_page": 100, "page": 1, "branch": branch})
+                    for branch in ("staging", "main")))

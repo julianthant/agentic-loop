@@ -50,7 +50,22 @@ class ReleasePullWakeTest(support.ReleaseWakeTest):
         self.assertEqual(self.wakes(), [])
 
     def test_one_named_workflow_ignores_pull_request_runs(self):
-        self.supervisor.projects = [support.PROJECTS[0] | {"release_workflow": "codeql.yml"}]
         self.poller.runs = {1: pull_run(1, "codeql.yml", "failure")}
+        for setting in ("codeql.yml", ["codeql.yml"]):
+            with self.subTest(setting=setting):
+                self.supervisor.projects = [support.PROJECTS[0] | {"release_workflow": setting}]
+                self.tick()
+                self.assertEqual(self.wakes(), [])
+
+    def test_only_historical_pull_wakes_are_capped(self):
+        workflows = ["staging.yml", "codeql.yml", "production.yml"]
+        self.supervisor.projects = [support.PROJECTS[0] | {"release_workflow": workflows}]
+        self.poller.runs = {n: pull_run(n, workflows[n % 3], "failure", pull=n) for n in range(1, 202)}
         self.tick()
-        self.assertEqual(self.wakes(), [])
+        self.assertEqual(len(self.wakes()), 201)
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.wakes()), 201)
+        self.poller.runs.clear()
+        self.tick()
+        self.assertEqual(len(self.accounts.check_state("release_ci")["result"]["pull_woken"]), 200)

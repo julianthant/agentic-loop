@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.cli import main
+from tests.config import write_workflows
 
 
 class ServeCommandTest(TestCase):
@@ -32,6 +33,7 @@ checkout = "checkout"
 """
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
+            write_workflows(root, "release.yml")
             (root / "fleet.toml").write_text(config)
             (root / ".gitignore").write_text("roadmap/\n")
             error = io.StringIO()

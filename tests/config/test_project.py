@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fleet.config import ConfigError, load_project
 from fleet.config.project import REQUIRED
+from tests.config import write_workflows
 
 EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml").read_text()
 
@@ -13,10 +14,7 @@ class ProjectConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "fleet.toml").write_text(text)
-            if workflows:
-                (root / ".github" / "workflows").mkdir(parents=True)
-            for name in workflows:
-                (root / ".github" / "workflows" / name).write_text("on: pull_request\n")
+            write_workflows(root, *workflows)
             return load_project(root)
 
     def test_example_file_loads(self):

@@ -26,6 +26,7 @@ from fleet.orca import OrcaError
 from fleet.orca.adapter import _read_receipt
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
+from tests.config import write_workflows
 
 REPO = "example-org/example-app"
 SUITE = """import json, os, random, string, sys, time
@@ -52,7 +53,6 @@ Path(os.environ["FLEET_RESULT_FILE"]).write_text(json.dumps(
 sys.exit(1 if red or mode == "large" else 0)
 """
 
-
 class LocalHost:
     def __init__(self):
         self.down = False
@@ -73,7 +73,6 @@ class LocalHost:
         lines = [f"nonce {chunk}" for chunk in chunks] + [f"nonce END 0 {hashlib.sha256(data).hexdigest()}"]
         return _read_receipt(lines[-5000:], "nonce")
 
-
 class RunnerFixture(TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -88,6 +87,7 @@ class RunnerFixture(TestCase):
         (self.origin / "suite.py").write_text(SUITE)
         self.heads = {}
         self.git(self.dir, "clone", "-q", str(self.commit("green")[1]), "checkout")
+        write_workflows(self.dir, "ci.yml")
         self.write_config(self.dir / "checkout")
         database = self.dir / "project.sqlite3"
         tracking = Tracking({REPO: TrackedProject(database)}, FakePoller(), accounts_database=self.dir / "accounts.sqlite3")

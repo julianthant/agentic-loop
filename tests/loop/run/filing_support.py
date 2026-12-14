@@ -40,6 +40,10 @@ class Board(FakeGh):
             lost, self.lose_comment = self.lose_comment, False
             return self.reply(1, {"message": "reply lost"}) if lost else reply
         self.calls.append((f"{method} {path}", body))
+        if added := re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/labels", path):
+            number = int(added[1])
+            self.labels[number] = sorted({*self.labels.get(number, []), *body["labels"]})
+            return self.reply(0, [{"name": name} for name in self.labels[number]])
         if "/labels" in path:
             if method == "POST":
                 self.repository_labels.add(body["name"])
@@ -187,7 +191,8 @@ class FilingFixture(TestCase):
         self.gh.fail = set()
 
     def label_writes(self):
-        return [name for name, _ in self.gh.calls if name.startswith("PATCH")]
+        return [name for name, _ in self.gh.calls
+                if name.startswith("PATCH") or re.fullmatch(r"POST .*/issues/\d+/labels", name)]
 
     def commit_files(self, paths):
         for path in paths:

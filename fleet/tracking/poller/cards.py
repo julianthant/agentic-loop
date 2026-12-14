@@ -16,6 +16,7 @@ query CardProbe($owner: String!, $board: Int!) {
 }
 """
 PAGES = 10
+PAGES_PER_CYCLE = 2
 NEXT = re.compile(r'<([^<>]+)>;\s*rel="next"')
 
 
@@ -29,6 +30,7 @@ class CardScan:
         self._quota = quota
         self._endpoint = None
         self._pages = {}
+        self._pending = None
         self._stamps = None
         self._updated = None
         self._reconcile_at = 0
@@ -43,16 +45,23 @@ class CardScan:
 
     def changed(self, start):
         """Issue numbers whose card was added, edited or removed since the last scan; none on the first."""
+        if self._pending is None:
+            try:
+                updated = self._probe()
+            except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+                updated = None
+            if updated and updated == self._updated and start < self._reconcile_at:
+                return set()
+            self._pending = updated, {}, {}
+        updated, pages, stamps = self._pending
         try:
-            updated = self._probe()
+            if not self._read(pages, stamps):
+                return set()
         except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
-            updated = None
-        if updated and updated == self._updated and start < self._reconcile_at:
+            self._pending = None
             return set()
-        try:
-            stamps = self._read()
-        except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
-            return set()
+        self._pending = None
+        self._pages = pages
         self._updated = updated
         self._reconcile_at = start + RECONCILE
         before, self._stamps = self._stamps, stamps
@@ -63,7 +72,7 @@ class CardScan:
     def _request(self, path, tag=None):
         return self._quota.request("rest", "card_scan", lambda: self._transport.rest(path, tag))
 
-    def _read(self):
+    def _read(self, pages, stamps):
         if self._endpoint is None:
             owner = self._request(f"/users/{self._owner}")
             if owner.status != 200 or not isinstance(owner.data, dict):
@@ -74,8 +83,9 @@ class CardScan:
             self._endpoint = f"/{kind}/{self._owner}/projectsV2/{self._board}/items"
 
         params = {"per_page": 100, "q": f"repo:{self._repository} is:issue"}
-        pages, stamps = {}, {}
-        for _ in range(PAGES):
+        if pages:
+            params["after"] = next(reversed(pages.values()))[2]
+        for _ in range(PAGES_PER_CYCLE):
             path = f"{self._endpoint}?{urlencode(params)}"
             if path in pages:
                 raise PollUnavailable("GitHub project items did not advance the cursor")
@@ -83,10 +93,11 @@ class CardScan:
             _, batch, cursor = pages[path]
             stamps.update(batch)
             if cursor is None:
-                self._pages = pages
-                return stamps
+                return True
             params["after"] = cursor
-        raise PollUnavailable("GitHub Project has more cards than one scan reads")
+            if len(pages) >= PAGES:
+                raise PollUnavailable("GitHub Project has more cards than one scan reads")
+        return False
 
     def _page(self, path):
         cached = self._pages.get(path)

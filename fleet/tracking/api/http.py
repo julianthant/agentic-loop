@@ -140,7 +140,7 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
 
         def send_sample(self, sample, *, scheduled=False):
             if isinstance(sample, dict) and "budget" in sample and (not scheduled or sample["stale"]):
-                raise BudgetReached(sample["budget"], sample["retry_at"])
+                return self.send_json(sample, 503, sample["error"])
             self.send_json(sample)
 
         def send_file(self, file):

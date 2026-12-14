@@ -75,3 +75,44 @@ class SlowPollTest(TestCase):
         self.assertFalse(runner.is_alive())
         for repo in (*peers, self.repo):
             self.assertFalse(poller.sources(repo)["issues"]["stale"])
+
+    def test_loop_checks_during_repeated_warm_polls_see_all_200_issues(self):
+        poller = Poller([PROJECT], self.github, clock=self.clock)
+        poller.poll()
+        rest = self.github.rest
+        checks = []
+
+        def slow(path, tag, deadline=None):
+            if "/issues/1/dependencies/" in path:
+                self.clock.now += 14
+                sample = poller.snapshot(self.repo)["issues"]
+                checks.append((sample["age_seconds"], len(sample["data"]), sample["error"]))
+            return rest(path, tag, deadline)
+
+        self.github.rest = slow
+        for _ in range(4):
+            self.clock.now += 3
+            poller.poll()
+        self.assertEqual(checks, [(17, 200, None)] * 4)
+
+    def test_failed_recheck_does_not_renew_the_old_list(self):
+        poller = Poller([PROJECT], self.github, clock=self.clock)
+        poller.poll()
+        before = poller.snapshot(self.repo)["issues"]
+        rest = self.github.rest
+        self.clock.now += 3
+
+        def slow(path, tag, deadline=None):
+            if "/issues/1/dependencies/" in path:
+                self.clock.now += 45
+            if "/issues?" in path and "since=" in path and self.clock.now > before["last_good_at"] + 30:
+                return Response(503, {}, None)
+            return rest(path, tag, deadline)
+
+        self.github.rest = slow
+        poller.poll()
+        failed = poller.snapshot(self.repo)["issues"]
+        self.assertEqual(failed["last_good_at"], before["last_good_at"])
+        self.assertEqual(failed["data"], before["data"])
+        self.assertTrue(failed["error"])
+        self.assertTrue(failed["stale"])

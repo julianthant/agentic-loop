@@ -1,183 +1,160 @@
 import json
 import os
 import sys
+from math import isfinite
 from numbers import Real
 from tempfile import NamedTemporaryFile
 
 NAME = "tracking-snapshot.json"
-VERSION = 1
+VERSION = 2
 SAVE_EVERY = 30
-PAIRS, TUPLE = "__pairs__", "__tuple__"
+ANSWERS = ("issues", "issue_details", "comments")
+PROCESS_LOCAL = ("card_revision", "detail_poll_start")
 
 
 class SnapshotError(ValueError):
     pass
 
 
-def encode(value):
-    if isinstance(value, dict):
-        if all(isinstance(key, str) for key in value) and not {PAIRS, TUPLE} & value.keys():
-            return {key: encode(item) for key, item in value.items()}
-        return {PAIRS: [[encode(key), encode(item)] for key, item in value.items()]}
-    if isinstance(value, tuple):
-        return {TUPLE: [encode(item) for item in value]}
-    if isinstance(value, list):
-        return [encode(item) for item in value]
-    return value
+def fail(path, expected):
+    raise SnapshotError(f"{path or 'file'} is not {expected}")
 
 
-def decode(value):
-    if isinstance(value, list):
-        return [decode(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if value.keys() == {PAIRS}:
-        if not isinstance(value[PAIRS], list) or any(not isinstance(pair, list) or len(pair) != 2
-                                                     for pair in value[PAIRS]):
-            raise SnapshotError("invalid key pairs")
-        return {_key(decode(key)): decode(item) for key, item in value[PAIRS]}
-    if value.keys() == {TUPLE}:
-        if not isinstance(value[TUPLE], list):
-            raise SnapshotError("invalid tuple")
-        return tuple(decode(item) for item in value[TUPLE])
-    return {key: decode(item) for key, item in value.items()}
+def number(value, path):
+    if not isinstance(value, Real) or isinstance(value, bool) or not isfinite(value):
+        fail(path, "a number")
 
 
-def _key(key):
-    try:
-        hash(key)
-    except TypeError as error:
-        raise SnapshotError("invalid key") from error
-    return key
+def integer(value, path):
+    if type(value) is not int:
+        fail(path, "an integer")
 
 
-def _time(value, name):
-    if value is None or (isinstance(value, Real) and not isinstance(value, bool)):
-        return value
-    raise SnapshotError(f"invalid {name}")
+def text(value, path):
+    if not isinstance(value, str):
+        fail(path, "text")
 
 
-def _entry(entry, name):
-    if not isinstance(entry, dict) or not isinstance(entry.get("data"), dict):
-        raise SnapshotError(f"invalid {name}")
-    at = _time(entry.get("last_good_at"), f"{name} time")
-    if at is None:
-        raise SnapshotError(f"invalid {name} time")
-    return entry["data"], at, _time(entry.get("duration_seconds"), f"{name} duration")
+def flag(value, path):
+    if not isinstance(value, bool):
+        fail(path, "true or false")
 
 
-def _feed(feed, name):
-    if not isinstance(feed, dict) or not isinstance(feed.get("since"), str):
-        raise SnapshotError(f"invalid {name} cursor")
-    full_at = _time(feed.get("full_at"), f"{name} reconcile time")
-    if full_at is None:
-        raise SnapshotError(f"invalid {name} reconcile time")
-    return feed["since"], full_at, feed.get("recovering") is True
+def nullable(check):
+    def nullable_check(value, path):
+        if value is not None:
+            check(value, path)
+    return nullable_check
 
 
-def _numbered(data, name, rows):
-    if any(type(key) is not int or not rows(value) for key, value in data.items()):
-        raise SnapshotError(f"invalid {name} rows")
+def items(check):
+    def list_check(value, path):
+        if not isinstance(value, list):
+            fail(path, "a list")
+        for index, item in enumerate(value):
+            check(item, f"{path}[{index}]")
+    return list_check
 
 
-def _dicts(value, check):
-    return isinstance(value, list) and all(isinstance(row, dict) and check(row) for row in value)
+def record(required=None, optional=None, *, closed=False):
+    required, optional = required or {}, optional or {}
+
+    def record_check(value, path):
+        if not isinstance(value, dict):
+            fail(path, "an object")
+        if missing := sorted(required.keys() - value.keys()):
+            fail(f"{path}.{missing[0]}", "present")
+        if closed and (unknown := sorted(value.keys() - required.keys() - optional.keys())):
+            fail(f"{path}.{unknown[0]}", "a known field")
+        for key, check in (required | optional).items():
+            if key in value:
+                check(value[key], f"{path}.{key}")
+    return record_check
 
 
-def _link(row):
-    repository = row.get("repository")
-    return (type(row.get("number")) is int and isinstance(row.get("state"), str)
-            and isinstance(repository, dict) and isinstance(repository.get("nameWithOwner"), str))
+def numbered(check):
+    def pair_check(value, path):
+        if not isinstance(value, list) or len(value) != 2:
+            fail(path, "a [number, value] pair")
+        integer(value[0], f"{path}[0]")
+        check(value[1], f"{path}[1]")
+    return items(pair_check)
 
 
-def _issue_row(value):
-    return (isinstance(value, dict) and isinstance(value.get("body"), (str, type(None)))
-            and (value.get("labels") is None or _dicts(value["labels"], lambda label: True)))
+def answer(data):
+    return record({"last_good_at": number, "data": data}, closed=True)
 
 
-def _detail_row(value):
-    if not isinstance(value, dict) or not isinstance(value.get("detail_poll_start", 0), Real):
-        return False
-    if isinstance(value.get("detail_poll_start"), bool):
-        return False
-    checks = {"cards": lambda card: isinstance(card.get("id"), str), "pull_requests": _link,
-              "blocked_by": _link, "sub_issues": _link}
-    return all(name not in value or _dicts(value[name], check) for name, check in checks.items())
+NAMED = nullable(record({"name": text}))
+TEXT_FIELD = nullable(record({"text": text}))
+LINK = record({"number": integer, "state": text, "repository": record({"nameWithOwner": text})}, {"url": text})
+CARD = record({"id": text}, {"isArchived": flag, "project": nullable(record()), "status": NAMED, "stage": NAMED,
+                             "area": NAMED, "step": TEXT_FIELD, "agent": TEXT_FIELD})
+ISSUE = record({"number": integer, "node_id": text}, {
+    "title": text, "state": text, "body": nullable(text), "labels": items(record({"name": text})),
+    "milestone": nullable(record()), "user": nullable(record()), "type": nullable(record()),
+    "updated_at": nullable(text), "created_at": nullable(text),
+})
+DETAILS = record({"cards": items(CARD), "pull_requests": items(LINK)}, {
+    "parent": nullable(LINK), "sub_issues": items(LINK), "blocked_by": items(LINK), "blocked_by_stale": flag,
+}, closed=True)
+COMMENT = record({"id": integer, "body": text}, {
+    "author_association": text, "created_at": nullable(text), "updated_at": nullable(text),
+    "user": nullable(record()),
+})
+SCHEMA = record({
+    "version": integer, "repository": text,
+    "issues": answer(items(ISSUE)),
+    "issue_details": answer(numbered(DETAILS)),
+    "comments": answer(numbered(items(COMMENT))),
+}, closed=True)
 
 
-def _comment_rows(value):
-    return isinstance(value, list) and all(isinstance(row, dict) and type(row.get("id")) is int
-                                           and isinstance(row.get("body"), str) for row in value)
-
-
-def dump(repository, samples, comments, feeds):
+def dump(repository, issues, details, comments):
     return {
         "version": VERSION,
         "repository": repository,
-        "samples": {name: {"data": encode(data), "last_good_at": at, "duration_seconds": duration}
-                    for name, (data, at, duration) in samples.items()},
-        "comments": None if comments is None else {"data": encode(comments[0]), "last_good_at": comments[1]},
-        "feeds": {name: {"since": since, "full_at": full_at, "recovering": recovering}
-                  for name, (since, full_at, recovering) in feeds.items()},
+        "issues": {"last_good_at": issues.last_good_at, "data": list(issues.data.values())},
+        "issue_details": {"last_good_at": details.last_good_at, "data": [
+            [key, {field: value for field, value in row.items() if field not in PROCESS_LOCAL}]
+            for key, row in details.data.items()
+        ]},
+        "comments": {"last_good_at": comments.last_good_at,
+                     "data": [[key, rows] for key, rows in comments.data.items()]},
     }
 
 
-def parse(text, repository, sources):
+def parse(payload, repository):
     try:
-        raw = json.loads(text)
+        raw = json.loads(payload)
     except (ValueError, RecursionError) as error:
         raise SnapshotError("unreadable JSON") from error
     if not isinstance(raw, dict) or raw.get("version") != VERSION:
         raise SnapshotError(f"schema version is not {VERSION}")
     if raw.get("repository") != repository:
         raise SnapshotError("written for another repository")
+    SCHEMA(raw, "")
+    issues = {row["number"]: row for row in raw["issues"]["data"]}
+    details = dict(raw["issue_details"]["data"])
+    comments = dict(raw["comments"]["data"])
+    if (len(issues) != len(raw["issues"]["data"]) or len(details) != len(raw["issue_details"]["data"])
+            or len(comments) != len(raw["comments"]["data"])):
+        raise SnapshotError("an issue number repeats")
+    if not details.keys() <= issues.keys():
+        raise SnapshotError("issue details name an issue outside the list")
+    return {"issues": (issues, raw["issues"]["last_good_at"]),
+            "issue_details": (details, raw["issue_details"]["last_good_at"]),
+            "comments": (comments, raw["comments"]["last_good_at"])}
+
+
+def read(path, repository):
     try:
-        loaded = decode(raw)
-    except RecursionError as error:
-        raise SnapshotError("nested too deeply") from error
-    try:
-        return _validated(loaded, sources)
-    except (TypeError, KeyError, AttributeError) as error:
-        raise SnapshotError(f"invalid structure: {type(error).__name__}") from error
-
-
-def _validated(loaded, sources):
-    samples = loaded.get("samples")
-    feeds = loaded.get("feeds")
-    if not isinstance(samples, dict) or not samples.keys() <= set(sources) or not isinstance(feeds, dict):
-        raise SnapshotError("invalid sources")
-    samples = {name: _entry(entry, name) for name, entry in samples.items()}
-    comments = loaded.get("comments")
-    comments = None if comments is None else _entry(comments, "comments")[:2]
-    if not feeds.keys() <= {"comments", "issues"}:
-        raise SnapshotError("invalid cursors")
-    feeds = {name: _feed(feed, name) for name, feed in feeds.items()}
-    if "comments" in feeds and comments is None or "issues" in feeds and "issues" not in samples:
-        raise SnapshotError("cursor without its data")
-    if "issues" in samples:
-        _numbered(samples["issues"][0], "issues", _issue_row)
-    for name in ("pulls", "runs", "milestones", "heads"):
-        if name in samples and not all(isinstance(value, str if name == "heads" else dict)
-                                       for value in samples[name][0].values()):
-            raise SnapshotError(f"invalid {name} rows")
-    if "issue_details" in samples:
-        data, at, duration = samples["issue_details"]
-        _numbered(data, "issue_details", _detail_row)
-        samples["issue_details"] = ({number: {key: value for key, value in row.items() if key != "card_revision"}
-                                     for number, row in data.items()}, at, duration)
-    if comments is not None:
-        _numbered(comments[0], "comments", _comment_rows)
-    return samples, comments, feeds
-
-
-def read(path, repository, sources):
-    try:
-        text = path.read_text()
+        payload = path.read_text()
     except FileNotFoundError as error:
         raise SnapshotError("no snapshot file") from error
     except (OSError, UnicodeError) as error:
         raise SnapshotError(f"unreadable: {type(error).__name__}") from error
-    return parse(text, repository, sources)
+    return parse(payload, repository)
 
 
 def write(path, snapshot):

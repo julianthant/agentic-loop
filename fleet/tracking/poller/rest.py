@@ -89,17 +89,6 @@ class RepositoryReads:
                 return rows
             page += 1
 
-    def cursors(self):
-        return {"comments": (self._comments.since, self._comments.full_at, False, self._comments.data),
-                "issues": (self._issues.since, self._issues.full_at, self._recover_issues, self._issues.data)}
-
-    def resume(self, feeds, data):
-        for name, (since, full_at, recovering) in feeds.items():
-            feed = self._comments if name == "comments" else self._issues
-            feed.since, feed.full_at, feed.data, feed.resumed = since, full_at, data[name], True
-            if name == "issues":
-                self._recover_issues = recovering
-
     def issues(self, start):
         try:
             data = self._issues.refresh(

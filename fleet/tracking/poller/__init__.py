@@ -99,29 +99,19 @@ class Poller:
             project = self._projects[repository]
             project.snapshot_path = path
             try:
-                samples, comments, feeds = read(path, repository, (*SOURCES, "issue_details"))
+                answers = read(path, repository)
             except SnapshotError as error:
                 log(f"fleet serve: tracking snapshot {path} unusable ({error}); cold start for {repository}")
                 continue
-            project.reads.resume(feeds, {"issues": samples.get("issues", (None,))[0],
-                                         "comments": None if comments is None else comments[0]})
-            project.restore(samples, comments)
+            project.answers = {name: Sample(data, at) for name, (data, at) in answers.items()}
 
-    def _save(self, project, repository, now):
-        if project.snapshot_path is None or (project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
+    def _save(self, project, repository, *answers):
+        now = self._clock()
+        if (project.snapshot_path is None or any(sample.error or sample.last_good_at is None for sample in answers)
+                or project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
             return
-        with project.state_lock:
-            if project.samples["issue_details"].error:
-                return
-            samples = {name: (sample.data, sample.last_good_at, sample.duration_seconds)
-                       for name, sample in project.samples.items() if sample.last_good_at is not None}
-            good = project.good_discussions
-        comments = None if good.last_good_at is None else (good.data, good.last_good_at)
-        saved = {"comments": comments and comments[0], "issues": samples.get("issues", (None,))[0]}
-        feeds = {name: (since, full_at, recovering) for name, (since, full_at, recovering, data)
-                 in project.reads.cursors().items() if since is not None and saved[name] is data}
         try:
-            write(project.snapshot_path, dump(repository, samples, comments, feeds))
+            write(project.snapshot_path, dump(repository, *answers))
         except (OSError, ValueError, TypeError) as error:
             message = f"fleet serve: could not save tracking snapshot {project.snapshot_path}: {error}"
             if message != project.save_error:
@@ -160,9 +150,7 @@ class Poller:
         return project.demand.comments(number)
 
     def cached_comments(self, repository, number):
-        project = self._projects[repository]
-        with project.state_lock:
-            discussions = project.discussions
+        discussions = self._projects[repository].discussion()
         return [] if discussions.data is None or discussions.error else discussions.data.get(number, [])
 
     def jobs(self, repository, run_id):
@@ -323,8 +311,6 @@ class Poller:
                 if not issues.error:
                     project.issue_observation = object()
                 project.discussions = discussions
-                if not discussions.error:
-                    project.good_discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
@@ -335,7 +321,7 @@ class Poller:
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
             project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
-            self._save(project, repository, self._clock())
+            self._save(project, repository, issues, detail_sample, discussions)
         except Exception as error:
             project.publish(**{name: replace(sample, error=type(error).__name__)
                                for name, sample in project.samples.items()})

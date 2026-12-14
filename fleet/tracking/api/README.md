@@ -6,16 +6,16 @@ leases and the machine's `accounts.sqlite3` for account readings (the last one a
 results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
 and Projects boards and write access to their card fields.
 
-After a poll cycle, at most every 30 seconds, the service writes the last good poll for each project to
-`roadmap/tracking-snapshot.json`, which the required `roadmap/` ignore keeps out of git. It holds GitHub
-reads and comment cursors, never credentials, and is replaced atomically with a schema version. On start,
-serve loads it with each source's original fetch time, so `age_seconds` and `stale` stay true, and marks each
-source not yet re-read by the poll with `restored: true`. Until then ordinary issue and lease reads answer from
-it without GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes
-cached comments reports the older fetch time and is stale when either part is. The first cycle reads comments
-from the saved cursor even when the hourly full read is due, which then runs on the next cycle. A cursor is saved
-only together with the data it describes. A cycle whose issue details fail keeps the previous file, and a file with rows the API cannot read starts cold. A missing, unreadable or other-version file logs one
-`tracking snapshot … unusable` line and starts cold.
+After a poll cycle in which issues, issue details and comments all succeeded, at most every 30 seconds, the
+service writes those three answers with their fetch times to `roadmap/tracking-snapshot.json`, which the
+required `roadmap/` ignore keeps out of git. The file holds no credentials, cursors or card revisions and is
+replaced atomically with a schema version; a failed or partial cycle leaves the last file in place. On start,
+serve checks the whole file against one schema and installs it only as an answer cache: the poller starts cold,
+and until it has good data for a source, reads of that source answer from the cache with the original fetch
+time and `restored: true`, so `age_seconds` and `stale` stay true. Ordinary issue and lease reads then need no
+GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes cached
+comments reports the older fetch time and is stale when either part is. A missing, unreadable, other-version or
+schema-violating file logs one `tracking snapshot … unusable` line and starts cold with nothing restored.
 
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
 A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send

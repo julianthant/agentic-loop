@@ -7,9 +7,9 @@ from fleet.github.client import CARD_FIELD, GitHubError
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
 OPTIONAL = ("Parent", "Blocked by")
-LABELS = {label.casefold(): label for label in REQUIRED + OPTIONAL}
-LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$", re.IGNORECASE)
+LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
 REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
+
 
 ISSUE_STATE = """id number url state milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
@@ -92,11 +92,17 @@ def task_branch_problem(branch):
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
+def label_values(body, name):
+    pairs = (line.strip().partition(":") for line in (body or "").splitlines())
+    return [value.strip() for label, colon, value in pairs if colon and label.casefold() == name.casefold()]
+
+
 def ticket_lines(body):
     found = {}
     for line in body.splitlines():
         if match := LABEL.match(line.strip()):
-            found.setdefault(LABELS[match[1].casefold()], []).append(match[2].strip())
+            found.setdefault(match[1], []).append(match[2].strip())
+    found |= {name: values for name in ("Tier", "Kind") if (values := label_values(body, name))}
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")
@@ -106,14 +112,6 @@ def ticket_lines(body):
         if not values[0]:
             raise TicketRefused(f"'{label}:' is empty")
     return {label: values[0] for label, values in found.items()}
-
-
-def check_tier_and_kind(lines, tiers):
-    tier, kind = (lines[label].strip("`").strip() for label in ("Tier", "Kind"))
-    if tier.casefold() not in tiers:
-        raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
-    if kind.casefold() not in ("backend", "ui"):
-        raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
 
 
 def owned_pathspecs(body):
@@ -170,11 +168,9 @@ def parse(text):
 
 
 def create_ticket(github, text, project, milestones, *, resume=None, issue_type="Task", labels=(),
-                  keep_status=False, milestone_title=None, tiers=None):
+                  keep_status=False, milestone_title=None):
     title, body, lines = parse(text)
     check_branch(lines["Branch"])
-    if tiers is not None:
-        check_tier_and_kind(lines, tiers)
     repo, board = project()
     refs = ticket_refs(lines, repo)
     return publish(github, repo, board, title=title, body=body,

@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
-from fleet.github.tickets import branch_name
+from fleet.github.tickets import branch_name, label_values
 from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 
@@ -160,7 +160,7 @@ class TicketInfo:
 
 
 def _line(body, name):
-    match = re.search(rf"^[ \t]*{name}:[ \t]*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
+    match = re.search(rf"^{name}:[ \t]*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
     return match.group(1).strip().strip("`").strip() if match else None
 
 
@@ -168,13 +168,18 @@ def _branch(body):
     return branch_name(_line(body, "Branch"))
 
 
+def _label(body, name):
+    values = label_values(body, name)
+    return values[0].strip("`").strip() if values else None
+
+
 def _tier_and_kind(body, tiers):
-    return (_line(body, "Tier") or "normal").casefold(), ticket_kind(body)
+    return (_label(body, "Tier") or "normal").casefold(), ticket_kind(body)
 
 
 def ticket_kind(body):
-    area = re.match(r"ui|docs", (_line(body, "Tier") or "").casefold())
-    return (_line(body, "Kind") or (area.group() if area else "backend")).casefold()
+    area = re.match(r"ui|docs", (_label(body, "Tier") or "").casefold())
+    return (_label(body, "Kind") or (area.group() if area else "backend")).casefold()
 
 
 def unknown_tier(tier, tiers):

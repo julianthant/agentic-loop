@@ -11,7 +11,7 @@ from fleet.config.machine import load_machine
 from fleet.config.project import load_project
 from fleet.github.blockers import unblock
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
+from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs, parse
 
 
 def add_parser(verbs):
@@ -43,8 +43,8 @@ def run(args):
         if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
             raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
                                 "in backticks, or none; move notes to the Outcome or the acceptance items")
-        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue,
-                               tiers=load_machine()["tiers"])
+        check_tier_and_kind(parse(text)[2], load_machine()["tiers"])
+        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:
@@ -58,6 +58,14 @@ def run(args):
         return 1
     print(json.dumps(result))
     return 0
+
+
+def check_tier_and_kind(lines, tiers):
+    tier, kind = (lines[label].strip("`").strip() for label in ("Tier", "Kind"))
+    if tier.casefold() not in tiers:
+        raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
+    if kind.casefold() not in ("backend", "ui"):
+        raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
 
 
 def project(name):

@@ -24,6 +24,8 @@ class CardsTest(unittest.TestCase):
         rows[1]["round"] = {"state": "coding", "blocked": "Waiting on: mac offline"}
         rows[2]["leases"] = [{"role": "reviewer"}]
         rows[3]["round"] = {"state": "landing", "blocked": None}
+        rows[3]["card"]["step"] = {"text": "Waiting on: operator"}
+        rows[3]["labels"] = [{"name": "wait:operator"}]
         rows[4]["leases"] = [{"role": "coder", "harness": {"confirmed_exit": True}}]
         rows[5]["state"] = "closed"
         tracking = FakeTracking(rows)
@@ -32,6 +34,7 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(tracking.cards, [(1, "status", "Held"), (2, "status", "Waiting"),
                                           (3, "status", "Active"), (4, "status", "Active"), (5, "status", "Todo")])
         self.assertEqual({item["name"] for item in rows[0]["labels"]}, {"held", "keep", "tier:normal", "kind:backend"})
+        self.assertNotIn({"name": "wait:operator"}, rows[3]["labels"])
         for text in ("#1", "Held", "+held", "-later", "wait:host", "Active", "Todo"):
             self.assertIn(text, out)
         self.assertNotIn("#6", out)

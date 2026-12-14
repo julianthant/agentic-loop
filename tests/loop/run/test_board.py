@@ -72,3 +72,18 @@ class BoardTest(LoopCase):
         self.tracking.rows[0]["labels"] = [{"name": "held"}]
         self.check()
         self.assertEqual(self.tracking.cards, [(1, "status", "Held")])
+
+    def test_in_flight_rounds_ignore_a_previous_coder_wait(self):
+        from .test_actions import WITH_THE_LOOP, seed_round
+
+        self.loop.paused = True
+        for state in WITH_THE_LOOP:
+            with self.subTest(state=state):
+                seed_round(self.project.database, REPO, 1, state)
+                ticket = row(1, "Waiting")
+                ticket["card"]["step"] = {"text": "Waiting on: operator"}
+                ticket["labels"] = [{"name": "wait:operator"}]
+                self.tracking.rows = [ticket]
+                self.check()
+                self.assertEqual(ticket["card"]["status"]["name"], "Active")
+                self.assertFalse(any(label["name"].startswith("wait:") for label in ticket["labels"]))

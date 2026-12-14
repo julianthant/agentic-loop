@@ -116,6 +116,8 @@ def advance_landing(loop, project, state):
         if observed != state.head_sha and not (state.state == "landing" and observed == state.reviewed_sha):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
+        if state.state == "push" and not store.take_landing_slot(state):
+            return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
         if git.missing():
             if observed != state.head_sha:

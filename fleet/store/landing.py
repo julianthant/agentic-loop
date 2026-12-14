@@ -2,9 +2,41 @@ from .authors import record_session_base
 
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
+SLOT_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS landing_slot (
+        repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (repository, issue))""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS landing_slot_holder ON landing_slot (held) WHERE held = 1",
+    """CREATE TRIGGER IF NOT EXISTS landing_slot_forget AFTER DELETE ON tickets
+    BEGIN DELETE FROM landing_slot WHERE repository = OLD.repository AND issue = OLD.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS landing_slot_leave AFTER UPDATE OF state, blocked ON tickets
+    WHEN NEW.blocked IS NOT NULL OR NEW.state NOT IN ('push', 'landing')
+    BEGIN DELETE FROM landing_slot WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+)
 
 
 class LandingRounds:
+    def take_landing_slot(self, current):
+        with self._transaction(immediate=True):
+            if current.state != "push" or current.blocked or not self.match_unleased_round(current):
+                return False
+            self._connection.execute("INSERT OR IGNORE INTO landing_slot (repository, issue, ready_at) VALUES (?, ?, ?)",
+                                     (*current.key, current.updated_at))
+            first = self._connection.execute("SELECT repository, issue FROM landing_slot "
+                                             "ORDER BY held DESC, ready_at, issue LIMIT 1").fetchone()
+            if tuple(first) != current.key:
+                return False
+            self._connection.execute("UPDATE landing_slot SET held = 1 WHERE repository = ? AND issue = ?", current.key)
+            return True
+
+    def release_landing_slot(self, repo, issue):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND issue = ?", (repo, issue))
+
+    def landing_slot(self):
+        return [(row["repository"], row["issue"], bool(row["held"])) for row in self._connection.execute(
+            "SELECT repository, issue, held FROM landing_slot ORDER BY held DESC, ready_at, issue")]
+
     def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):
             if self.ticket_round(*current.key) != current:

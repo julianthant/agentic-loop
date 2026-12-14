@@ -1,7 +1,7 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Heading, cn } from './components/ui.tsx'
-import { loopNotes, loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { loopTrouble, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -21,13 +21,15 @@ function Panel({ title, aside, error, loading, empty, children }: {
 }
 
 export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | null; error?: string; now: number; onCheck: () => void }) {
-  const health = loopHealth(loop, now)
-  const result = loop?.result
-  const trouble = error ? `Loop check failed: ${error}` : !loop ? null : !health.up ? `Loop down · ${health.why}` : result?.paused ? 'Loop paused' : loopNotes(result!)[0] ?? null
-  const state = !loop ? 'loading' : trouble ?? `running, next check ${until(result?.next_check_at, now)}`
+  const trouble = loopTrouble(loop, error, now)
+  const state = trouble.length ? trouble.join('; ') : !loop ? 'loading' : `running, next check ${until(loop.result?.next_check_at, now)}`
   return (
-    <span className="inline-flex items-center gap-2">
-      {trouble && <span role="status" className="text-xs font-medium text-you">{trouble}</span>}
+    <span className="inline-flex flex-wrap items-center gap-2">
+      {trouble.length > 0 && (
+        <span role="status" className="inline-flex flex-wrap gap-x-2 text-xs font-medium text-you">
+          {trouble.map((note) => <span key={note}>{note}</span>)}
+        </span>
+      )}
       <button type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
         <RefreshCw aria-hidden className={cn('size-3.5', loop?.pending && 'animate-spin')} />{loop?.pending ? 'Checking…' : 'Check loop'}
       </button>

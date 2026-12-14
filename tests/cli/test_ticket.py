@@ -105,13 +105,15 @@ class TicketCommandTest(unittest.TestCase):
 
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
-        self.assertEqual(gh.names(), ["Resolve", "POST repos/team/project/issues", "AddSubIssue", "AddCard",
+        self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/labels/tier%3Anormal",
+                                      "GET repos/team/project/labels/kind%3Abackend", "POST repos/team/project/issues", "AddSubIssue", "AddCard",
                                       "CardField", "SetCardField", "AddBlockedBy", "AddBlockedBy"])
-        created = gh.calls[1][1]
+        created = gh.calls[3][1]
+        self.assertEqual(created["labels"], ["tier:normal", "kind:backend"])
         self.assertEqual((created["title"], created["milestone"], created["type"]),
                          ("area / slice: one complete ticket", 2, "Task"))
         self.assertTrue(created["body"].startswith("Outcome: the slice works."))
-        self.assertEqual(gh.calls[2][1], {"parent": "I9", "child": "I41"})
+        self.assertEqual(gh.calls[4][1], {"parent": "I9", "child": "I41"})
         self.assertEqual([call[1]["blocker"] for call in gh.calls[-2:]], ["I3", "I4"])
         resolve = gh.calls[0][1]
         self.assertEqual((resolve["owner"], resolve["board"], resolve["r0o"], resolve["r0n"]),
@@ -186,14 +188,14 @@ class TicketCommandTest(unittest.TestCase):
     def test_card_write_failure_reports_the_created_issue(self):
         code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
         report = json.loads(err)
-        self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "parent", "card"]))
+        self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "label", "parent", "card"]))
 
     def test_card_the_board_added_first_is_reused(self):
         gh = FakeGh(fail={"AddCard"})
         code, _, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(gh.names()[3:6], ["AddCard", "Cards", "CardField"])
+        self.assertEqual(gh.names()[5:8], ["AddCard", "Cards", "CardField"])
 
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})
@@ -206,7 +208,7 @@ class TicketCommandTest(unittest.TestCase):
         code, out, err = self.invoke(BODY, gh)
         report = json.loads(err)
         self.assertEqual((code, out), (1, ""))
-        self.assertEqual((report["number"], report["done"]), (41, ["issue", "parent", "card", "status"]))
+        self.assertEqual((report["number"], report["done"]), (41, ["issue", "label", "parent", "card", "status"]))
         self.assertIn("--issue 41", report["resume"])
 
         resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
@@ -217,5 +219,6 @@ class TicketCommandTest(unittest.TestCase):
         code, out, err = self.invoke(BODY, gh, "--issue", "41")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
-        self.assertEqual(gh.names(), ["Resolve", "CardField", "AddBlockedBy"])
+        self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41", "PATCH repos/team/project/issues/41",
+                                      "CardField", "AddBlockedBy"])
         self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})

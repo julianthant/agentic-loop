@@ -24,7 +24,8 @@ class FakeGh:
             return self.reply(0, {"html_url": "https://example.test/comment"})
         if "issue" in self.fail:
             return self.reply(1, {"message": "Validation Failed"})
-        return self.reply(0, {"number": 41, "node_id": "I41", "html_url": "https://example.test/41"})
+        return self.reply(0, {"labels": [{"name": name} for name in body.get("labels", [])],
+                              "number": 41, "node_id": "I41", "html_url": "https://example.test/41"})
 
     def graphql(self, name, variables):
         if name == "Resolve":

@@ -13,7 +13,12 @@ include the newest 100 repository runs and up to 100 runs of the configured rele
 on each configured release branch. Issue details are keyed by issue number and contain card
 fields from the configured board, the parent, sub-issues and blockers. When a detail read fails, the
 detail sample keeps results that match the latest REST rows and reports the incomplete read.
-A sample stays stale until its first good read and becomes stale again at 30 seconds.
+Scheduled samples stay stale until their first good read and become stale again at 30 seconds.
+
+Per-commit run lists share a cache of 128 commits per repository. Empty and active lists
+expire after three seconds. Resuming a CI error report rechecks unfinished lists immediately.
+A nonempty list of completed runs with conclusions stays usable at its original age until
+eviction, restart or a newer repository poll showing a new workflow, attempt or changed result.
 
 `status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
 GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. Each
@@ -41,7 +46,10 @@ local card write requests a targeted detail refresh on the next poll, including 
 REST record stayed the same.
 
 Cards added, edited or removed outside Fleet can leave the issue unchanged. Every 30 seconds
-a GraphQL query checks the board’s updatedAt. A change, an unavailable timestamp or the hourly
+a new scan checks the board’s updatedAt via GraphQL. A change, an unavailable timestamp or the hourly
 reconciliation triggers a conditional Project Items REST scan (up to ten pages of 100 cards).
-Only complete scans advance the baseline. Later scans request a targeted detail refresh for
+Each 30-second cycle reads at most two item pages, continuing from the previous cursor.
+That costs at most two REST points plus one for initial owner discovery. An unchanged
+timestamp skips REST between reconciliations. The initial probe costs one GraphQL point
+at the standard query cost. Only complete scans advance the baseline. Later scans request a targeted detail refresh for
 each issue whose card changed. The credential needs access to the Project Items REST endpoint.

@@ -88,10 +88,12 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
+CREDENTIAL = (r"[\w.-]*(?:password|passwd|pwd|passphrase|token|secret|api[_-]?key|access[_-]?key|private[_-]?key"
+              r"|credential|authorization|cookie)[\w.-]*")
+CREDENTIAL_VALUE = r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|\S+)"
 REDACTIONS = (
     (re.compile(r"(?i)\b(bearer|basic)\s+\S+"), r"\1 <secret>"),
-    (re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)(\s*[:=]\s*)\S+"),
-     r"\1\2<secret>"),
+    (re.compile(rf"(?i)([\"']?{CREDENTIAL}[\"']?\s*[:=]\s*|--?{CREDENTIAL}\s+){CREDENTIAL_VALUE}"), r"\1<secret>"),
     (re.compile(r"[A-Za-z][\w+.-]*://\S+"), "<url>"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
     (re.compile(r"(?<![\w<])(?:~|[A-Za-z]:)?[/\\][^\s:'\"]*"), "<path>"),

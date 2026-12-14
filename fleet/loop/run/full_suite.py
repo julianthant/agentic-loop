@@ -98,7 +98,7 @@ class FullSuite:
         try:
             config = load_project(project.root)
         except (ConfigError, OSError, UnicodeError) as error:
-            return [report | {"state": f"failed: {error}"}]
+            return [report | {"state": f"failed: {type(error).__name__}: {error}", "error_class": type(error).__name__}]
         if "full_suite" in config:
             self.loop.jobs.submit((project.repository, "full suite"), lambda: self._work(project, config),
                                   report=report)

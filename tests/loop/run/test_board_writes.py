@@ -41,3 +41,12 @@ class BoardWritesTest(unittest.TestCase):
 
         with self.assertRaisesRegex(TrackingError, "Unknown option Held"):
             TrackingClient("http://tracking.example", opener=refuse).write_card("org/app", 1, "status", "Held")
+
+    def test_migration_does_not_recreate_a_hold_the_operator_removed(self):
+        def run(args, payload):
+            self.assertEqual(args[2:4], ["GET", "repos/org/app/issues/1"])
+            return FakeGh.reply(0, {"labels": []})
+
+        with patch("fleet.loop.run.inputs.GitHub", return_value=GitHub(run)):
+            with self.assertRaisesRegex(GitHubError, "hold changed"):
+                TrackingClient("http://tracking.example").write_labels("org/app", 1, {"held"}, {"later"})

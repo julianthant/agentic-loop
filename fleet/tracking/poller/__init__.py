@@ -1,26 +1,23 @@
 from collections import OrderedDict
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from http.client import HTTPException
 from threading import TIMEOUT_MAX, Lock, Thread
 from time import time
 
-from .cards import CardScan
 from .deadline import UNBOUNDED, DeadlineReached
-from .details import CARD_FIELD, IssueDetails
-from .lookup import IssueLookup, issue_summary
+from .details import CARD_FIELD
+from .lookup import issue_summary
+from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
 from .quota import BudgetReached, PollUnavailable, Quota
-from .rest import RepositoryReads, reusable_runs
+from .rest import reusable_runs
 from .transport import GitHubTransport, Response
 
 __all__ = ["GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
-CARD_SCAN_INTERVAL = 30
-STALE_AFTER = 30
-SOURCES = ("issues", "pulls", "heads", "runs", "milestones")
 READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
@@ -30,25 +27,6 @@ def read_error(error):
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
-
-
-@dataclass(frozen=True)
-class Sample:
-    data: object = None
-    last_good_at: float | None = None
-    error: str | dict | None = None
-
-    def status(self, now):
-        age = None if self.last_good_at is None else max(0, now - self.last_good_at)
-        return {
-            "last_good_at": self.last_good_at,
-            "age_seconds": age,
-            "stale": age is None or age >= STALE_AFTER,
-            **(self.error if isinstance(self.error, dict) else {"error": self.error}),
-        }
-
-    def snapshot(self, now):
-        return {"data": deepcopy(self.data)} | self.status(now)
 
 
 class IssueFlights:
@@ -100,69 +78,6 @@ class IssueFlights:
             with self.lock:
                 if self.pending.get(key) == (started, flight):
                     del self.pending[key]
-
-
-class ProjectPoll:
-    def __init__(self, project, transport, quota, clock):
-        self.reads = RepositoryReads(project, transport, quota)
-        self.demand = RepositoryReads(project, transport, quota)
-        self.ci = RepositoryReads(project, transport, quota)
-        self.ci_lock = Lock()
-        self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
-        self.job_samples = OrderedDict()
-        self.log_samples = OrderedDict()
-        self.annotation_samples = OrderedDict()
-        self.attempt_samples = OrderedDict()
-        self.commit_shas = OrderedDict()
-        self.artifact_samples = OrderedDict()
-        self.commit_samples = OrderedDict()
-        self.discussions = Sample()
-        self.issue_observation = object()
-        self.card_revision = 0
-        self.card_requests = {}
-        self.details = IssueDetails(project, transport, quota)
-        self.card_scan = CardScan(project, transport, quota)
-        self.next_at = clock()
-        self.scan_at = self.next_at + CARD_SCAN_INTERVAL
-        self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
-        self.poll_lock = Lock()
-        self.state_lock = Lock()
-
-    def snapshot(self, now, number=None):
-        with self.state_lock:
-            samples = self.samples.copy()
-            observation = self.issue_observation
-            pending = self.card_requests.get(number, 0)
-            discussions = self.discussions
-        sources = {name: sample.snapshot(now) for name, sample in samples.items()}
-        if number is None:
-            return sources
-        if discussions.data is not None and not discussions.error:
-            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
-        return sources, observation, pending
-
-    def sources(self, now):
-        with self.state_lock:
-            samples = self.samples.copy()
-        return {name: sample.status(now) for name, sample in samples.items()}
-
-    def publish(self, **samples):
-        with self.state_lock:
-            self.samples.update(samples)
-
-    def invalidate_card(self, number):
-        with self.state_lock:
-            self.card_revision += 1
-            self.card_requests[number] = self.card_revision
-            return self.card_revision
-
-    def scheduled_at(self):
-        with self.state_lock:
-            return self.next_at
-
-    def schedule(self, at):
-        with self.state_lock:
-            self.next_at = at
 
 
 class Poller:
@@ -362,13 +277,9 @@ class Poller:
                 discussions = Sample(error=read_error(error))
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
-            detail_sample = project.samples["issue_details"]
+            issues, detail_sample = self._details(project, issues, requested, start)
             if issues.error:
                 requested = {}
-            if issues.last_good_at is not None:
-                data, error = project.details.refresh(issues.data, project.reads, requested, poll_start=start)
-                at = detail_sample.last_good_at if error else issues.last_good_at
-                detail_sample = Sample(data, at, error or issues.error)
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
@@ -391,10 +302,34 @@ class Poller:
             project.poll_lock.release()
 
     def _read(self, project, source, *args):
+        start = self._clock()
         try:
             data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
             message = read_error(error) if isinstance(error, PollUnavailable) else type(error).__name__
-            return replace(before, error=message)
-        return Sample(data, self._clock())
+            return replace(before, error=message, duration_seconds=max(0, self._clock() - start))
+        end = self._clock()
+        return Sample(data, end, duration_seconds=max(0, end - start))
+
+    def _details(self, project, issues, requested, start):
+        before = project.samples["issue_details"]
+        if issues.last_good_at is None:
+            return issues, before
+        began = self._clock()
+        data, error = project.details.refresh(issues.data, project.reads, {} if issues.error else requested,
+                                              poll_start=start)
+        now = self._clock()
+        duration = max(0, now - began)
+        if not issues.error and now - issues.last_good_at >= STALE_AFTER / 3:
+            latest = self._read(project, "issues", now)
+            if latest.error:
+                return latest, replace(before, duration_seconds=duration)
+            if latest.data != issues.data:
+                began = self._clock()
+                data, error = project.details.refresh(latest.data, project.reads, requested,
+                                                      poll_start=now, recheck=bool(error))
+                duration += max(0, self._clock() - began)
+            issues = latest
+        at = before.last_good_at if error else issues.last_good_at
+        return issues, Sample(data, at, error or issues.error, duration)

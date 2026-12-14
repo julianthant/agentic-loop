@@ -3,6 +3,8 @@ from collections import OrderedDict
 from threading import Lock
 from urllib.parse import quote, urlencode
 
+from fleet.tracking.release import matching_pulls, release_heads
+
 from .deadline import UNBOUNDED, DeadlineReached
 from .delta import Feed, discussions
 from .quota import BudgetReached, PollUnavailable
@@ -44,7 +46,9 @@ class RepositoryReads:
         self._comments = Feed()
         self._issues = Feed()
         self._recover_issues = False
-        self._release_workflow = project.get("release_workflow")
+        self._release_heads = {}
+        workflows = project.get("release_workflow") or []
+        self._release_workflows = [workflows] if isinstance(workflows, str) else workflows
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
@@ -160,19 +164,28 @@ class RepositoryReads:
         return links
 
     def pulls(self):
+        self._release_heads = {}
         opened = self._rows("pulls", state="open", sort="created", direction="asc")
         recent = self._rows("pulls", latest=True, state="all", sort="updated", direction="desc")
-        return {row["number"]: row for row in opened + recent}
+        pulls = {row["number"]: row for row in opened + recent}
+        if len(self._release_workflows) > 1:
+            self._release_heads = release_heads(pulls, self._release_branches)
+        return pulls
 
     def heads(self):
         return {row["name"]: row["commit"]["sha"] for row in self._rows("branches", source="heads")}
 
     def runs(self):
         rows = self._rows("actions/runs", source="runs", key="workflow_runs", latest=True)
-        if self._release_workflow:
-            endpoint = f"actions/workflows/{quote(self._release_workflow, safe='')}/runs"
+        shas = sorted({sha for _, sha in self._release_heads.values()})
+        for workflow in self._release_workflows:
+            endpoint = f"actions/workflows/{quote(workflow, safe='')}/runs"
             for branch in self._release_branches:
                 rows.extend(self._rows(endpoint, source="runs", key="workflow_runs", latest=True, branch=branch))
+            for sha in shas:
+                runs = self._rows(endpoint, source="runs", key="workflow_runs", latest=True, demand=True,
+                                  event="pull_request", head_sha=sha)
+                rows.extend(run for run in runs if any(matching_pulls(run, self._release_heads)))
         return {row["id"]: row for row in rows}
 
     def jobs(self, run_id, deadline=UNBOUNDED):

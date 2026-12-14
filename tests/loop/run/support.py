@@ -14,6 +14,7 @@ from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
+from tests.config import write_workflows
 
 ROUTE = "codex/gpt-sol/medium"
 MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
@@ -121,6 +122,7 @@ class LoopCase(unittest.TestCase):
         self.project = Project(REPO, self.dir, self.dir / "project.sqlite3", "main",
                                {host: f"/checkouts/{host}" for host in self.hosts})
         hosts = "".join(f'[hosts.{host}]\ncheckout = "/checkouts/{host}"\n' for host in self.hosts)
+        write_workflows(self.dir, "ci.yml", "release.yml")
         (self.dir / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             f'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "production"\n{hosts}')

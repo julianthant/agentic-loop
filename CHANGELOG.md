@@ -3,7 +3,9 @@
 ## Unreleased
 
 - A full-suite breaker trip wakes the registered orchestrator terminal instead of a tab titled `orchestrator`; with none registered the wake fails visibly and the trip stays pending. Two consecutive `not run` results (`[full_suite].not_run_escalation`) send one red-run alert and publish one Needs a decision item with both SHAs, the reason, the log paths and the log's last lines; a new reason alerts again and a pass or fail clears it. Full-suite loop log lines keep the verdict, the error class and known Fleet reasons such as `the command could not run (exit 2)`; any other message is omitted.
+- `release_workflow` in `fleet.toml` can list several workflow files; red runs of those workflows on pull requests into the staging or production branch wake the orchestrator once per pull request and attempt.
 - Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.
+- A lease the loop releases, or an In Progress card with no lease or round, puts its card back to Todo with no agent route, and `fleet release` clears a launched route too.
 - `fleet settle-round <n> --reason <text>` lets the orchestrator end a closed ticket's round after inspecting a PR that merged on a different head or base, and runs its post-merge cleanup.
 - A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.
 - Only Grok's launch prompt opens with `/goal`; every other agent's brief starts with its plain goal line.

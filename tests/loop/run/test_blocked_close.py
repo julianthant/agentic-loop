@@ -226,8 +226,22 @@ class BlockedCloseTest(RoundCase):
 
 
 GONE = OrcaError("stale", "terminal_handle_stale")
+LIVE = {"return_value": {"terminal": {"connected": True}}}
 UNCERTAIN = (seats.BLOCKED_CLOSE, "agent launch receipt lacks an execution host",
              "worker identity has a competing claim")
+PANE = {"tabId": "tab_old", "leafId": "leaf_old"}
+PEER = {"handle": "term_peer", "dispatchId": "ctx_peer", "tabId": "tab_peer", "leafId": "leaf_peer"}
+EVIDENCE = (
+    ("connected show", LIVE, [PEER]),
+    ("show timeout with the pane under another handle", {"side_effect": OrcaError("timed out", "runtime_timeout")},
+     [PEER, {"handle": "term_moved"} | PANE]),
+    ("stale show with an empty scoped list", {"side_effect": GONE}, []),
+    ("stale show with a moved handle lacking pane key and dispatch", {"side_effect": GONE},
+     [PEER, {"handle": "term_moved"} | PANE]),
+    ("stale show with a row lacking identity", {"side_effect": GONE}, [PEER, {"handle": "term_unknown"}]),
+    ("stale show with the handle still listed", {"side_effect": GONE}, [PEER, "old"]),
+    ("unreachable host", {"side_effect": OrcaError("host did not answer")}, [PEER]),
+)
 
 
 class GoneTerminalCase(RoundCase):
@@ -238,26 +252,25 @@ class GoneTerminalCase(RoundCase):
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
         self.orca = self.orcas["mac"]
         self.old = self.leases()[0].session
-        self.handles = [self.old.terminal]
-        self.strangers = []
+        self.rows = [PEER]
         lost = OrcaError("reply lost", "runtime_timeout")
         with patch.object(self.orca, "close_terminal", side_effect=lost):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=self.owner)[0], 0)
         self.assertEqual(self.leases(), [])
+        self.seat(worktree="/repo-worktrees/old", pane="tab_old:leaf_old", execution_host="local")
         call = self.orca.call
+        old = {"handle": self.old.terminal, "dispatchId": self.old.dispatch}
 
         def listing(*args, **kwargs):
             if args[:2] == ("terminal", "list"):
                 return {"hostScope": {"hostIds": ["local"]}, "truncated": False,
-                        "terminals": [{"handle": handle, "dispatchId": self.old.dispatch} for handle in self.handles]
-                        + self.strangers}
+                        "terminals": [old if entry == "old" else entry for entry in self.rows]}
             return call(*args, **kwargs)
 
         self.enterContext(patch.object(self.orca, "call", side_effect=listing))
 
     def reason(self, reason):
-        self.accounts.reservations(lambda connection: connection.execute(
-            "UPDATE seat_reservations SET uncertain = ? WHERE uncertain IS NOT NULL", (reason,)))
+        self.seat(uncertain=reason)
         [entry] = self.accounts.uncertain_launches(self.project.database)
         self.assertEqual(entry["reason"], reason)
 
@@ -266,29 +279,50 @@ class GoneTerminalCase(RoundCase):
             self.accounts.reservations(lambda connection: connection.execute(
                 f"UPDATE seat_reservations SET {column} = ? WHERE uncertain IS NOT NULL", (value,)))
 
+    def exited(self):
+        return self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host, self.old.terminal)
+
     def settles(self, reason):
         self.reason(reason)
-        self.handles = []
         with patch.object(self.orca, "show_terminal", side_effect=GONE):
             self.check()
             self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
             self.assertEqual(len(self.leases()), 1)
-            self.assertTrue(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
-                                                       self.old.terminal))
+            self.assertTrue(self.exited())
             started = self.starts()
             self.check()
         self.assertEqual(len(self.leases()), 1)
         self.assertEqual(self.starts(), started)
 
-    def stays(self, reason=UNCERTAIN[1], **show):
+    def stays(self, reason, show):
         self.reason(reason)
         with patch.object(self.orca, "show_terminal", **show):
             self.check()
             self.check()
         self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
         self.assertEqual((self.leases(), self.starts()), ([], []))
-        self.assertFalse(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
-                                                    self.old.terminal))
+        self.assertFalse(self.exited())
+
+    def test_only_a_gone_verdict_settles_a_stale_replacement(self):
+        for name, show, rows in EVIDENCE:
+            for reason in UNCERTAIN:
+                with self.subTest(evidence=name, reason=reason):
+                    self.rows = rows
+                    self.stays(reason, show)
+        self.rows = [PEER]
+        self.settles(seats.BLOCKED_CLOSE)
+
+    def test_a_refused_close_retries_its_guarded_stop_until_it_succeeds(self):
+        self.reason(seats.CLOSE_REFUSED)
+        refusal = OrcaError("stop failed")
+        refusal.refused = True
+        self.enterContext(patch.object(self.orca, "show_terminal", **LIVE))
+        with patch.object(self.orca, "stop_worker", side_effect=refusal) as stop:
+            self.check()
+            self.assertEqual((stop.call_count, self.starts(), self.leases()), (1, [], []))
+        self.clock.now += 61
+        self.check()
+        self.assertEqual((len(self.starts()), len(self.leases())), (1, 1))
 
 
 class GoneTerminalTest(GoneTerminalCase):
@@ -304,34 +338,8 @@ class GoneTerminalTest(GoneTerminalCase):
     def test_stale_terminal_settles_a_competing_claim(self):
         self.settles("worker identity has a competing claim")
 
-    def test_live_terminal_stays_uncertain(self):
-        self.stays(return_value={"terminal": {"connected": True}})
-
-    def test_unreachable_host_stays_uncertain(self):
-        self.stays(side_effect=OrcaError("host did not answer"))
-
-    def test_stale_handle_still_listed_stays_uncertain(self):
-        self.stays(side_effect=GONE)
-
-    def test_stale_handle_whose_pane_moved_to_a_live_terminal_stays_uncertain(self):
-        self.seat(pane="tab_live:leaf_live")
-        self.handles = []
-        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
-        for reason in UNCERTAIN:
-            with self.subTest(reason=reason):
-                self.stays(reason, side_effect=GONE)
-
-    def test_stale_handle_beside_a_terminal_without_identity_stays_uncertain(self):
-        self.seat(pane="tab_old:leaf_old")
-        self.handles = []
-        self.strangers = [{"handle": "term_unknown"}]
-        for reason in UNCERTAIN:
-            with self.subTest(reason=reason):
-                self.stays(reason, side_effect=GONE)
-
     def test_unreachable_listing_keeps_a_stale_handle_uncertain(self):
         self.reason(UNCERTAIN[2])
-        self.handles = []
         with (patch.object(self.orca, "show_terminal", side_effect=GONE),
               patch.object(self.orca, "call", side_effect=OrcaError("host did not answer"))):
             self.check()
@@ -341,21 +349,21 @@ class GoneTerminalTest(GoneTerminalCase):
 
     def test_closed_ticket_with_no_round_settles_its_old_entry(self):
         self.tracking.rows[0]["state"] = "closed"
+        self.rows = [PEER, "old"]
         self.check()
         with open_project(self.project.database) as store:
             self.assertIsNone(store.ticket_round(REPO, 1))
         self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
         self.clock.now += 3 * 86400
-        self.handles = []
+        self.rows = [PEER]
         with patch.object(self.orca, "show_terminal", side_effect=GONE):
             self.check()
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
         self.assertEqual((self.leases(), self.starts()), ([], []))
 
 
-class LiveLaunchTerminalTest(GoneTerminalCase):
+class LaunchedGoneTerminalTest(GoneTerminalCase):
     owner = ("launch-old_1", "term_old_1")
-    live = {"return_value": {"terminal": {"connected": True}}}
 
     def open_lease(self, **kwargs):
         def launched(dispatch, *rest):
@@ -364,32 +372,5 @@ class LiveLaunchTerminalTest(GoneTerminalCase):
         with patch("tests.loop.run.support.LeaseSession", side_effect=launched):
             super().open_lease(**kwargs)
 
-    def setUp(self):
-        super().setUp()
+    def test_the_lease_is_a_launched_worker(self):
         self.assertTrue(self.old.dispatch.startswith("launch-"))
-        self.seat(worktree="/repo-worktrees/old", pane="tab_live:leaf_live", execution_host="local")
-        self.handles = []
-
-    def test_live_launch_worker_with_an_empty_listing_stays_uncertain(self):
-        for reason in UNCERTAIN:
-            with self.subTest(reason=reason):
-                self.stays(reason, **self.live)
-
-    def test_live_launch_worker_whose_pane_moved_handles_stays_uncertain(self):
-        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
-        for reason in UNCERTAIN:
-            with self.subTest(reason=reason):
-                self.stays(reason, **self.live)
-
-    def test_unanswered_show_with_a_moved_pane_keeps_a_launch_worker_uncertain(self):
-        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
-        for execution_host, reason in [(host, reason) for host in ("local", None) for reason in UNCERTAIN]:
-            self.seat(execution_host=execution_host)
-            with self.subTest(execution_host=execution_host, reason=reason):
-                self.stays(reason, side_effect=OrcaError("timed out", "runtime_timeout"))
-
-    def test_live_launch_worker_with_incomplete_custody_stays_uncertain(self):
-        self.seat(execution_host=None)
-        for reason in UNCERTAIN:
-            with self.subTest(reason=reason):
-                self.stays(reason, **self.live)

@@ -26,7 +26,7 @@ READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, Ty
 
 def read_error(error):
     if isinstance(error, BudgetReached):
-        return error
+        return error.fields()
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
@@ -36,7 +36,7 @@ def read_error(error):
 class Sample:
     data: object = None
     last_good_at: float | None = None
-    error: str | BudgetReached | None = None
+    error: str | dict | None = None
 
     def status(self, now):
         age = None if self.last_good_at is None else max(0, now - self.last_good_at)
@@ -44,7 +44,7 @@ class Sample:
             "last_good_at": self.last_good_at,
             "age_seconds": age,
             "stale": age is None or age >= STALE_AFTER,
-            **(self.error.fields() if isinstance(self.error, BudgetReached) else {"error": self.error}),
+            **(self.error if isinstance(self.error, dict) else {"error": self.error}),
         }
 
     def snapshot(self, now):
@@ -263,12 +263,12 @@ class Poller:
         return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
                             fresh=lambda sample: True, keep=lambda data: data is not None)
 
-    def commit_runs(self, repository, sha, deadline):
+    def commit_runs(self, repository, sha, deadline, *, resume=False):
         project = self._projects[repository]
         def fresh(sample):
             with project.state_lock:
                 recent = project.samples["runs"]
-            return reusable_runs(sample, sha, recent, self._clock(), INTERVAL)
+            return reusable_runs(sample, sha, recent, self._clock(), 0 if resume else INTERVAL)
 
         result = self._sample(project, project.commit_samples, sha,
                               lambda key: project.ci.commit_runs(key, deadline), deadline, fresh=fresh)

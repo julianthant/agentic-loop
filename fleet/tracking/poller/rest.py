@@ -5,7 +5,7 @@ from urllib.parse import quote, urlencode
 
 from .deadline import UNBOUNDED, DeadlineReached
 from .delta import Feed, discussions
-from .quota import PollUnavailable
+from .quota import BudgetReached, PollUnavailable
 
 
 def reusable_runs(sample, sha, recent, now, interval):
@@ -184,7 +184,7 @@ class RepositoryReads:
         try:
             rows = self._rows(endpoint, source="jobs", key="jobs", per_page=30, demand=True, deadline=deadline)
         except PollUnavailable as error:
-            if isinstance(error, DeadlineReached):
+            if isinstance(error, (DeadlineReached, BudgetReached)):
                 raise
             rows = self._check_jobs(run_id, run.get("head_sha"), deadline)
         return {"attempt": attempt, "jobs": rows}

@@ -15,8 +15,8 @@ class BudgetTest(TestCase):
 
     def test_exhausted_reads_identify_the_budget_and_first_paid_call_expiry(self):
         clock = Clock()
-        poller = Poller([{"repository": REPO, "board": 1}], FakeGitHub(),
-                        clock=clock, hourly_limits={"rest": 2})
+        projects = [{"repository": repo, "board": 1} for repo in self.tracking.projects]
+        poller = Poller(projects, FakeGitHub(), clock=clock, hourly_limits={"rest": 2})
         self.tracking.poller = poller
         poller.comments(REPO, 1)
         clock.now += 10

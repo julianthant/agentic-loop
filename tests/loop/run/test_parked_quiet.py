@@ -5,10 +5,25 @@ from fleet.store import Decision, DecisionsStore, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
 from .parked import ParkedCase
-from .support import row
+from .support import REPO, row
 
 
 class ParkedQuietTest(ParkedCase):
+    def test_only_self_citations_allow_a_wake_when_the_listed_blocker_closes(self):
+        self.tracking.rows = [row(number, status="In Progress") for number in range(1, 6)]
+        details = ("See the #1 brief.", f"See https://github.com/{REPO}/issues/2#issuecomment-123.",
+                   "The #3 brief also requires #5.")
+        for number, detail in enumerate(details, 1):
+            self.tracking.rows[number - 1]["card"]["step"] = {"text": f"Waiting on: ticket:4. {detail}"}
+            self.open_lease(age=0, issue=number)
+
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.tracking.rows[3]["state"] = "closed"
+        self.tracking.rows[4]["state"] = "closed"
+        self.check_repeatedly()
+        self.assertCountEqual(self.wakes(), [("send_mail", "term_old_1"), ("send_mail", "term_old_2")])
+
     def test_rounds_stay_quiet_until_their_own_wait_changes(self):
         waits = ("issue:5", "custody", "operator", "ruling")
         self.tracking.rows = [row(number, status="In Progress") for number in range(1, 7)]

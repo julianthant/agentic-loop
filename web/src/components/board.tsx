@@ -30,6 +30,27 @@ export function NowTable({ m }: { m: Model }) {
   return <>{m.sections.length ? <Active m={m} /> : <Empty>No ticket has work on it right now.</Empty>}</>
 }
 
+export function NextUp({ m, note }: { m: Model; note: string | null }) {
+  return (
+    <div className="grid gap-4">
+      {note && <p role="status" className="text-[13px] text-muted-foreground">{note}</p>}
+      {m.next.length > 0 && (
+        <ol aria-label="Starts next, in order" className="-mx-1.5 grid">
+          {m.next.map((row, i) => <TicketButton key={row.number} m={m} row={row} label={`${i + 1}. ${row.title}`} note={`#${row.number} · ${row.milestone?.title ?? ''}`} />)}
+        </ol>
+      )}
+      {m.waiting.length > 0 && (
+        <section aria-labelledby="h-next-waiting" className="grid gap-1 border-t pt-3">
+          <h3 id="h-next-waiting" className="text-xs font-medium text-muted-foreground">Waiting · {m.waiting.length}</h3>
+          <ul className="-mx-1.5 grid">
+            {m.waiting.map((w) => <TicketButton key={w.row.number} m={m} row={w.row} note={w.reason} />)}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
+}
+
 function Active({ m }: { m: Model }) {
   const head = (s: Model['sections'][number]) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
   return (

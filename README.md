@@ -382,6 +382,11 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts.
+- **Next up**: the tickets the loop would start, in its order: ascending issue number among open Task
+  and Bug issues with a Todo card, a milestone, no open blocker, no lease, no `later` label or Needs you
+  stage, and no over-ceiling file shared with a live or earlier ticket. Below it, **Waiting** names each
+  other open ticket without a lease and the first rule it fails. An empty or stalled list says why: the
+  loop is paused, nothing is ready, or the last check found no free seat.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown

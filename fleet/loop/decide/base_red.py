@@ -102,3 +102,12 @@ def file_park(base, keys, files, evidence, **details):
     reason, data = park(base, keys)
     data["base_red"].update(files=sorted(files), evidence=evidence, **details)
     return reason, data
+
+
+def candidate(latest, paths, after):
+    if after:
+        return all(path in latest and latest[path].get("status") == "completed"
+                   and latest[path].get("conclusion") == "success" and latest[path]["id"] > after[path]
+                   for path in paths)
+    return any(path in latest and latest[path].get("status") == "completed"
+               and latest[path].get("conclusion") == "failure" for path in paths)

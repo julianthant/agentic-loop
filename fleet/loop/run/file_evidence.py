@@ -68,9 +68,12 @@ def park(tracking, project, state, tip, samples, keys):
     base = merge_base(project.root, state.head_sha, tip)
     if not base or not untouched(project.root, base, state.head_sha, files):
         return None, {}
+    runs = {path: samples[path][0]["id"] for path, _ in keys}
     row = verdict(project, base)
     if row and row["outcome"] == "fail" and files <= {item["path"] for item in row["red"]}:
-        return base_red.file_park(base, keys, files, f"full-suite failure on {row['sha']}", suite=row["id"])
+        return base_red.file_park(base, keys, files, f"full-suite failure on {row['sha']}", suite=row["id"], runs=runs)
+    if not row and (proof := peer_evidence(tracking, project, state, tip, base, files, runs)):
+        return base_red.file_park(base, keys, files, proof, runs=runs)
     return None, {}
 
 
@@ -94,6 +97,59 @@ def recovered(loop, project, state, saved, head):
     if not head or not available(project.root, head) or not ancestor(project.root, saved["base"], head):
         return False
     row = verdict(project, head)
-    if not row or row["id"] == saved.get("suite") or not ancestor(project.root, saved["base"], row["sha"]):
-        return False
-    return row["outcome"] == "pass" or set(saved["files"]) <= set((row["comparison"] or {}).get("newly_green", []))
+    if row and row["id"] != saved.get("suite") and ancestor(project.root, saved["base"], row["sha"]):
+        if row["outcome"] == "pass" or set(saved["files"]) <= set((row["comparison"] or {}).get("newly_green", [])):
+            return True
+    return head != saved["base"] and green_task(loop.tracking, project, state, saved, head)
+
+
+def candidates(tracking, state, tip, base, root, paths, *, after=None):
+    repo = state.repository
+    heads = tracking.heads(repo)
+    runs = tracking.runs(repo).values()
+    branches = {run["head_branch"] for run in runs if run.get("path") in paths
+                and (run.get("head_branch") or "").startswith("task/")
+                and heads.get(run["head_branch"]) == run.get("head_sha")}
+    for branch in sorted(branches):
+        head = heads[branch]
+        if head == state.head_sha or (not after and branch == state.branch):
+            continue
+        latest = base_red.latest_runs(runs, branch, head, base=False)
+        if not base_red.candidate(latest, paths, after):
+            continue
+        common = merge_base(root, head, tip)
+        if not common or (after and common == base) or not ancestor(root, base, common):
+            continue
+        fresh = base_red.latest_runs(tracking.commit_runs(repo, head).values(), branch, head, base=False)
+        if base_red.candidate(fresh, paths, after):
+            yield branch, head, common, fresh
+
+
+def peer_evidence(tracking, project, state, tip, base, files, paths):
+    proof = {path: {} for path in files}
+    for branch, head, common, latest in candidates(tracking, state, tip, base, project.root, paths):
+        red = set()
+        for path in paths:
+            run = latest.get(path)
+            if run and run.get("status") == "completed" and run.get("conclusion") == "failure":
+                for job in failed_run_jobs(tracking, state.repository, head, run["id"]):
+                    if job.get("conclusion", "failure") == "failure":
+                        red.update(base_red.failed_files(job))
+        for path in files & red:
+            if untouched(project.root, common, head, [path]):
+                proof[path][head] = branch
+        if all(len(peers) >= 2 for peers in proof.values()):
+            return "; ".join(f"`{path}` on " + ", ".join(f"`{name}` ({sha})" for sha, name in peers.items())
+                             for path, peers in sorted(proof.items()))
+
+
+def green_task(tracking, project, state, saved, head):
+    paths = set(saved["runs"])
+    for _, sha, common, latest in candidates(tracking, state, head, saved["base"], project.root,
+                                              paths, after=saved["runs"]):
+        if not untouched(project.root, common, sha, saved["files"]):
+            continue
+        samples = {path: (latest[path], tracking.jobs(state.repository, latest[path]["id"])) for path in paths}
+        if base_red.green(base_red.results(samples), saved["checks"]):
+            return True
+    return False

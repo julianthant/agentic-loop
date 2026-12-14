@@ -19,6 +19,7 @@ class BlockerGh(FakeGh):
     def __init__(self):
         super().__init__()
         self.replace_during_read = False
+        self.reappear = False
         self.comment_failure = None
         self.concurrent_add = False
         self.events = []
@@ -46,13 +47,16 @@ class BlockerGh(FakeGh):
             return {"addBlockedBy": {"issue": {"id": "I41", "timelineItems": {"nodes": self.events[-2:]}}}}
         if name == "BlockerState":
             events = list(self.events) if not variables.get("events") else []
-            older = self.replace_during_read and not variables.get("events")
+            older = (self.replace_during_read or self.reappear) and not variables.get("events")
+            links = [] if self.reappear and older else list(self.links)
+            if variables.get("events"):
+                self.reappear = False
             if self.replace_during_read and variables.get("events"):
                 self.replace_during_read = False
                 self.links = [link for link in self.links if link["number"] != 3]
                 self.add(3, "manual")
             return {"repository": {"issue": {"id": "I41", "body": self.body, "state": "OPEN",
-                    "blockedBy": {"nodes": list(self.links)}, "timelineItems": {"nodes": events,
+                    "blockedBy": {"nodes": links}, "timelineItems": {"nodes": events,
                     "pageInfo": {"hasPreviousPage": older, "startCursor": "older"}},
                     "comments": {"nodes": list(self.comments), "pageInfo": {"hasPreviousPage": False}}}}}
         if name == "BlockerComments":
@@ -218,6 +222,12 @@ class BlockerSyncTest(PollCase):
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
         self.assertIn("removed", self.gh.comments[-1]["body"])
 
+    def test_link_reappearing_during_pagination_is_deferred_even_with_the_same_event(self):
+        self.gh.reappear = True
+        with self.assertLogs("fleet.tracking.poller.blockers", level="WARNING"):
+            self.assertEqual(self.blockers(), (3,))
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
     def test_manual_replacement_while_reading_older_events_stays_blocking(self):
         self.gh.replace_during_read = True
         self.assertEqual(self.blockers(), (3,))
@@ -252,7 +262,9 @@ class AddReceiptTest(unittest.TestCase):
         self.gh.resumed = {"id": "I41", "number": 41, "url": "url", "parent": {"id": "I9"},
                            "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]},
                            "blockedBy": {"nodes": self.gh.links}}
-        self.publish(41)
+        with tempfile.TemporaryDirectory() as other, patch.dict(os.environ, {"FLEET_CONFIG_DIR": other}):
+            AccountsStore(Path(other) / "accounts.sqlite3").reservations(seats.serve, [self.database])
+            self.publish(41)
         self.assertEqual(self.gh.names().count("AddBlockedBy"), 1)
         self.assertEqual(len(self.gh.comments), 1)
         self.assertIn("E3", self.gh.comments[0]["body"])

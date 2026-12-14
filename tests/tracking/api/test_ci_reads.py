@@ -206,7 +206,6 @@ class CIReadsTest(TestCase):
         self.rest.side_effect = [Response(200, {}, {"workflow_runs": [earlier, RUN]}),
                                  Response(200, {}, earlier), Response(403, {}, None),
                                  Response(200, {}, RUN), Response(200, {}, {"jobs": JOBS}), Response(200, {}, []),
-                                 Response(200, {}, {"workflow_runs": [earlier, RUN]}),
                                  Response(200, {}, earlier), Response(200, {}, {"jobs": [JOBS[1] | {"id": 60}]}),
                                  Response(200, {}, [])]
         self.opener.open.side_effect = [reply(b"FAIL: later run"), reply(b"FAIL: earlier run")]

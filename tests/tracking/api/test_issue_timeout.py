@@ -3,7 +3,7 @@ from threading import Event, current_thread
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.loop.run.inputs import TIMEOUT
+from fleet.loop.run.inputs import TIMEOUT, TrackingClient, TrackingError
 from fleet.tracking.poller import GitHubTransport, Poller, Response
 
 from . import test_issue_cache
@@ -51,6 +51,29 @@ class IssueTimeoutTest(TestCase):
                     attempts[0].join(timeout=1)
                     self.assertFalse(attempts[0].is_alive())
                     self.assertEqual(self.request(path)[1]["data"]["body"], "Updated")
+
+    def test_warm_poll_can_time_out_on_details_while_fresh_comments_remain_available(self):
+        repo = "team/project"
+        self.tracking.poller.poll(repo)
+        self.now += 4
+        client = TrackingClient(self.url)
+        release = Event()
+        rest = self.github.rest
+
+        def slow(path, etag, deadline=None):
+            if path.endswith("/issues/7"):
+                release.wait(5)
+            return rest(path, etag, deadline)
+
+        with (patch.object(self.github, "rest", slow),
+              patch("fleet.tracking.poller.ISSUE_READ_SECONDS", 0.2)):
+            try:
+                self.assertEqual(client.issue(repo, 7)["body"], "Open issue")
+                with self.assertRaisesRegex(TrackingError, "504.*issue details and links"):
+                    client.fresh_issue(repo, 7)
+                self.assertIsInstance(client.fresh_comments(repo, 7), list)
+            finally:
+                release.set()
 
     def test_transport_connect_timeout_fits_the_remaining_issue_budget(self):
         with patch("fleet.tracking.poller.transport.build_opener") as build:

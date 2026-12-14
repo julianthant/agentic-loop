@@ -13,7 +13,7 @@ from .lookup import issue_summary
 from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
-from .transport import GitHubTransport, Response
+from .transport import ISSUE_DEADLINE, GitHubTransport, Response
 
 __all__ = ["GitHubTransport", "Poller", "Response"]
 
@@ -53,6 +53,7 @@ def _fetch_before(fetch, deadline, key):
     results = SimpleQueue()
 
     def run():
+        ISSUE_DEADLINE.set(deadline)
         try:
             results.put((fetch(), None))
         except BaseException as error:
@@ -63,6 +64,8 @@ def _fetch_before(fetch, deadline, key):
         data, error = results.get(timeout=max(0, deadline.left()))
     except Empty:
         raise _timeout(key) from None
+    if deadline.expired:
+        raise _timeout(key)
     if error is not None:
         raise error
     return data

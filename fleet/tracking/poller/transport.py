@@ -1,5 +1,6 @@
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
@@ -23,6 +24,7 @@ LINE_BYTES = 64 * 1024
 ARTIFACT_LIMIT = 512 * 1024 * 1024
 LOG_LIMIT = 64 * 1024 * 1024
 STOPS = (DeadlineReached, TimeoutError)
+ISSUE_DEADLINE = ContextVar("issue_deadline", default=UNBOUNDED)
 
 
 def chunks(response, deadline):
@@ -179,6 +181,8 @@ class GitHubTransport:
             return Response(200, headers, consume(download))
 
     def _request(self, path, headers, body=None, deadline=UNBOUNDED):
+        if deadline is UNBOUNDED:
+            deadline = ISSUE_DEADLINE.get()
         request = Request("https://api.github.com" + path, body, self._headers | headers)
         response = self._open(request, deadline)
         with response:

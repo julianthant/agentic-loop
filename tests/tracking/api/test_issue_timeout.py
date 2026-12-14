@@ -53,8 +53,8 @@ class IssueTimeoutTest(TestCase):
         with patch("fleet.tracking.poller.transport.build_opener") as build:
             opener = build.return_value
             opener.open.side_effect = OSError("unavailable")
-            self.tracking.poller = Poller([{"repository": "team/project", "board": 1}],
-                                          GitHubTransport("fixture-token"))
+            projects = [{"repository": repo, "board": 1} for repo in self.tracking.projects]
+            self.tracking.poller = Poller(projects, GitHubTransport("fixture-token"))
             with patch("fleet.tracking.poller.ISSUE_READ_SECONDS", 1):
                 self.assertEqual(self.request(test_issue_cache.IssueCacheTest.url_path + "7")[0], 503)
             self.assertLessEqual(opener.open.call_args.kwargs["timeout"], 1)

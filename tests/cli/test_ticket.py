@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -35,7 +34,8 @@ TRACKING = {
 class TicketCommandTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, {"FLEET_CONFIG_DIR": directory}))
+        self.enterContext(patch("fleet.github.blockers.project_database",
+                                return_value=Path(directory) / "project.sqlite3"))
 
     def invoke(self, body, gh, *args):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ticket.md"

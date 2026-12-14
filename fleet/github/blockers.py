@@ -1,12 +1,15 @@
 from contextlib import contextmanager
 from hashlib import sha256
-from math import inf, nextafter
-from time import time
+from pathlib import Path
+from uuid import uuid4
 
-from fleet.config.machine import config_dir
+from fleet.config.project import ConfigError, read_toml
 from fleet.github.client import GitHubError
 from fleet.orca.custody import host_lock
-from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.orca.worker_environment import local_store
+from fleet.store import StoreError, open_project, seats
+from fleet.store.accounts import AccountsStoreError
+from fleet.store.blockers import blocker_receipts, save_blocker_receipts
 
 WRITER = "query BlockerWriter { viewer { id } }"
 BEFORE = """
@@ -56,19 +59,32 @@ def receipt(event):
     return f"{RECEIPT_PREFIX}<!-- fleet-blocker:{event} -->"
 
 
+def project_database(repo):
+    matches = []
+    for path in local_store().reservations(seats.served):
+        database = Path(path)
+        try:
+            config = read_toml(database.parent.parent / "fleet.toml")
+        except (ConfigError, OSError):
+            continue
+        if database.is_file() and config.get("repository", "").casefold() == repo.casefold():
+            matches.append(database)
+    if len(matches) != 1:
+        raise GitHubError(f"Cannot identify the registered project database for {repo}")
+    return matches[0]
+
+
 class Receipts:
     def __init__(self, github, repo, number):
         self.github, self.repo, self.number = github, repo, number
-        self.key = f"blocker-receipts:{repo.casefold()}#{number}"
-        directory = config_dir()
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.store = AccountsStore(directory / "accounts.sqlite3")
-        self.state = self.store.check_state(self.key)["result"] or {"writers": {}}
+        self.database = project_database(repo)
+        with open_project(self.database) as store:
+            self.state = blocker_receipts(store, number)
 
     def save(self, pending):
-        at = max(time(), nextafter(self.state.get("checked_at", 0), inf))
-        self.state.update(pending=pending, checked_at=at)
-        self.store.record_check(self.key, self.state)
+        self.state["pending"] = pending
+        with open_project(self.database) as store:
+            save_blocker_receipts(store, self.number, self.state)
 
     def record(self, issue, body, event=None, writer=None):
         if event:
@@ -111,7 +127,7 @@ def receipts(github, repo, number):
             journal = Receipts(github, repo, number)
             journal.resume()
             yield journal
-    except AccountsStoreError as error:
+    except (AccountsStoreError, StoreError) as error:
         raise GitHubError("Could not access Fleet blocker receipts") from error
 
 
@@ -143,4 +159,5 @@ def remove_blocker(journal, issue, blocker, event, writer):
             or (result.get("blockingIssue") or {}).get("id") != blocker["id"]):
         raise GitHubError("GitHub did not confirm the blocked-by removal")
     ref = f"{blocker['repository']['nameWithOwner']}#{blocker['number']}"
-    journal.record(issue, f"Fleet removed the blocked-by link to {ref}. <!-- fleet-unblocked:{event} -->", writer=writer)
+    marker = event or uuid4().hex
+    journal.record(issue, f"Fleet removed the blocked-by link to {ref}. <!-- fleet-unblocked:{marker} -->", writer=writer)

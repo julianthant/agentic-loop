@@ -14,7 +14,7 @@ from . import test_api
 
 class WaitFieldsTest(TestCase):
     def fields(self, blocked):
-        found = wait_fields(SimpleNamespace(state="coding", blocked=blocked, repository="team/project"))
+        found = wait_fields(SimpleNamespace(issue=1, state="coding", blocked=blocked, repository="team/project"))
         return [(ref["repository"], ref["number"]) for ref in found["waits_on"]], found["needs_person"]
 
     def test_a_reason_is_classified_as_the_loop_reads_it(self):

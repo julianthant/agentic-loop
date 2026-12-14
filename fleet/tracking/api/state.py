@@ -19,7 +19,6 @@ from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
 
-
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
 PERSON_WAIT = re.compile(
     r"\s*Waiting on:\s*(?:operator|orchestrator|approval|approved?|approves|ruling|permission|"
@@ -144,8 +143,8 @@ class Tracking:
             use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
                         and started is not None and 0 <= flights.clock() - started < INTERVAL)
         discussion_sample = sources.get("comments")
-        cached = comments and not fresh and discussion_sample and (not discussion_sample["stale"]
-                                                                   or discussion_sample.get("restored"))
+        cached = comments and not fresh and discussion_sample and (
+            not discussion_sample["stale"] or discussion_sample.get("restored") or sample.get("restored"))
         fetch_comments = comments and not fresh and not cached
         if not use_poll:
             def fetch():
@@ -258,20 +257,20 @@ class Tracking:
         if route == "decisions":
             return self.decision_list()
         if route == "leases":
-            if number is None:
-                return self.leases(repo)
-            return self.issue(repo, number, comments=False, caller="leases")["data"]["leases"]
-        if route == "issues" and number is not None:
-            return self.issue(repo, number)
+            return (self.leases(repo) if number is None else
+                    self.issue(repo, number, comments=False, caller="leases")["data"]["leases"])
         self.project(repo)
         if route == "jobs":
             return self.poller.jobs(repo, number)
         if route == "job-errors":
             return self.poller.job_errors(repo, number)
-        sources = self.poller.snapshot(repo)
-        return self.issue_list(repo, sources, self.leases(repo)) if route == "issues" else sources[route]
+        if route == "issues":
+            if number is not None:
+                return self.issue(repo, number)
+            return self.issue_list(repo, self.leases(repo), *self.poller.list_snapshot(repo))
+        return self.poller.snapshot(repo)[route]
 
-    def issue_list(self, repo, sources, rows):
+    def issue_list(self, repo, rows, sources, comments):
         sample = sources["issues"]
         if sample["data"] is None:
             return sample
@@ -284,7 +283,7 @@ class Tracking:
         return sample | {"data": [
             self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
                            round_state=rounds.get(number), waiting=waiting.get(number))
-            | {"batch": batch_of(row, self.poller.cached_comments(repo, number)) if labelled_later(row) else None}
+            | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}
 
@@ -359,10 +358,11 @@ class Tracking:
             return state
 
     def event_sources(self):
-        snapshots = {repo: self.poller.snapshot(repo) for repo in self.projects}
-        for repo, sources in snapshots.items():
+        snapshots = {}
+        for repo in self.projects:
+            snapshots[repo], comments = self.poller.list_snapshot(repo)
             for name in ("milestones", "pulls", "runs", "heads"):
-                yield (name, repo), sources[name]["data"]
+                yield (name, repo), snapshots[repo][name]["data"]
             try:
                 leases = self.leases(repo)
             except StoreError:
@@ -370,7 +370,7 @@ class Tracking:
                 continue
             yield ("project_health", repo), {"error": None}
             yield ("leases", repo), [stable_lease(lease) for lease in leases]
-            issues = self.issue_list(repo, sources, leases)["data"]
+            issues = self.issue_list(repo, leases, snapshots[repo], comments)["data"]
             yield ("issues", repo), None if issues is None else [
                 row | {"leases": [stable_lease(lease) for lease in row["leases"]]} for row in issues
             ]

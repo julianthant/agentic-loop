@@ -146,6 +146,9 @@ class Poller:
             load(self._projects[repository], repository, path, log)
 
     def snapshot(self, repository):
+        return self.list_snapshot(repository)[0]
+
+    def list_snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
 
     def sources(self, repository):

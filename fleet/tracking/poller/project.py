@@ -76,12 +76,12 @@ class ProjectPoll:
         cached = self.answers.get(name) if sample.last_good_at is None else None
         return (sample, {}) if cached is None else (cached, {"restored": True})
 
-    def _answered(self, name, sample, now, view=Sample.snapshot, number=None):
-        used, mark = self.answer(name, sample)
-        rows = used.data
-        if number is not None and rows is not None:
-            rows = {number: rows[number]} if number in rows else {}
-        return view(replace(used, data=rows, error=sample.error), now) | mark
+    def _selected(self):
+        selected = {}
+        for name, live in self.samples.items():
+            sample, mark = self.answer(name, live)
+            selected[name] = (replace(sample, error=live.error) if mark else sample, mark)
+        return selected
 
     def retire(self, **samples):
         for name, sample in samples.items():
@@ -94,31 +94,33 @@ class ProjectPoll:
 
     def snapshot(self, now, number=None):
         with self.state_lock:
-            samples = self.samples.copy()
+            selected = self._selected()
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
-            discussions = self.discussions
-        if number is None:
-            sources = {name: self._answered(name, sample, now) for name, sample in samples.items()}
-        else:
-            sources = {"pulls": self._answered("pulls", samples["pulls"], now)}
-            for name in ("issues", "issue_details"):
-                sources[name] = self._answered(name, samples[name], now, number=number)
-        discussions, mark = self.answer("comments", discussions)
+            discussions, mark = self.answer("comments", self.discussions)
+        sources = {}
+        names = selected if number is None else ("issues", "issue_details", "pulls")
+        for name in names:
+            sample, restored = selected[name]
+            if number is not None and name != "pulls" and sample.data is not None:
+                rows = sample.data
+                sample = replace(sample, data={number: rows[number]} if number in rows else {})
+            sources[name] = sample.snapshot(now) | restored
         if sources["issues"]["data"] is not None:
             for other in (sources["issue_details"], discussions.status(now) | mark):
                 if other.get("restored"):
                     sources["issues"] = with_oldest(sources["issues"], other)
         if number is None:
-            return sources
+            comments = discussions.data if discussions.data is not None and not discussions.error else {}
+            return sources, lambda issue: comments.get(issue, [])
         if discussions.data is not None and not discussions.error:
             sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now) | mark
         return sources, observation, pending
 
     def sources(self, now):
         with self.state_lock:
-            samples = self.samples.copy()
-        return {name: self._answered(name, sample, now, Sample.status) for name, sample in samples.items()}
+            selected = self._selected()
+        return {name: sample.status(now) | mark for name, (sample, mark) in selected.items()}
 
     def publish(self, **samples):
         with self.state_lock:

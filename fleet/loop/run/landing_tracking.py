@@ -63,21 +63,25 @@ def park(tracking, state, project, run=None, jobs=None, rows=(), required=None, 
     if not keys:
         return None, {}
     workflows = snapshot(tracking, repo, branch, tip, base=True)
-    if workflows and (not base or not base_red.also_red(base_red.results(workflows), keys)):
-        return None, {}
+    if workflows:
+        if not base or not base_red.also_red(base_red.results(workflows), keys):
+            return None, {}
+        candidate = base_red.park(base, keys)
+    else:
+        if any(item.get("head_branch") == branch and item.get("event") != "pull_request"
+               for item in tracking.runs(repo).values()):
+            return None, {}
+        reports = {run["id"]: errors} if run and errors is not None else {}
+        candidate = file_evidence.park(tracking, project, state, tip, samples, keys, reports)
+        if not candidate[0]:
+            return None, {}
     if required:
         pulls, pull, stale = required
         _, checks = pulls.required_checks(pull)
         rows = [row for row in checks if row["bucket"] in ("fail", "cancel") and not stale(row)]
     if not base_red.required_proven(samples, keys, rows):
         return None, {}
-    if workflows:
-        return base_red.park(base, keys)
-    if any(item.get("head_branch") == branch and item.get("event") != "pull_request"
-           for item in tracking.runs(repo).values()):
-        return None, {}
-    reports = {run["id"]: errors} if run and errors is not None else {}
-    return file_evidence.park(tracking, project, state, tip, samples, keys, reports)
+    return candidate
 
 
 def resume(loop, project, state):

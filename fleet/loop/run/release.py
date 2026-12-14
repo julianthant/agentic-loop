@@ -5,6 +5,7 @@ from fleet.loop.decide import HOLD_STATE, held_or_nonwork
 from fleet.loop.issue import decision_issue
 from fleet.loop.run._receipt import MISMATCH
 from fleet.loop.run.advisor import advisor_lock, release_advisor
+from fleet.loop.run.board import status_for
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.review_custody import stop_reviewer
@@ -15,14 +16,13 @@ from fleet.store.events import confirm_exit
 from fleet.store.releases import release_fence
 
 
-REQUEUED_CARD = (("stage", None), ("agent", None), ("status", "Todo"))
-
-
-def requeue_card(tracking, repo, number, card):
+def requeue_card(tracking, repo, number, row, state=None):
+    card = row.get("card")
     if card is None:
         return []
     written = []
-    for field, value in REQUEUED_CARD:
+    status, _ = status_for(read_ticket(row)[0], row, state)
+    for field, value in (("stage", None), ("agent", None), ("status", status)):
         current = (card.get(field) or {}).get("text" if field == "agent" else "name")
         if current == value or field == "stage" and current == HOLD_STATE:
             continue
@@ -35,8 +35,9 @@ def requeue_released(tracking, project, issue):
     with open_project(project.database) as store:
         if any(lease.issue == issue for lease in store.list_leases()):
             return []
+        state = store.ticket_round(project.repository, issue)
     row = decision_issue(tracking, project.repository, issue)
-    return requeue_card(tracking, project.repository, issue, row.get("card"))
+    return requeue_card(tracking, project.repository, issue, row, state)
 
 
 def requeue_idle(tracking, project, issue):
@@ -49,11 +50,11 @@ def requeue_idle(tracking, project, issue):
             state, parked = store.ticket_round(repo, issue), store.parked_coder(issue)
         if not idle_card(row, read_ticket(row)[0], state, parked):
             return []
-        return requeue_card(tracking, repo, issue, row["card"])
+        return requeue_card(tracking, repo, issue, row, state)
 
 
 def idle_card(row, ticket, state, parked):
-    if (((row.get("card") or {}).get("status")) or {}).get("name") != "In Progress":
+    if ticket.card not in ("In Progress", "Active"):
         return False
     if not ticket.open:
         return state.blocked == MISMATCH if state else not merged(row.get("pull_request") or {})

@@ -191,7 +191,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         landed = None
         if issue is None:
             for name in labels:
-                _ensure_label(github, repo, name)
+                ensure_label(github, repo, name)
             fields = {"title": title, "body": body, "milestone": milestone, "type": issue_type}
             created = github.rest("POST", f"repos/{repo}/issues", fields | ({"labels": list(labels)} if labels else {}))
             issue = {"id": created["node_id"], "number": created["number"], "url": created["html_url"],
@@ -268,9 +268,9 @@ def issue_receipt(github, repo, number, marker=None):
         before = comments["pageInfo"]["startCursor"]
 
 
-def _ensure_label(github, repo, name):
+def ensure_label(github, repo, name):
     try:
-        github.rest("GET", f"repos/{repo}/labels/{quote(name)}")
+        github.rest("GET", f"repos/{repo}/labels/{quote(name, safe='')}")
     except GitHubError:
         github.rest("POST", f"repos/{repo}/labels", {"name": name, "color": "d73a4a"})
 

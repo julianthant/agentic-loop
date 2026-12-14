@@ -13,6 +13,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
+from fleet.loop.run.board import IN_FLIGHT
 from fleet.loop.run.briefs import launch_prompt, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_refusal, quiet_hosts, reject_account,
                                     replacement_lock, retire_restart_collision, saved_intent, stop_reserved_worker,
@@ -28,10 +29,8 @@ from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
 from fleet.store.events import by_hand
-from fleet.store.tickets import PUBLISHING
 
 SIGN_IN_COOLDOWN = 30 * 60
-WITH_THE_LOOP = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 
 class AccountHeld(OrcaError):
@@ -295,7 +294,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
 def admit_start(project, issue, force=False):
     with open_project(project.database) as store:
         state = store.ticket_round(project.repository, issue)
-    if state and state.state in WITH_THE_LOOP and not force:
+    if state and state.state in IN_FLIGHT and not force:
         raise RuntimeError(f"#{issue}'s round is {state.state}: wait for the loop, or run fleet start {issue} --force")
     return state
 
@@ -304,7 +303,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
           before_reserve=None):
     previous = admit_start(project, action.issue, force)
     info = fresh_coder_info(tracking, project, info)
-    forced = previous and previous.state in WITH_THE_LOOP
+    forced = previous and previous.state in IN_FLIGHT
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     request = request_key(project, action, claim=seat.claim)
@@ -331,7 +330,9 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     if lost:
         stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
         raise RuntimeError("another start holds this ticket's lease; its worker was stopped or stays reserved")
-    write_lease_card(tracking, project, action.issue, session.route)
+    tracking.write_card(project.repository, action.issue, "agent", session.route)
+    if info.status != "Active":
+        tracking.write_card(project.repository, action.issue, "status", "Active")
 
 
 def seat_full(error):
@@ -345,11 +346,6 @@ def worktree_head(orca, path):
         code, head = orca.terminal_output(["git", "-C", str(path), "rev-parse", "--verify", "HEAD"], orca.timeout)
     head = (head or "").strip()
     return head if code == 0 and re.fullmatch("[0-9a-f]{40}", head) else None
-
-
-def write_lease_card(tracking, project, issue, route):
-    tracking.write_card(project.repository, issue, "agent", route)
-    tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
 def pr_mid_merge(repository, branch):

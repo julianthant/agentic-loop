@@ -358,8 +358,7 @@ def current_head(store, state):
 
 
 def card_updates(ticket, info, lease):
-    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route),
-              ("status", info.status, "In Progress"))
+    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route))
     return [(field, expected) for field, current, expected in fields if current != expected]
 
 

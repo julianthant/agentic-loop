@@ -10,10 +10,10 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, dependency_resume, full_suite, landing_slot, log as decision_log, parking, restart, reviews, rounds, tells
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_slot, log as decision_log, parking, restart, reviews, rounds, tells
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
-from fleet.loop.run.closed import check_closed, closed_flags
+from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
 from fleet.loop.run.harness import observations, ping_host
@@ -260,6 +260,9 @@ class Loop:
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         idle = idle_card_jobs(self, project, rows, tickets, states, parked, switching | {lease.issue for lease in leases})
+        delegated = {record["issue"] for record in idle} | {a.issue for a in planned if a.kind == "release"}
+        delegated.update(row["number"] for row in rows if row.get("state") == "closed" and needs_finish(row))
+        board.reconcile(self, project, rows, tickets, states, leases, delegated)
         records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)
@@ -271,7 +274,7 @@ class Loop:
                 work = (partial(rounds.reconcile_card, self.tracking, project, lease.issue, lease.session)
                         if rounds.card_updates(tickets[lease.issue], info, lease) else None)
             elif lease.role == "coder" and info and info.status == "Todo":
-                work = partial(actions.write_lease_card, self.tracking, project, lease.issue, lease.session.route)
+                work = partial(self.tracking.write_card, project.repository, lease.issue, "agent", lease.session.route)
             else:
                 work = None
             if work is not None:

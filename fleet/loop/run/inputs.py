@@ -7,6 +7,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
+from fleet.github.client import GitHub
+from fleet.github.labels import update_labels
 from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
@@ -104,6 +106,9 @@ class TrackingClient:
             raise TrackingError(f"tracking returned invalid issue matches for {repo}")
         return rows
 
+    def write_labels(self, repo, number, add, remove):
+        update_labels(GitHub(), repo, number, add, remove)
+
     def write_card(self, repo, number, field, value):
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()
         return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value},
@@ -123,6 +128,12 @@ class TrackingClient:
                 with self.opener(request, timeout=timeout) as reply:
                     return json.loads(reply.read())
             except (OSError, ValueError) as error:
+                if route == "cards" and isinstance(error, HTTPError) and error.code == 400:
+                    try:
+                        message = json.load(error)["error"]
+                    except (OSError, ValueError, TypeError, KeyError):
+                        message = str(error)
+                    raise TrackingError(f"tracking POST cards: {message}") from error
                 if not can_retry or not _transient(error):
                     raise TrackingError(f"tracking {method} {route}: {error}") from error
                 sleep(TRANSPORT_RETRY_WAIT)

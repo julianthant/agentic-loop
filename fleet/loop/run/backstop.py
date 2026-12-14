@@ -24,8 +24,12 @@ FIX_LIMIT = 3
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
+def settle_key(repository, row):
+    return f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}"
+
+
 def decision_id(repository, row):
-    key = f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}"
+    key = settle_key(repository, row)
     return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
 
 
@@ -44,7 +48,6 @@ def round_waits(rows, states, leases):
 
 
 def publish_backstop(accounts, repository, flags, now=None, waits=None):
-    waits = waits or {}
     DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
@@ -52,8 +55,8 @@ def publish_backstop(accounts, repository, flags, now=None, waits=None):
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )
         for row in flags
-    ], waits={decision_id(repository, row): waits[row["issue"]] for row in flags if row["issue"] in waits},
-        now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
+    ], items={decision_id(repository, row): (settle_key(repository, row), row["issue"]) for row in flags},
+        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

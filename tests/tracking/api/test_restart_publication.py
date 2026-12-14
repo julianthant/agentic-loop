@@ -64,7 +64,8 @@ class RestartPublicationTest(WarmRestartCase):
                     self.assertTrue(sources["comments"]["restored"])
                     self.assertEqual(sources["comments"]["data"][0]["body"], "A comment")
                 elif view == "list":
-                    sources = poller.snapshot(REPO)
+                    sources, comments = poller.list_snapshot(REPO)
+                    self.assertEqual(comments(7)[0]["body"], "A comment")
                     self.assertEqual(sources["issues"]["data"][7]["body"], "Open issue")
                     self.assertEqual(sources["issue_details"]["data"][7]["cards"][0]["id"], "card")
                 else:

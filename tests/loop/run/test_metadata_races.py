@@ -28,7 +28,7 @@ class MetadataRaceTest(CorrectionCase):
         before = self.ticket()
         code, output = self.invoke("--blocked", "Waiting on: issue:2", owner=owner)
         self.assertEqual(code, 0, output)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.polls(4)
         resumed = self.ticket()
         self.assertEqual((resumed.source, resumed.head_sha, resumed.failure, resumed.notes),

@@ -73,7 +73,7 @@ class RecordedReasonsTest(RoundCase):
         self.assertEqual((len(self.starts()), self.ticket().blocked), (1, None))
 
     def test_ambiguous_additional_wait_keeps_the_round_parked(self):
-        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
+        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"},
                                    row(3, status="Backlog"), row(4, status="Backlog")])
         for detail in ("issue:2. Ticket:3 must close too.",
                        "issue:2 - ticket:3 must close too",
@@ -103,7 +103,7 @@ class RecordedReasonsTest(RoundCase):
                 self.open_lease(age=0)
 
     def test_operator_wait_or_unread_reference_after_a_clause_end_stays_parked(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         for reason in ("Waiting on: operator (Development recopy, Duo)",
                        "Waiting on: issue:2. Then the operator approves the recopy.",
                        "Waiting on: issue:2 - orchestrator ruling",

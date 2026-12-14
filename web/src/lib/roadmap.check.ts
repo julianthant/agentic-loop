@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { isOpen, openingProject, type Milestone, type Ref, type Round, type Row } from './model.ts'
+import { awaitsOperator, isOpen, openingProject, type Milestone, type Ref, type Round, type Row } from './model.ts'
 import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, waitOf, whoOf, whoParts, type LiveLease } from './roadmap.ts'
 
 const REPO = 'o/p'
@@ -15,7 +15,9 @@ const lease = (stage: string, updated_at = 1) => ({ role: 'coder', stage, restar
 
 assert.equal(kindOf(T(1, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } })), 'you')
 assert.equal(kindOf(T(1, { leases: [lease('Coding')] })), 'run')
-assert.equal(kindOf(T(1, { card: { status: { name: 'In Progress' } } })), 'run')
+for (const card of [{ status: { name: 'In Progress' } }, { status: { name: 'In Progress' }, stage: { name: 'Coding' } }]) {
+  assert.equal(kindOf(T(1, { card })), 'ready', 'a card with no round and no lease is not running')
+}
 assert.equal(kindOf(T(1, { labels: [{ name: 'later' }], blocked_by: [ref(2)] })), 'held')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2)] })), 'wait')
 assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waiting for other/repo#2')
@@ -52,7 +54,14 @@ assert.deepEqual(statusOf(at('ci_pending', { ci_rounds: 1, fix_rounds: 2 }, { ca
 const live = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 assert.equal(statusOf(at('coding', {}, { card: live })).step, 'Writing tests')
 const held = { stage: { name: 'Needs you' }, step: { text: 'Pick one' } }
-for (const [card, hold] of [[stale, null], [held, 'question']] as const) {
+for (const card of [stale, { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator — Mac2 offline' } }]) {
+  const leased = { card, leases: [lease('Coding')] }
+  for (const row of [T(1, leased), at('coding', { asking: false }, { card }), at('coding', { asking: true }, { card })]) {
+    assert.equal(awaitsOperator(row), true)
+    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', 'Needs you', card.step.text])
+  }
+}
+for (const [card, hold] of [[held, 'question']] as const) {
   const before = at('coding', { asking: true, hold }, { card })
   const after = at('coding', { asking: false, hold }, { card })
   assert.deepEqual([kindOf(before), statusOf(before).label, statusOf(before).step], ['you', 'Needs you', card.step.text])
@@ -106,7 +115,45 @@ const parkedIn = (row: Row, others: Row[] = [], projects: Record<string, Row[]> 
   waiting(build([row, ...others], [], REPO, [], projects)).map((t) => t.number)
 const dependent = blockedBy(1, 'Waiting on: issue:2', { waits_on: on(2) })
 assert.deepEqual(parkedIn(dependent, [T(2)]), [1])
-assert.deepEqual(parkedIn(dependent, [T(2, { state: 'closed' })]), [1], 'the round is still waiting to resume')
+assert.deepEqual(parkedIn(dependent, [T(2, { state: 'closed' })]), [], 'a wait on a closed issue has ended')
+const ended = (row: Row, others: Row[]) => build([row, ...others], [M(1, 'A')], REPO).by.get(row.number)!
+for (const row of [
+  ended(blockedBy(2873, 'Waiting on: issue:2871', { waits_on: on(2871) }), [T(2871, { state: 'closed' })]),
+  ended(blockedBy(2873, 'Waiting on: issue:2871'), [T(2871, { state: 'closed' })]),
+  blockedBy(2873, 'Waiting on: issue:2871', { waits_on: on(2871) }, { blocked_by: [ref(2871, 'CLOSED')] }),
+  ended(blockedBy(2873, 'Waiting on: issue:2871', { waits_on: on(2871) }, { card: { stage: { name: 'Coding' }, step: { text: 'Waiting on: issue:2871' } } }), [T(2871, { state: 'closed' })]),
+]) {
+  assert.equal(kindOf(row), 'run')
+  assert.equal(waitOf(row), null)
+  assert.deepEqual(statusOf(row), { label: 'Coding', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: null })
+  assert.deepEqual(trackOf(row), ['active', 'pending', 'pending', 'pending'])
+}
+assert.equal(kindOf(ended(blockedBy(1, 'Waiting on: issue:2 and issue:3'), [T(2, { state: 'closed' }), T(3)])), 'wait', 'one open reference keeps the wait')
+for (const stage of ['Coding', 'Waiting']) {
+  const step = (text: string, o: Partial<Row> = {}) => T(2834, { card: { status: { name: 'In Progress' }, stage: { name: stage }, step: { text } }, ...o })
+  for (const row of [
+    ended(step('Waiting on: #3228'), [T(3228, { state: 'closed' })]),
+    ended(step('Waiting on: issue:3228'), [T(3228, { state: 'closed' })]),
+    step('Waiting on: o/p#3228', { blocked_by: [ref(3228, 'CLOSED')] }),
+    ended(step('Waiting on: #3228', { round: round('coding') }), [T(3228, { state: 'closed' })]),
+  ]) {
+    assert.notEqual(kindOf(row), 'wait', `${stage}: ${row.card?.step?.text}`)
+    assert.equal(waitOf(row), null)
+    assert.ok(!/3228/.test(statusOf(row).step ?? ''))
+  }
+  assert.equal(kindOf(ended(step('Waiting on: #3228'), [T(3228)])), 'wait')
+}
+const shown = build([
+  blockedBy(1, 'Waiting on: issue:2', { waits_on: on(2) }), T(2),
+  T(3, { card: { ...todo, step: { text: 'Waiting on: #4' } } }), T(4),
+  blockedBy(5, 'Waiting on: issue:6', { waits_on: on(6) }), T(6, { state: 'closed' }),
+  T(7, { card: { ...todo, step: { text: 'Waiting on: #6' } } }),
+], [M(1, 'A')], REPO)
+for (const row of shown.by.values()) {
+  const said = [statusOf(row).step, waitOf(row)].some((text) => /^waiting on:\s*(?:issue|ticket|#|[\w.-]+\/)/i.test(text ?? ''))
+  assert.equal(said, shown.blockers(row).length > 0, `#${row.number} names a wait only when it waits on an open issue`)
+}
+assert.deepEqual([1, 3].map((n) => shown.blockers(shown.by.get(n)!).map((b) => b.number)), [[2], [4]])
 assert.deepEqual(parkedIn(dependent), [1])
 assert.deepEqual(parkedIn(blockedBy(1, 'Waiting on: ticket:Team/Other#2', { waits_on: on(2, 'team/other') }), [], { 'Team/Other': [T(2)] }), [1])
 assert.deepEqual(parkedIn(blockedBy(1, 'Waiting on: issue:2'), [T(2)]), [1], 'older rounds may lack parsed references')

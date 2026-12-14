@@ -77,7 +77,7 @@ class ReplayTest(unittest.TestCase):
             ((TimeoutError("account list"),), False, False),
             ((active(), fail("invalid_argument")), True, False),
             ((active(), launch("unconfirmed", host="h"), ok({})), True, False),
-            ((active(), launch(), TimeoutError("rename")), False, True),
+            ((active(), launch(), ok({"terminals": []}), TimeoutError("rename")), False, True),
         )
         for replies, refused, uncertain in cases:
             with self.subTest(replies=replies):

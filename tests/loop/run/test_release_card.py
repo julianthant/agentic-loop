@@ -121,6 +121,7 @@ class LoopReleaseCardTest(LoopCase):
         self.check()
 
         self.assertEqual((failed, self.leases(), self.card()[0]), ([1], [], "In Progress"))
+        self.clock.now += 61
         self.check()
         self.assertEqual(self.card(), ("Todo", None, None))
 

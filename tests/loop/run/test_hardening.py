@@ -112,6 +112,18 @@ class TierTest(unittest.TestCase):
         self.assertEqual(read_ticket(row(body="\u00a0Kind: UI\nTier: normal"), tiers)[1].kind, "ui")
         self.assertEqual(read_ticket(row(body="T\u0131er: easy\nK\u0131nd: ui"), tiers)[0].tier, "normal")
 
+    def test_a_mixed_case_tier_key_is_matched_exactly_before_the_casefold_fallback(self):
+        for tiers, forms in (({"Fast": []}, {"Fast": "Fast", "fast": "fast", "FAST": "fast"}),
+                             ({"Fast": [], "fast": []}, {"Fast": "Fast", "fast": "fast", "FAST": "fast"}),
+                             ({"normal": []}, {"Normal": "normal", "normal": "normal"})):
+            for line, expected in forms.items():
+                with self.subTest(tiers=tiers, line=line):
+                    ticket, _ = read_ticket(row(body=f"Tier: {line}"), tiers)
+                    self.assertEqual(ticket.tier, expected)
+        self.assertIsNone(unknown_tier(read_ticket(row(body="Tier: Fast"), {"Fast": []})[0].tier, {"Fast": []}))
+        self.assertIn("unknown tier 'fast'", unknown_tier(read_ticket(row(body="Tier: fast"), {"Fast": []})[0].tier,
+                                                            {"Fast": []}))
+
     def test_the_kind_line_names_the_kind_and_a_ui_or_docs_tier_line_infers_it(self):
         tiers = {"normal": [], "ui": []}
         kinds = {"Tier: normal\nKind: UI": "ui", "Tier: normal": "backend", "Tier: UI, simple": "ui",

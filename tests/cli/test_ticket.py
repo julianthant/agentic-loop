@@ -34,12 +34,12 @@ TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/xhigh"], "top": ["claud
 
 
 class TicketCommandTest(unittest.TestCase):
-    def invoke(self, body, gh, *args):
+    def invoke(self, body, gh, *args, tiers=TIERS):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ticket.md"
         path.write_text(body, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with (patch("fleet.cli.ticket.tracking", lambda route, **_: TRACKING[route]),
-              patch("fleet.cli.ticket.load_machine", lambda: {"tiers": TIERS}),
+              patch("fleet.cli.ticket.load_machine", lambda: {"tiers": tiers}),
               patch("fleet.cli.ticket.GitHub", lambda: GitHub(gh)),
               redirect_stdout(out), redirect_stderr(err)):
             code = main(["ticket", "--project", "project", "--body-file", str(path), *args])
@@ -112,6 +112,19 @@ class TicketCommandTest(unittest.TestCase):
             code, out, err = self.invoke(BODY.replace("Owned paths: src/**", f"owned paths: {owned}"), gh)
             self.assertEqual((code, out, gh.calls), (1, "", []), owned)
             self.assertIn("missing 'Owned paths:' line", err)
+
+    def test_a_mixed_case_tier_key_is_matched_exactly_before_the_casefold_fallback(self):
+        for tiers, accepted, refused in (({"Fast": ["codex/a/low"]}, ("Fast",), ("fast", "FAST")),
+                                         ({"Fast": ["codex/a/low"], "fast": ["codex/b/low"]}, ("Fast", "fast", "FAST"), ()),
+                                         ({"normal": ["codex/a/low"]}, ("normal", "Normal", "NORMAL"), ("Fast",))):
+            for tier in accepted:
+                code, _, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), FakeGh(), tiers=tiers)
+                self.assertEqual(code, 0, (tiers, tier, err))
+            for tier in refused:
+                gh = FakeGh()
+                code, _, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), gh, tiers=tiers)
+                self.assertEqual((code, gh.calls), (1, []), (tiers, tier))
+                self.assertIn(f"'Tier:' {tier!r} is not a configured tier", err)
 
     def test_every_configured_tier_and_both_kinds_are_accepted(self):
         for tier in TIERS:

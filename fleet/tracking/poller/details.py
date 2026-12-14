@@ -66,12 +66,14 @@ def _version(row):
 class IssueDetails:
     def __init__(self, project, transport, quota):
         self._board = project["board"]
-        self._owner = project["repository"].split("/")[0].casefold()
+        self._repository = project["repository"].casefold()
+        self._owner = self._repository.split("/")[0]
         self._transport = transport
         self._quota = quota
         self._ready = {}
         self._links = {}
         self._card_revisions = {}
+        self._states = {}
 
     def refresh(self, rows, reads, requested=None, *, poll_start):
         requested = requested or {}
@@ -102,6 +104,9 @@ class IssueDetails:
                     self._ready[number] = versions[number], details
                 except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
+        moved = {number for number, row in rows.items()
+                 if number in self._states and self._states[number] != row.get("state")}
+        self._states = {number: row.get("state") for number, row in rows.items()}
         merged, links = {}, {}
         for number, (version, details) in self._ready.items():
             row = rows[number]
@@ -109,7 +114,8 @@ class IssueDetails:
                    details.get("card_revision"))
             cached = self._links.get(number)
             try:
-                relations = cached[1] if cached is not None and cached[0] == key else reads.issue_links(row)
+                relations = (cached[1] if cached is not None and cached[0] == key
+                             and not self._names(cached[1], moved) else reads.issue_links(row))
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = error or "GitHub issue links incomplete"
                 continue
@@ -117,6 +123,11 @@ class IssueDetails:
             merged[number] = details | relations
         self._links = links
         return merged, error
+
+    def _names(self, relations, numbers):
+        return any(link["number"] in numbers
+                   and link["repository"]["nameWithOwner"].casefold() == self._repository
+                   for link in relations["blocked_by"])
 
     def read(self, row, reads):
         id_ = row["node_id"]

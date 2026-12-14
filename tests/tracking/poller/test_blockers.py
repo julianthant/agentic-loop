@@ -4,7 +4,7 @@ from unittest.mock import patch
 from fleet.github.client import GitHub
 from fleet.github.tickets import create_ticket
 from fleet.loop.run.inputs import read_ticket
-from fleet.tracking.poller import Poller
+from fleet.tracking.poller import Poller, Response
 from tests.cli.test_ticket import BODY, TRACKING
 from tests.github.fake import FakeGh
 from tests.tracking.poller.test_poller import PROJECT, Clock, FakeGitHub
@@ -30,7 +30,8 @@ class BlockerGh(FakeGh):
             return {"addBlockedBy": {"issue": {"id": "I41", "timelineItems": {"nodes": self.events[-1:]}}}}
         if name == "BlockerState":
             return {"repository": {"issue": {"id": "I41", "body": self.body, "state": "OPEN",
-                    "blockedBy": {"nodes": self.links}, "timelineItems": {"nodes": self.events},
+                    "blockedBy": {"nodes": self.links}, "timelineItems": {"nodes": self.events,
+                    "pageInfo": {"hasPreviousPage": False}},
                     "comments": {"nodes": self.comments, "pageInfo": {"hasPreviousPage": False}}}}}
         if name == "RemoveBlockedBy":
             node = next(link for link in self.links if link["id"] == variables["blocker"])
@@ -52,6 +53,14 @@ class BlockerSyncTest(unittest.TestCase):
         create_ticket(GitHub(), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
                       lambda repo: TRACKING["milestones"]["data"].values())
         self.api = FakeGitHub()
+        graphql = self.api.graphql
+
+        def read(query, variables):
+            if "BlockerState" in query:
+                return Response(200, {}, {"data": self.gh.graphql("BlockerState", variables)})
+            return graphql(query, variables)
+
+        self.api.graphql = read
         self.poller = Poller([PROJECT], self.api, clock=Clock())
         root = "/repos/sample/first/issues"
         row = {"number": 41, "node_id": "I41", "state": "open", "body": self.gh.body}

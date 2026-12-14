@@ -49,13 +49,15 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
         self.assertEqual(gh.names(), ["Resolve", "POST repos/team/project/issues", "AddSubIssue", "AddCard",
-                                      "CardField", "SetCardField", "AddBlockedBy", "AddBlockedBy"])
+                                      "CardField", "SetCardField", "AddBlockedBy",
+                                      "POST repos/team/project/issues/41/comments", "AddBlockedBy",
+                                      "POST repos/team/project/issues/41/comments"])
         created = gh.calls[1][1]
         self.assertEqual((created["title"], created["milestone"], created["type"]),
                          ("area / slice: one complete ticket", 2, "Task"))
         self.assertTrue(created["body"].startswith("Outcome: the slice works."))
         self.assertEqual(gh.calls[2][1], {"parent": "I9", "child": "I41"})
-        self.assertEqual([call[1]["blocker"] for call in gh.calls[-2:]], ["I3", "I4"])
+        self.assertEqual([call[1]["blocker"] for call in gh.calls[-4::2]], ["I3", "I4"])
         resolve = gh.calls[0][1]
         self.assertEqual((resolve["owner"], resolve["board"], resolve["r0o"], resolve["r0n"]),
                          ("team", 5, "other", "plans"))
@@ -135,5 +137,5 @@ class TicketCommandTest(unittest.TestCase):
         code, out, err = self.invoke(BODY, gh, "--issue", "41")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
-        self.assertEqual(gh.names(), ["Resolve", "CardField", "AddBlockedBy"])
-        self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})
+        self.assertEqual(gh.names(), ["Resolve", "CardField", "AddBlockedBy", "POST repos/team/project/issues/41/comments"])
+        self.assertEqual(gh.calls[-2][1], {"issue": "I41", "blocker": "I4"})

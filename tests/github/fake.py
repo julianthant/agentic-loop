@@ -52,7 +52,8 @@ class FakeGh:
             self.status = "Todo"
             return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "CARD"}}}
         if name == "AddBlockedBy":
-            return {"addBlockedBy": {"issue": {"id": variables["issue"]}}}
+            event = {"id": "E" + variables["blocker"], "blockingIssue": {"id": variables["blocker"]}}
+            return {"addBlockedBy": {"issue": {"id": variables["issue"], "timelineItems": {"nodes": [event]}}}}
         raise AssertionError(name)
 
     @staticmethod

@@ -358,7 +358,9 @@ class Poller:
             if issues.error:
                 requested = {}
             if issues.last_good_at is not None:
-                data, error = project.details.refresh(issues.data, project.reads, requested, poll_start=start)
+                data, error = project.details.refresh(
+                    issues.data, project.reads, requested, poll_start=start,
+                    discussions=discussions.data if not issues.error else None)
                 at = detail_sample.last_good_at if error else issues.last_good_at
                 detail_sample = Sample(data, at, error or issues.error)
             with project.state_lock:

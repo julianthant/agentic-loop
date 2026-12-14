@@ -14,7 +14,8 @@ of evidence.
 
 - The newest completed full-suite verdict on that commit or its ancestors
   must be a failure listing every failing path. A pass supersedes older
-  failures. A run with no verdict supplies no evidence.
+  failures. A verdict on the merge base takes precedence over peers.
+  An older pass cannot rule out a later regression during a suite outage.
 - Without a usable verdict, each failing path must also fail on two other
   task branches. Each branch's merge base must contain the task's merge
   base, and its diff must leave that path untouched. Repeated runs on one

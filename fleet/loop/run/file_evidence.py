@@ -74,7 +74,10 @@ def park(tracking, project, state, tip, samples, keys, reports):
     row = verdict(project, base)
     if row and row["outcome"] == "fail" and files <= {item["path"] for item in row["red"]}:
         return base_red.file_park(base, keys, files, f"full-suite failure on {row['sha']}", suite=row["id"], runs=runs)
-    if not row and (proof := peer_evidence(tracking, project, state, tip, base, files, runs)):
+    # An older pass cannot rule out a regression introduced since that suite ran.
+    if row and row["sha"] == base:
+        return None, {}
+    if proof := peer_evidence(tracking, project, state, tip, base, files, runs):
         return base_red.file_park(base, keys, files, proof, runs=runs)
     return None, {}
 

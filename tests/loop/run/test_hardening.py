@@ -100,10 +100,25 @@ class TierTest(unittest.TestCase):
                     self.assertIn(f"unknown tier {expected!r}", unknown_tier(ticket.tier, tiers))
         self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
 
-    def test_the_kind_line_names_the_kind(self):
-        tiers = {"normal": []}
-        self.assertEqual(read_ticket(row(body="Tier: normal\nKind: UI"), tiers)[1].kind, "ui")
-        self.assertEqual(read_ticket(row(body="Tier: normal"), tiers)[1].kind, "backend")
+    def test_an_indented_or_lowercase_tier_line_is_read_and_held_when_unknown(self):
+        tiers = {"normal": [], "hard": []}
+        for body in ("Branch: task/a\n  Tier: easy", "Branch: task/a\ntier: easy", "Branch: task/a\n\tTIER: Easy"):
+            with self.subTest(body):
+                ticket, _ = read_ticket(row(body=body), tiers)
+                self.assertEqual(ticket.tier, "easy")
+                self.assertIn("unknown tier 'easy'", unknown_tier(ticket.tier, tiers))
+        self.assertEqual(read_ticket(row(body="  kind: UI\nTier: normal"), tiers)[1].kind, "ui")
+
+    def test_the_kind_line_names_the_kind_and_a_ui_or_docs_tier_line_infers_it(self):
+        tiers = {"normal": [], "ui": []}
+        kinds = {"Tier: normal\nKind: UI": "ui", "Tier: normal": "backend", "Tier: UI, simple": "ui",
+                 "Tier: docs": "docs", "Tier: UI": "ui", "Tier: backend": "backend",
+                 "Tier: UI, simple\nKind: backend": "backend", "Tier: ui\nKind: backend": "backend"}
+        for body, kind in kinds.items():
+            with self.subTest(body):
+                self.assertEqual(read_ticket(row(body=body), tiers)[1].kind, kind)
+        ticket, info = read_ticket(row(body="Tier: ui"), tiers)
+        self.assertEqual((ticket.tier, info.kind, unknown_tier(ticket.tier, tiers)), ("ui", "ui", None))
 
 
 class RemoteTest(LoopCase):

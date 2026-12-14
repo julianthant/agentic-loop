@@ -92,6 +92,14 @@ class TicketCommandTest(unittest.TestCase):
             self.assertEqual((code, out, gh.calls), (1, "", []), kind)
             self.assertIn(f"'Kind:' {kind!r} is not backend or ui", err)
 
+    def test_a_tier_or_kind_line_in_another_case_or_indented_counts_as_a_duplicate(self):
+        for extra, label in (("tier: easy\n", "Tier"), ("  Tier: easy\n", "Tier"),
+                             ("kind: docs\n", "Kind"), ("\tKIND: docs\n", "Kind")):
+            gh = FakeGh()
+            code, out, err = self.invoke(BODY.replace("Outcome:", f"{extra}Outcome:"), gh)
+            self.assertEqual((code, out, gh.calls), (1, "", []), extra)
+            self.assertIn(f"'{label}:' occurs 2 times", err)
+
     def test_every_configured_tier_and_both_kinds_are_accepted(self):
         for tier in TIERS:
             for kind in ("backend", "ui", "`UI`"):

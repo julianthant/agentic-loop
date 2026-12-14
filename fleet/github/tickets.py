@@ -1,9 +1,7 @@
 import re
-from contextlib import nullcontext
 from urllib.parse import quote
 
 from fleet.config.project import is_pathspec
-from fleet.github.blockers import add_blocker, receipts
 from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
@@ -13,7 +11,7 @@ LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
 REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
 
 
-ISSUE_STATE = """id number url state body milestone { number } parent { id }
+ISSUE_STATE = """id number url state milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
 blockedBy(first: 100) { nodes { id } }"""
 ADD_SUB_ISSUE = """
@@ -67,6 +65,11 @@ query Receipt($owner: String!, $name: String!, $number: Int!, $before: String) {
       comments(last: 100, before: $before) { nodes { body viewerDidAuthor } pageInfo { hasPreviousPage startCursor } }
     }
   }
+}
+"""
+ADD_BLOCKED_BY = """
+mutation AddBlockedBy($issue: ID!, $blocker: ID!) {
+  addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
 }
 """
 
@@ -200,7 +203,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         else:
             github.set_card_field(item, "status", "Todo")
         done.append("status")
-        _add_blockers(github, issue, blockers, ids, done.append, repo=repo)
+        _add_blockers(github, issue, blockers, ids, done.append)
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}
@@ -281,7 +284,7 @@ def add_existing_ticket(github, repo, board, number, milestone, refs, save_attem
         return
     if (issue["milestone"] or {}).get("number") != milestone:
         github.rest("PATCH", f"repos/{repo}/issues/{number}", {"milestone": milestone})
-    _add_blockers(github, issue, blockers, ids, repo=repo)
+    _add_blockers(github, issue, blockers, ids)
     attempt = {"project": project, "issue": issue["id"]}
     save_attempt(attempt)
     item = _create_card(github, project, issue["id"])
@@ -323,24 +326,19 @@ def link_blockers(github, repo, number, blockers):
     _, ids, issue = _resolve(github, repo, None, blockers, number)
     if issue["state"] != "OPEN":
         return False
-    try:
-        refs = ticket_refs(ticket_lines(issue.get("body") or ""), repo).get("Blocked by", ())
-    except TicketRefused:
-        refs = ()
-    declared = {(name.casefold(), n) for name, n in refs}
-    _add_blockers(github, issue, blockers, ids, repo=repo if declared else None, declared=declared)
+    _add_blockers(github, issue, blockers, ids)
     return True
 
 
-def _add_blockers(github, issue, blockers, ids, record=None, *, repo=None, declared=None):
+def _add_blockers(github, issue, blockers, ids, record=None):
     present = {node["id"] for node in issue["blockedBy"]["nodes"]}
-    with (receipts(github, repo, issue["number"]) if repo and blockers else nullcontext()) as journal:
-        for ref in dict.fromkeys(blockers):
-            if ids[ref] not in present:
-                body_link = declared is None or (ref[0].casefold(), ref[1]) in declared
-                add_blocker(github, issue, ids[ref], ref, journal if body_link else None)
-                if record is not None:
-                    record(f"blocked by {ref[0]}#{ref[1]}")
+    for ref in dict.fromkeys(blockers):
+        if ids[ref] not in present:
+            reply = github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+            if ((reply.get("addBlockedBy") or {}).get("issue") or {}).get("id") != issue["id"]:
+                raise GitHubError(f"GitHub did not confirm the blocked-by edge for {ref[0]}#{ref[1]}")
+            if record is not None:
+                record(f"blocked by {ref[0]}#{ref[1]}")
 
 
 def _resolve(github, repo, board, refs, resume):

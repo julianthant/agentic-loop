@@ -2,10 +2,6 @@
 
 from http.client import HTTPException
 
-from fleet.github.blockers import RECEIPT_PREFIX
-from fleet.github.client import GitHubError
-
-from .blockers import DeferredSync, sync
 from .quota import PollUnavailable
 
 CARD_FIELD = """
@@ -69,7 +65,6 @@ def _version(row):
 
 class IssueDetails:
     def __init__(self, project, transport, quota):
-        self._repository = project["repository"]
         self._board = project["board"]
         self._owner = project["repository"].split("/")[0].casefold()
         self._transport = transport
@@ -78,7 +73,7 @@ class IssueDetails:
         self._links = {}
         self._card_revisions = {}
 
-    def refresh(self, rows, reads, requested=None, *, poll_start, discussions=None):
+    def refresh(self, rows, reads, requested=None, *, poll_start):
         requested = requested or {}
         versions = {number: _version(row) for number, row in rows.items()}
         self._card_revisions = {number: revision for number, revision in self._card_revisions.items()
@@ -110,26 +105,11 @@ class IssueDetails:
         merged, links = {}, {}
         for number, (version, details) in self._ready.items():
             row = rows[number]
-            has_receipt = discussions is not None and any(
-                (comment.get("body") or "").startswith(RECEIPT_PREFIX) for comment in discussions.get(number, ())
-            )
             key = (version, row.get("sub_issues_summary"), row.get("issue_dependencies_summary"),
-                   details.get("card_revision"), has_receipt, row.get("body"))
+                   details.get("card_revision"))
             cached = self._links.get(number)
             try:
-                if cached is not None and cached[0] == key:
-                    relations = cached[1]
-                else:
-                    relations = reads.issue_links(row)
-                    if discussions is not None and (has_receipt or relations["blocked_by"]):
-                        relations = sync(self._repository, row, relations, self._blocker_state, has_receipt)
-            except DeferredSync:
-                merged[number] = details | relations
-                continue
-            except GitHubError:
-                error = error or "GitHub blocker sync failed"
-                merged[number] = details | relations
-                continue
+                relations = cached[1] if cached is not None and cached[0] == key else reads.issue_links(row)
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = error or "GitHub issue links incomplete"
                 continue
@@ -137,12 +117,6 @@ class IssueDetails:
             merged[number] = details | relations
         self._links = links
         return merged, error
-
-    def _blocker_state(self, query, variables):
-        body = self._request(query, variables, "issue_details")
-        if body.get("errors"):
-            raise PollUnavailable("GitHub blocker state unavailable")
-        return body["data"]
 
     def read(self, row, reads):
         id_ = row["node_id"]

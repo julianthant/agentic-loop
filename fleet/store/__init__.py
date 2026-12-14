@@ -20,7 +20,6 @@ from .authors import (
     valid_route as valid_route,
     write_head_author as write_head_author,
 )
-from .blockers import BLOCKER_SCHEMA
 from .custody import CUSTODY_SCHEMA, migrate_custody
 from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
@@ -274,7 +273,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 have_owned = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'owned'").fetchone()
-                for statement in (BLOCKER_SCHEMA, *SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
+                for statement in (*SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
                                   *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA):

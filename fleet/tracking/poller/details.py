@@ -1,4 +1,4 @@
-"""Read card fields and issue links only for new or changed REST issues."""
+"""Cache ticket details and refresh linked blockers independently of ticket edits."""
 
 from http.client import HTTPException
 
@@ -109,9 +109,17 @@ class IssueDetails:
                    details.get("card_revision"))
             cached = self._links.get(number)
             try:
-                relations = cached[1] if cached is not None and cached[0] == key else reads.issue_links(row)
+                if cached is None or cached[0] != key:
+                    relations = reads.issue_links(row)
+                else:
+                    relations = cached[1]
+                    if relations["blocked_by"] and row.get("state") == "open":
+                        relations = relations | {"blocked_by": reads.blockers(row)}
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = error or "GitHub issue links incomplete"
+                if cached is not None and cached[1]["blocked_by"]:
+                    links[number] = cached
+                    merged[number] = details | cached[1]
                 continue
             links[number] = key, relations
             merged[number] = details | relations

@@ -51,6 +51,33 @@ def red_runs(runs, branches):
             yield branch, newest
 
 
+def red_pull_runs(runs, branches, workflows):
+    newest = {}
+    for run in runs:
+        workflow = str(run.get("path") or "").split("@")[0].rsplit("/", 1)[-1]
+        if (run.get("event") != "pull_request" or workflow not in workflows or run.get("status") != "completed"
+                or run.get("conclusion") in ("cancelled", "skipped")):
+            continue
+        for pull in run.get("pull_requests") or ():
+            base = (pull.get("base") or {}).get("ref") if isinstance(pull, dict) else None
+            if base in branches and type(pull.get("number")) is int:
+                key = pull["number"], base, workflow
+                if key not in newest or (run.get("created_at") or "") > (newest[key].get("created_at") or ""):
+                    newest[key] = run
+    alerts = {}
+    for (number, base, _), run in sorted(newest.items(), key=lambda item: item[1].get("created_at") or ""):
+        if run.get("conclusion") in RED:
+            alerts.setdefault((number, base, run.get("head_sha"), run.get("run_attempt")), run)
+    for (number, base, sha, attempt), run in alerts.items():
+        yield number, base, f"{number}@{sha}/{attempt}", run
+
+
+def pull_list(red, woken):
+    return [{"repository": repo, "pull": number, "branch": base, "key": key, "run": run["id"],
+             "conclusion": run.get("conclusion"), "url": run.get("html_url"), "woken": f"{repo}#{key}" in woken}
+            for repo, number, base, key, run in red]
+
+
 def release_list(red, woken):
     return [{"repository": repo, "branch": branch, "run": run["id"], "conclusion": run.get("conclusion"),
              "url": run.get("html_url"), "woken": run["id"] in woken} for repo, branch, run in red]
@@ -223,7 +250,7 @@ class Supervisor:
 
     def watch_release(self):
         now = self.clock()
-        red = []
+        red, pulls = [], []
         for project in self.projects:
             sample = self.poller.snapshot(project["repository"])["runs"]
             if sample.get("stale") or sample.get("data") is None:
@@ -231,18 +258,31 @@ class Supervisor:
             branches = dict.fromkeys(project[key] for key in ("staging_branch", "production_branch"))
             red += [(project["repository"], branch, run)
                     for branch, run in red_runs(sample["data"].values(), branches)]
+            workflows = project.get("release_workflow")
+            if isinstance(workflows, list):
+                pulls += [(project["repository"], *row)
+                          for row in red_pull_runs(sample["data"].values(), branches, workflows)]
         record = self.checks.check_state("release_ci")["result"] or {}
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
+        pull_woken = list(record.get("pull_woken", []))[-KEEP_WOKEN:]
         listed = release_list(red, woken)
-        pending = [row for row in listed if not row["woken"]]
+        pull_listed = pull_list(pulls, set(pull_woken))
+        pending = [row for row in listed + pull_listed if not row["woken"]]
         terminal = orchestrator(self.orca) if pending else None
         try:
             for row in pending if terminal else ():
-                self.orca.send_text(terminal, f"Red {row['branch']} CI in {row['repository']}: run {row['run']} "
+                where = f"pull request #{row['pull']} into {row['branch']}" if "pull" in row else row["branch"]
+                self.orca.send_text(terminal, f"Red {where} CI in {row['repository']}: run {row['run']} "
                                               f"{row['conclusion']} {row['url']}. Decide whether to dispatch planners.")
                 row["woken"] = True
-                woken.add(row["run"])
+                if "pull" in row:
+                    pull_woken.append(f"{row['repository']}#{row['key']}")
+                else:
+                    woken.add(row["run"])
         finally:
             kept = sorted(woken)[-KEEP_WOKEN:]
-            if listed != record.get("red") or kept != record.get("woken", []):
-                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept})
+            pull_kept = pull_woken[-KEEP_WOKEN:]
+            if (listed != record.get("red") or kept != record.get("woken", [])
+                    or pull_listed != record.get("pulls", []) or pull_kept != record.get("pull_woken", [])):
+                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept,
+                                                        "pulls": pull_listed, "pull_woken": pull_kept})

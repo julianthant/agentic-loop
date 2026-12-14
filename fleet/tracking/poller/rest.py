@@ -26,7 +26,9 @@ class RepositoryReads:
         self._tickets = {}
         self._comments = Feed()
         self._issues = Feed()
-        self._release_workflow = project.get("release_workflow")
+        workflows = project.get("release_workflow")
+        self._release_pulls = isinstance(workflows, list)
+        self._release_workflows = tuple(name for name in (workflows if self._release_pulls else [workflows]) if name)
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
@@ -141,11 +143,20 @@ class RepositoryReads:
 
     def runs(self):
         rows = self._rows("actions/runs", source="runs", key="workflow_runs", latest=True)
-        if self._release_workflow:
-            endpoint = f"actions/workflows/{quote(self._release_workflow, safe='')}/runs"
+        for workflow in self._release_workflows:
+            endpoint = f"actions/workflows/{quote(workflow, safe='')}/runs"
             for branch in self._release_branches:
                 rows.extend(self._rows(endpoint, source="runs", key="workflow_runs", latest=True, branch=branch))
+            if self._release_pulls:
+                pulls = self._rows(endpoint, source="runs", key="workflow_runs", latest=True, event="pull_request")
+                rows.extend(row for row in pulls if self._into_release(row))
         return {row["id"]: row for row in rows}
+
+    def _into_release(self, run):
+        pulls = run.get("pull_requests")
+        return isinstance(pulls, list) and any(
+            isinstance(pull, dict) and isinstance(pull.get("base"), dict)
+            and pull["base"].get("ref") in self._release_branches for pull in pulls)
 
     def jobs(self, run_id, deadline=UNBOUNDED):
         return self.attempt_jobs(run_id, deadline)["jobs"]

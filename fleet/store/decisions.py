@@ -51,6 +51,8 @@ class DecisionsStore:
                     "message TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS superseded_questions (id TEXT PRIMARY KEY)")
                 connection.execute("CREATE TABLE IF NOT EXISTS forward_targets (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS settled_stuck "
+                                   "(message_id TEXT PRIMARY KEY, subject TEXT NOT NULL, settled_at REAL)")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
@@ -78,13 +80,28 @@ class DecisionsStore:
             return connection.execute("SELECT 1 FROM decisions WHERE message_id = ?",
                                       (decision.message_id,)).fetchone() is not None
 
-    def sync_backstop(self, repository, decisions):
-        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions
-                   if ":custody:" not in row.message_id}
+    def sync_backstop(self, repository, decisions, *, waits=frozenset(), now=0, hold=0):
+        rows = {row.message_id: row for row in decisions if ":custody:" not in row.message_id}
         with self._connect() as connection:
             existing = {row["message_id"] for row in connection.execute(
                 "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)
             )}
+            settled = {row["message_id"]: row for row in connection.execute("SELECT * FROM settled_stuck")
+                       if row["message_id"].startswith(f"{repository}#")}
+            held = set()
+            for key, row in settled.items():
+                current = rows.get(key)
+                if key not in waits or current is None or current.subject != row["subject"]:
+                    connection.execute("DELETE FROM settled_stuck WHERE message_id = ?", (key,))
+                    continue
+                since = now if row["settled_at"] is None else row["settled_at"]
+                if now - since >= hold:
+                    connection.execute("DELETE FROM settled_stuck WHERE message_id = ?", (key,))
+                    continue
+                if row["settled_at"] is None:
+                    connection.execute("UPDATE settled_stuck SET settled_at = ? WHERE message_id = ?", (now, key))
+                held.add(key)
+            pending = {key: tuple(asdict(row).values()) for key, row in rows.items() if key not in held}
             connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
             connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
 
@@ -173,6 +190,9 @@ class DecisionsStore:
             for question, forward_id in forwards.items():
                 held = connection.execute(
                     "SELECT answer IS NOT NULL AND answer != 'held' AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                connection.execute(
+                    "INSERT OR REPLACE INTO settled_stuck SELECT message_id, subject, NULL FROM decisions "
+                    "WHERE message_id = ? AND kind = 'stuck'", (question,))
                 connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
                 connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
                 connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))

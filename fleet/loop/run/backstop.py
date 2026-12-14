@@ -1,6 +1,7 @@
 from functools import partial
 from hashlib import sha256
 from math import floor
+from time import time
 
 from fleet.loop.run.custody import stop_confirmed
 from fleet.github.client import GitHub
@@ -17,6 +18,7 @@ from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 
 STUCK_SECONDS = 3 * 3600
+SETTLED_WAIT_SECONDS = 7 * 24 * 3600
 FIX_LIMIT = 3
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
@@ -26,15 +28,16 @@ def decision_id(repository, row):
     return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
 
 
-def publish_backstop(accounts, repository, flags):
-    DecisionsStore(accounts.path).sync_backstop(repository, (
+def publish_backstop(accounts, repository, flags, now=None):
+    DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
             "stuck", repository, f"#{row['issue']} {row['reason']}",
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )
         for row in flags
-    ))
+    ], waits={decision_id(repository, row) for row in flags if tells.recorded_wait(row["reason"])},
+        now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

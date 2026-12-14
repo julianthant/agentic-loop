@@ -288,7 +288,7 @@ class PartsTest(unittest.TestCase):
         self.assertTrue(jobs.submit("k", lambda: None))
 
     def test_issue_rows_become_tickets(self):
-        body = "Tier: hard\nKind: UI\nBranch: `task/x`"
+        body = "Tier: hard\nKind: ui\nBranch: `task/x`"
         ticket, info = read_ticket(row(7, status="Todo", body=body) | {
             "blocked_by": [{"number": 3, "state": "OPEN"}, {"number": 4, "state": "CLOSED"}],
             "pull_request": {"head": {"sha": "abc"}}})

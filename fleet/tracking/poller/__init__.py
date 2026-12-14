@@ -12,9 +12,10 @@ from .lookup import issue_summary
 from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
+from .snapshot import NAME as SNAPSHOT_NAME, SAVE_EVERY, SnapshotError, dump, log_line, read, write
 from .transport import GitHubTransport, Response
 
-__all__ = ["GitHubTransport", "Poller", "Response"]
+__all__ = ["SNAPSHOT_NAME", "GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
@@ -90,6 +91,43 @@ class Poller:
             project["repository"]: ProjectPoll(project, transport, self._quota, clock)
             for project in projects
         }
+        self._log = log_line
+
+    def keep_snapshots(self, paths, *, log=log_line):
+        self._log = log
+        for repository, path in paths.items():
+            project = self._projects[repository]
+            project.snapshot_path = path
+            try:
+                samples, comments, feeds = read(path, repository, (*SOURCES, "issue_details"))
+                if comments is not None and any(type(key) is not int for key in comments[0]):
+                    raise SnapshotError("invalid comment issue numbers")
+            except SnapshotError as error:
+                log(f"fleet serve: tracking snapshot {path} unusable ({error}); cold start for {repository}")
+                continue
+            project.reads.resume(feeds, {"issues": samples.get("issues", (None,))[0],
+                                         "comments": None if comments is None else comments[0]})
+            project.restore(samples, comments)
+
+    def _save(self, project, repository, now):
+        if project.snapshot_path is None or (project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
+            return
+        with project.state_lock:
+            samples = {name: (sample.data, sample.last_good_at, sample.duration_seconds)
+                       for name, sample in project.samples.items() if sample.last_good_at is not None}
+            good = project.good_discussions
+        comments = None if good.last_good_at is None else (good.data, good.last_good_at)
+        feeds = {name: cursor for name, cursor in project.reads.cursors().items()
+                 if cursor[0] is not None and (comments if name == "comments" else "issues" in samples)}
+        try:
+            write(project.snapshot_path, dump(repository, samples, comments, feeds))
+        except (OSError, ValueError, TypeError) as error:
+            message = f"fleet serve: could not save tracking snapshot {project.snapshot_path}: {error}"
+            if message != project.save_error:
+                self._log(message)
+            project.save_error = message
+            return
+        project.saved_at, project.save_error = now, None
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
@@ -240,9 +278,9 @@ class Poller:
         }
 
     def poll(self, repository=None):
-        projects = self._projects.values() if repository is None else (self._projects[repository],)
-        for project in projects:
-            self._poll_project(project)
+        names = self._projects if repository is None else (repository,)
+        for name in names:
+            self._poll_project(self._projects[name], name)
 
     def run(self, stop):
         threads = [Thread(target=self._run_project, args=(name, project, stop))
@@ -256,7 +294,7 @@ class Poller:
         while not stop.wait(max(0, project.scheduled_at() - self._clock())):
             self.poll(name)
 
-    def _poll_project(self, project):
+    def _poll_project(self, project, repository):
         if not project.poll_lock.acquire(blocking=False):
             return
         try:
@@ -284,6 +322,8 @@ class Poller:
                 if not issues.error:
                     project.issue_observation = object()
                 project.discussions = discussions
+                if not discussions.error:
+                    project.good_discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
@@ -294,6 +334,7 @@ class Poller:
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
             project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
+            self._save(project, repository, self._clock())
         except Exception as error:
             project.publish(**{name: replace(sample, error=type(error).__name__)
                                for name, sample in project.samples.items()})

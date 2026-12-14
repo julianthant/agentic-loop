@@ -59,6 +59,24 @@ class ProjectPoll:
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
         self.poll_lock = Lock()
         self.state_lock = Lock()
+        self.restored = {}
+        self.good_discussions = Sample()
+        self.snapshot_path = None
+        self.saved_at = None
+        self.save_error = None
+
+    def restore(self, samples, comments):
+        with self.state_lock:
+            self.samples.update({name: Sample(data, at, None, duration)
+                                 for name, (data, at, duration) in samples.items()})
+            self.restored = {name: at for name, (_, at, _) in samples.items()}
+            if comments is not None:
+                self.discussions = self.good_discussions = Sample(*comments)
+                self.restored["comments"] = comments[1]
+
+    def _marked(self, name, sample, status):
+        at = self.restored.get(name)
+        return status | {"restored": True} if at is not None and sample.last_good_at == at else status
 
     def snapshot(self, now, number=None):
         with self.state_lock:
@@ -66,17 +84,18 @@ class ProjectPoll:
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
             discussions = self.discussions
-        sources = {name: sample.snapshot(now) for name, sample in samples.items()}
+        sources = {name: self._marked(name, sample, sample.snapshot(now)) for name, sample in samples.items()}
         if number is None:
             return sources
         if discussions.data is not None and not discussions.error:
-            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
+            sources["comments"] = self._marked("comments", discussions, replace(
+                discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now))
         return sources, observation, pending
 
     def sources(self, now):
         with self.state_lock:
             samples = self.samples.copy()
-        return {name: sample.status(now) for name, sample in samples.items()}
+        return {name: self._marked(name, sample, sample.status(now)) for name, sample in samples.items()}
 
     def publish(self, **samples):
         with self.state_lock:

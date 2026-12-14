@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from fleet.cli import main
+from tests.config import write_workflows
 from tests.tracking.api.test_custody import EXAMPLE
 
 REPLY = {"issue": 7, "sha": "a" * 40, "posted": True, "comment": "https://github.test/c/skip"}
@@ -17,6 +18,7 @@ REPLY = {"issue": 7, "sha": "a" * 40, "posted": True, "comment": "https://github
 class SkipCICommandTest(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        write_workflows(self.root, "release.yml")
         (self.root / "fleet.toml").write_text(EXAMPLE)
         self.call = self.enterContext(patch("fleet.cli.skip_ci.call", return_value=REPLY))
 

@@ -1,5 +1,3 @@
-"""Cache ticket details and refresh linked blockers independently of ticket edits."""
-
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 
@@ -125,7 +123,6 @@ class IssueDetails:
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 return None
 
-        # Each project owns its workers. Quota still reserves every request before sending it.
         with ThreadPoolExecutor(max_workers=8) as pool:
             for number, result in zip(self._ready, pool.map(resolve, self._ready), strict=True):
                 details = self._ready[number][1]

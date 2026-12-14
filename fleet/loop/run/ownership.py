@@ -34,6 +34,16 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
         if not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
+        if worker["uncertain"] and dispatch not in held and host in orcas and host not in down:
+            local = configured.get("local_host", "local")
+            try:
+                if terminal_gone(orcas[host], worker, local_host=local):
+                    accounts.reservations(seats.confirm_replacement, worker["request"], dispatch, host,
+                                          worker["terminal"], time())
+                    settled.append(dispatch)
+                    continue
+            except (OSError, StoreError, AccountsStoreError):
+                continue
         if dispatch in held or worker["uncertain"]:
             continue
         try:
@@ -78,6 +88,26 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
             settled.append(dispatch)
     prune_displaced(snapshots, accounts.reservations(seats.exits) if settled else proven)
     return settled
+
+
+def terminal_gone(orca, worker, *, local_host=None):
+    dispatch, host, terminal = worker["dispatch"], worker["host"], worker["terminal"]
+    if not (dispatch and host and terminal):
+        return False
+    try:
+        orca.show_terminal(terminal, timeout=10)
+    except OrcaError as error:
+        if error.code not in TERMINAL_GONE:
+            return False
+    else:
+        return False
+    try:
+        scope = ("--worktree", f"path:{worker['worktree']}") if worker["worktree"] else ()
+        listing = orca.call("terminal", "list", *scope, "--limit", "1000")
+    except OrcaError:
+        return False
+    execution = worker["execution_host"] or ("local" if local_host and host == local_host else None)
+    return listing_absent(listing, terminal, worker["pane"], execution, dispatch)
 
 
 def resolve_receipt(orca, accounts, worker):

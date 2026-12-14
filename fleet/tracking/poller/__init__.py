@@ -11,7 +11,7 @@ from .deadline import UNBOUNDED, DeadlineReached
 from .details import CARD_FIELD, IssueDetails
 from .lookup import IssueLookup, issue_summary
 from .quota import PollUnavailable, Quota
-from .rest import RepositoryReads
+from .rest import RepositoryReads, reusable_runs
 from .transport import GitHubTransport, Response
 
 __all__ = ["GitHubTransport", "Poller", "Response"]
@@ -217,13 +217,13 @@ class Poller:
         project = self._projects[repository]
         return self._sample(project, project.attempt_samples, run_id,
                             lambda number: project.ci.attempt_jobs(number, deadline), deadline,
-                            fresh=lambda data: data["attempt"] == attempt)
+                            fresh=lambda sample: sample.data["attempt"] == attempt)
 
     def job_errors(self, repository, job_id, *, ranked=False, deadline=UNBOUNDED):
         project = self._projects[repository]
         sample = self._sample(project, project.log_samples, (job_id, ranked),
                               lambda key: project.ci.job_errors(job_id, deadline, first=not ranked), deadline,
-                              fresh=lambda data: True, keep=lambda data: data["final"])
+                              fresh=lambda sample: True, keep=lambda data: data["final"])
         data = sample["data"]
         if data is None:
             return sample
@@ -259,12 +259,18 @@ class Poller:
     def commit(self, repository, sha, deadline):
         project = self._projects[repository]
         return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
-                            fresh=lambda data: True, keep=lambda data: data is not None)
+                            fresh=lambda sample: True, keep=lambda data: data is not None)
 
     def commit_runs(self, repository, sha, deadline):
         project = self._projects[repository]
-        return self._sample(project, project.commit_samples, sha,
-                            lambda key: project.ci.commit_runs(key, deadline), deadline)
+        def fresh(sample):
+            with project.state_lock:
+                recent = project.samples["runs"]
+            return reusable_runs(sample, sha, recent, self._clock(), INTERVAL)
+
+        result = self._sample(project, project.commit_samples, sha,
+                              lambda key: project.ci.commit_runs(key, deadline), deadline, fresh=fresh)
+        return result if result["error"] else result | {"stale": False}
 
     def artifact(self, repository, artifact_id, deadline):
         return self._projects[repository].ci.artifact(artifact_id, deadline)
@@ -283,7 +289,7 @@ class Poller:
             return replace(samples.get(key, Sample()), error=error).snapshot(self._clock())
         try:
             before = samples.get(key, Sample())
-            if fresh and before.last_good_at is not None and fresh(before.data):
+            if fresh and before.last_good_at is not None and fresh(before):
                 samples.move_to_end(key)
                 return before.snapshot(self._clock())
             try:

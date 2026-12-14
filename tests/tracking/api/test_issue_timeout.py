@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, current_thread
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -23,7 +23,7 @@ class IssueTimeoutTest(TestCase):
 
                 def stalled(target, etag, deadline=None):
                     if target.endswith("/issues/7"):
-                        attempts.append(target)
+                        attempts.append(current_thread())
                         if len(attempts) == 1:
                             entered.set()
                             release.wait(5)
@@ -48,6 +48,9 @@ class IssueTimeoutTest(TestCase):
                     finally:
                         release.set()
                         self.assertTrue(finished.wait(1))
+                    attempts[0].join(timeout=1)
+                    self.assertFalse(attempts[0].is_alive())
+                    self.assertEqual(self.request(path)[1]["data"]["body"], "Updated")
 
     def test_transport_connect_timeout_fits_the_remaining_issue_budget(self):
         with patch("fleet.tracking.poller.transport.build_opener") as build:

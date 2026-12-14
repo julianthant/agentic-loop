@@ -15,7 +15,12 @@ runs per distinct head commit of open pull requests into those branches. The pol
 pull request sample and matches each run by pull request number, base and head commit. Issue details are keyed by issue number and contain card
 fields from the configured board, the parent, sub-issues and blockers. When a detail read fails, the
 detail sample keeps results that match the latest REST rows and reports the incomplete read.
-A sample stays stale until its first good read and becomes stale again at 30 seconds.
+Scheduled samples stay stale until their first good read and become stale again at 30 seconds.
+
+Per-commit run lists share a cache of 128 commits per repository. Empty and active lists
+expire after three seconds. Resuming a CI error report rechecks unfinished lists immediately.
+A nonempty list of completed runs with conclusions stays usable at its original age until
+eviction, restart or a newer repository poll showing a new workflow, attempt or changed result.
 
 `status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
 GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. Each
@@ -37,13 +42,19 @@ Numbered issue reads use the same REST and GraphQL budgets if the issue falls ou
 list. After the initial open and recent issue lists and repository comment history, each
 poll reads changes from the two repository feeds. Each feed keeps its own since URL and ETag
 while idle and advances only after all pages succeed. Hourly full reads repair missed updates
-and deletions. Ordinary numbered reads include up to the latest 1,000 cached comments. Forced
+and deletions. After a budget refusal, the issue feed replays its missed window before
+card scans and reconciles against the open and recent lists. If the recovered budget
+only covers the delta, tracking publishes it and retries reconciliation on the next poll.
+Ordinary numbered reads include up to the latest 1,000 cached comments. Forced
 reads and cache misses still revalidate up to ten issue comment pages against the REST budget. A confirmed
 local card write requests a targeted detail refresh on the next poll, including when the issue's
 REST record stayed the same.
 
 Cards added, edited or removed outside Fleet can leave the issue unchanged. Every 30 seconds
-a GraphQL query checks the board’s updatedAt. A change, an unavailable timestamp or the hourly
+a new scan checks the board’s updatedAt via GraphQL. A change, an unavailable timestamp or the hourly
 reconciliation triggers a conditional Project Items REST scan (up to ten pages of 100 cards).
-Only complete scans advance the baseline. Later scans request a targeted detail refresh for
+Each 30-second cycle reads at most two item pages, continuing from the previous cursor.
+That costs at most two REST points plus one for initial owner discovery. An unchanged
+timestamp skips REST between reconciliations. The initial probe costs one GraphQL point
+at the standard query cost. Only complete scans advance the baseline. Later scans request a targeted detail refresh for
 each issue whose card changed. The credential needs access to the Project Items REST endpoint.

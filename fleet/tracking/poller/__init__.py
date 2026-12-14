@@ -10,8 +10,8 @@ from .cards import CardScan
 from .deadline import UNBOUNDED, DeadlineReached
 from .details import CARD_FIELD, IssueDetails
 from .lookup import IssueLookup, issue_summary
-from .quota import PollUnavailable, Quota
-from .rest import RepositoryReads
+from .quota import BudgetReached, PollUnavailable, Quota
+from .rest import RepositoryReads, reusable_runs
 from .transport import GitHubTransport, Response
 
 __all__ = ["GitHubTransport", "Poller", "Response"]
@@ -25,6 +25,8 @@ READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, Ty
 
 
 def read_error(error):
+    if isinstance(error, BudgetReached):
+        return error.fields()
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
@@ -34,7 +36,7 @@ def read_error(error):
 class Sample:
     data: object = None
     last_good_at: float | None = None
-    error: str | None = None
+    error: str | dict | None = None
 
     def status(self, now):
         age = None if self.last_good_at is None else max(0, now - self.last_good_at)
@@ -42,7 +44,7 @@ class Sample:
             "last_good_at": self.last_good_at,
             "age_seconds": age,
             "stale": age is None or age >= STALE_AFTER,
-            "error": self.error,
+            **(self.error if isinstance(self.error, dict) else {"error": self.error}),
         }
 
     def snapshot(self, now):
@@ -217,13 +219,13 @@ class Poller:
         project = self._projects[repository]
         return self._sample(project, project.attempt_samples, run_id,
                             lambda number: project.ci.attempt_jobs(number, deadline), deadline,
-                            fresh=lambda data: data["attempt"] == attempt)
+                            fresh=lambda sample: sample.data["attempt"] == attempt)
 
     def job_errors(self, repository, job_id, *, ranked=False, deadline=UNBOUNDED):
         project = self._projects[repository]
         sample = self._sample(project, project.log_samples, (job_id, ranked),
                               lambda key: project.ci.job_errors(job_id, deadline, first=not ranked), deadline,
-                              fresh=lambda data: True, keep=lambda data: data["final"])
+                              fresh=lambda sample: True, keep=lambda data: data["final"])
         data = sample["data"]
         if data is None:
             return sample
@@ -259,12 +261,18 @@ class Poller:
     def commit(self, repository, sha, deadline):
         project = self._projects[repository]
         return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
-                            fresh=lambda data: True, keep=lambda data: data is not None)
+                            fresh=lambda sample: True, keep=lambda data: data is not None)
 
-    def commit_runs(self, repository, sha, deadline):
+    def commit_runs(self, repository, sha, deadline, *, resume=False):
         project = self._projects[repository]
-        return self._sample(project, project.commit_samples, sha,
-                            lambda key: project.ci.commit_runs(key, deadline), deadline)
+        def fresh(sample):
+            with project.state_lock:
+                recent = project.samples["runs"]
+            return reusable_runs(sample, sha, recent, self._clock(), 0 if resume else INTERVAL)
+
+        result = self._sample(project, project.commit_samples, sha,
+                              lambda key: project.ci.commit_runs(key, deadline), deadline, fresh=fresh)
+        return result if result["error"] else result | {"stale": False}
 
     def artifact(self, repository, artifact_id, deadline):
         return self._projects[repository].ci.artifact(artifact_id, deadline)
@@ -283,7 +291,7 @@ class Poller:
             return replace(samples.get(key, Sample()), error=error).snapshot(self._clock())
         try:
             before = samples.get(key, Sample())
-            if fresh and before.last_good_at is not None and fresh(before.data):
+            if fresh and before.last_good_at is not None and fresh(before):
                 samples.move_to_end(key)
                 return before.snapshot(self._clock())
             try:
@@ -341,13 +349,13 @@ class Poller:
             if start < project.scheduled_at():
                 return
             project.schedule(start + INTERVAL)
+            issues = self._read(project, "issues", start)
             if start >= project.scan_at:
                 project.scan_at = start + CARD_SCAN_INTERVAL
                 for number in project.card_scan.changed(start):
                     project.invalidate_card(number)
             with project.state_lock:
                 requested = dict(project.card_requests)
-            issues = self._read(project, "issues", start)
             try:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:
@@ -387,6 +395,6 @@ class Poller:
             data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
-            message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
+            message = read_error(error) if isinstance(error, PollUnavailable) else type(error).__name__
             return replace(before, error=message)
         return Sample(data, self._clock())

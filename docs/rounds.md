@@ -214,6 +214,8 @@ The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait
 Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
 If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict.
 
+In this repository, Git uses the union merge driver for `CHANGELOG.md`. Parallel additions to the same section keep both entries, but their order can interleave.
+
 A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
 
 The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged

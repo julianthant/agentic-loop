@@ -204,7 +204,7 @@ assert.ok([2, 3].includes(m.waveOf(m.by.get(20)!)), 'a cycle still ends')
 const row10 = m.grid.find((r) => r.feature?.number === 10)!
 assert.deepEqual([...row10.cells.entries()].map(([w, c]) => [w, c.done, c.open.map((t) => t.number)]), [[1, 1, [12]], [2, 0, [13, 14]]])
 assert.equal(m.grid.at(-1)!.feature, null, 'tickets with no Feature sit in the last row')
-assert.equal(m.maxWave, 2)
+assert.equal(m.maxWave, 3, 'the 20 and 21 cycle sets the widest wave')
 assert.equal(m.holds(12), 1)
 
 const roll = (kids: Partial<Row>[]) => {

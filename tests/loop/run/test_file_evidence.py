@@ -141,3 +141,17 @@ class FileEvidenceTest(BaseRedCase):
         first = self.peer(103)
         self.red_task(first, self.peer(104), first | {"id": 105, "run_number": 105, "conclusion": "success"})
         self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_not_run_at_merge_base_allows_new_peer_evidence_after_older_pass(self):
+        self.suite(self.common)
+        self.command("merge", "--no-edit", self.base)
+        self.reviewed = self.command("rev-parse", "HEAD")
+        self.command("push", "origin", BRANCH)
+        self.tracking.branch_heads[BRANCH] = self.reviewed
+        record_run(self.project.database, {
+            "id": "unavailable", "sha": self.base, "started_at": 2, "duration": 0, "reason": "offline",
+            "outcome": "not run", "red": [], "log": None,
+        })
+        self.common = self.base
+        self.red_task(self.peer(103), self.peer(104))
+        self.assert_parked("ci_failed")

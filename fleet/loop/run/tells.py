@@ -20,9 +20,14 @@ def parked_reason(row, state, lease=None):
             reason = text.replace("`", " ").strip()
             if lease and PERSON_STEP.match(reason) and answered_idle(lease):
                 continue
-            if purposeful(reason) or DEPENDENCY_WAIT.match(reason) or PERSON_STEP.match(reason):
+            if recorded_wait(reason):
                 return reason
     return None
+
+
+def recorded_wait(text):
+    reason = (text or "").replace("`", " ").strip()
+    return bool(purposeful(reason) or DEPENDENCY_WAIT.match(reason) or PERSON_STEP.match(reason))
 
 
 def unless_parked(tracking, project, lease, work, *, recovery=False):

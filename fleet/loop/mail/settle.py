@@ -65,9 +65,9 @@ def settlements(decisions, projects, tracking, late=False):
     return found
 
 
-def settle(store, log, decisions, reasons):
+def settle(store, log, decisions, reasons, now=None):
     by_id = {decision.message_id: decision for decision in decisions}
-    settled = store.settle_stranded({question: by_id[question].forward_id for question in reasons if question in by_id})
+    settled = store.settle_stranded({question: by_id[question].forward_id for question in reasons if question in by_id}, now)
     for question in settled:
         log(f"fleet loop: mail {question}: settled: {reasons[question]}")
     return set(settled)
@@ -83,9 +83,9 @@ def auto_settle(store, log, projects, tracking, late=False):
         return set()
 
 
-def settle_by_hand(store, message_id, reason, log):
+def settle_by_hand(store, message_id, reason, log, now=None):
     decision = next((row for row in store.list_decisions() if row.message_id == message_id), None)
     if decision is None:
         return False
-    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"})
+    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"}, now)
     return True

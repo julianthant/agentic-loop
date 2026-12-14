@@ -212,9 +212,7 @@ decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 After PUSH, the loop verifies the reviewed remote head. It takes the project's only landing slot in one transaction before merging the current base in the ticket worktree.
 The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait in `push` without an idle flag and take the slot in the order they became ready.
 Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
-If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict.
-
-In this repository, Git uses the union merge driver for `CHANGELOG.md`. Parallel additions to the same section keep both entries, but their order can interleave.
+If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict. In this repository, Git’s union driver keeps parallel additions to `CHANGELOG.md`, though entries can interleave.
 
 A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
 

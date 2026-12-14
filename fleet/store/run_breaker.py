@@ -115,10 +115,10 @@ def pending_escalations(path):
             f"SELECT {FIELDS} FROM full_suite_escalations WHERE woken = 0 ORDER BY rowid")]
 
 
-def mark_escalated(path, ident):
+def mark_escalated(path, alerts):
     with _database(path) as connection:
         connection.execute(ESCALATIONS)
-        connection.execute("UPDATE full_suite_escalations SET woken = 1 WHERE id = ?", (ident,))
+        connection.executemany("UPDATE full_suite_escalations SET woken = 1 WHERE id = :id", alerts)
 
 
 def cap_reason(cap):

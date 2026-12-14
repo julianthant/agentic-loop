@@ -129,9 +129,11 @@ def wake_runner_trips(orca, repository, database, accounts):
         message = f"Full-suite circuit breaker in {repository}: {row['reason']}. Run {row['id']} at {row['sha']}."
         wakes.append((f"fleet-runner-wake:{repository}:{row['id']}", message + backlog_count(trips, "trip"),
                       partial(mark_woken, database, trips)))
-    wakes += [(f"fleet-runner-escalation:{repository}:{row['id']}",
-               not_run_alert(repository, row),
-               partial(mark_escalated, database, row["id"])) for row in pending_escalations(database)]
+    if alerts := pending_escalations(database):
+        row = alerts[-1]
+        message = not_run_alert(repository, row) + backlog_count(alerts, "escalation")
+        wakes.append((f"fleet-runner-escalation:{repository}:{row['id']}", message,
+                      partial(mark_escalated, database, alerts)))
     terminal = registration(accounts).get("terminal") if wakes else None
     failure, undelivered = None, 0
     for request_key, message, settle in wakes:

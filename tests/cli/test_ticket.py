@@ -219,6 +219,41 @@ class TicketCommandTest(unittest.TestCase):
         code, out, err = self.invoke(BODY, gh, "--issue", "41")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
-        self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41", "PATCH repos/team/project/issues/41",
-                                      "CardField", "AddBlockedBy"])
+        self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41",
+                                      "GET repos/team/project/labels/tier%3Anormal", "GET repos/team/project/labels/kind%3Abackend",
+                                      "POST repos/team/project/issues/41/labels", "CardField", "AddBlockedBy"])
         self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})
+
+    def test_a_resumed_ticket_adds_tier_and_kind_without_overwriting_an_operator_hold_change(self):
+        resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
+                   "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]},
+                   "blockedBy": {"nodes": [{"id": "I3"}, {"id": "I4"}]}}
+        for before, after in ((set(), {"held"}), ({"held"}, set())):
+            with self.subTest(before=before, after=after):
+                gh = RacingLabels(before, after, resumed=resumed)
+                gh.status = "Todo"
+                code, _, err = self.invoke(BODY, gh, "--issue", "41")
+                self.assertEqual((code, err), (0, ""))
+                self.assertNotIn("PATCH repos/team/project/issues/41", gh.names())
+                self.assertEqual(gh.labels, after | {"tier:normal", "kind:backend"})
+
+
+class RacingLabels(FakeGh):
+    def __init__(self, before, after, **kwargs):
+        super().__init__(**kwargs)
+        self.labels, self.after = set(before), set(after)
+
+    def __call__(self, args, payload):
+        if args[1] == "graphql" or not args[3].startswith("repos/team/project/issues/41"):
+            return super().__call__(args, payload)
+        method, path, body = args[2], args[3], json.loads(payload)
+        self.calls.append((f"{method} {path}", body))
+        if method == "GET":
+            reply = self.reply(0, {"labels": [{"name": name} for name in sorted(self.labels)]})
+            self.labels = (self.labels - {"held"}) | self.after
+            return reply
+        if method == "PATCH":
+            self.labels = set(body["labels"])
+            return self.reply(0, {"labels": [{"name": name} for name in sorted(self.labels)]})
+        self.labels |= set(body["labels"])
+        return self.reply(0, [{"name": name} for name in sorted(self.labels)])

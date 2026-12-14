@@ -1,5 +1,6 @@
 import json
 import re
+from urllib.parse import unquote
 from types import SimpleNamespace
 
 
@@ -24,6 +25,8 @@ class FakeGh:
             return self.reply(0, {"html_url": "https://example.test/comment"})
         if "issue" in self.fail:
             return self.reply(1, {"message": "Validation Failed"})
+        if re.search(r"/issues/\d+/labels$", args[3]):
+            return self.reply(0, [{"name": name} for name in body.get("labels", [])])
         return self.reply(0, {"labels": [{"name": name} for name in body.get("labels", [])],
                               "number": 41, "node_id": "I41", "html_url": "https://example.test/41"})
 
@@ -81,7 +84,7 @@ class FakeLabels:
         if method == "POST":
             self.labels[number] |= set(json.loads(payload)["labels"])
         else:
-            self.labels[number].discard(parts[-1])
+            self.labels[number].discard(unquote(parts[-1]))
         return FakeGh.reply(0, self.listed(number))
 
     def listed(self, number):

@@ -125,16 +125,17 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(tracking.cards, [(1, "status", "Todo"), (2, "status", "Active")])
 
     def test_a_second_process_reading_the_same_sample_reports_and_mutates_nothing(self):
-        ticket = row(1, "Held") | {"labels": [{"name": name} for name in ("later", "tier:normal", "kind:backend")]}
-        github = FakeLabels({1: {"later", "tier:normal", "kind:backend"}})
+        names = ("later", "tier:normal", "kind:backend", "wait:ci")
+        ticket = row(1, "Held") | {"labels": [{"name": name} for name in names]}
+        github = FakeLabels({1: set(names)})
 
         def client(*_):
             return TrackingClient("http://tracking.example", opener=Script([envelope([ticket]) | {"last_good_at": 1}]))
 
         with patch("fleet.loop.run.inputs.GitHub", side_effect=lambda: GitHub(github)):
             code, out, err = self.migrate(None, client)
-            self.assertEqual((code, err, out), (0, "", "#1 +held -later\n"))
-            self.assertEqual(len(github.mutations), 2)
+            self.assertEqual((code, err, out), (0, "", "#1 +held -later -wait:ci\n"))
+            self.assertEqual(len(github.mutations), 3)
             self.assertEqual(self.migrate(None, client), (0, "", ""))
-        self.assertEqual(len(github.mutations), 2)
+        self.assertEqual(len(github.mutations), 3)
         self.assertEqual(github.labels[1], {"held", "tier:normal", "kind:backend"})

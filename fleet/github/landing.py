@@ -170,9 +170,9 @@ class LandingPulls:
         self.repo, self.branch, self.base = repo, branch, base
         self.github = GitHub()
 
-    def listed(self, query=FIND_PULL):
+    def listed(self, query_text=FIND_PULL):
         owner, name = self.repo.split("/")
-        response = self.github.graphql(query, {"owner": owner, "name": name, "branch": self.branch})
+        response = self.github.graphql(query_text, {"owner": owner, "name": name, "branch": self.branch})
         query = response["repository"]["pullRequests"]
         if query.get("pageInfo", {}).get("hasNextPage"):
             raise GitHubError("incomplete pull request search for the ticket branch")
@@ -196,19 +196,25 @@ class LandingPulls:
             pull = candidates[0]
             if (pull["headRefName"], pull["baseRefName"], pull["headRefOid"]) != (self.branch, self.base, head):
                 raise GitHubError("pull request branch, base or head differs from the recorded round")
+            if pull["state"] == "OPEN":
+                if conflicting(pull):
+                    raise GitHubError(f"PR #{pull['number']} has a merge conflict with {self.base}")
+                if pull.get("mergeable") != "MERGEABLE":
+                    raise GitHubError(f"PR #{pull['number']} mergeability is unknown, retry later")
             return pull
 
         pull = current()
         if pull["state"] == "MERGED":
             return pull
         number = pull["number"]
-        if conflicting(pull):
-            raise GitHubError(f"PR #{number} has a merge conflict with {self.base}")
-        if pull.get("mergeable") != "MERGEABLE":
-            raise GitHubError(f"PR #{number} mergeability is unknown, retry later")
         before_merge(pull)
         if pull["isDraft"]:
             self.cli("ready", number)
+        ready = current()
+        if ready["number"] != number:
+            raise GitHubError("ticket pull request changed before the admin merge")
+        if ready["state"] == "MERGED":
+            return ready
         self.cli("merge", number, "--admin", "--merge", "--match-head-commit", head)
         receipt = current()
         if receipt["number"] != number or receipt["state"] != "MERGED":

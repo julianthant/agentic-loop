@@ -5,6 +5,7 @@ from fleet.loop.issue import decision_issue
 from fleet.loop.run._receipt import settle_merged
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.closed import clean_settled
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.metadata import with_closing
 from fleet.store import open_project
@@ -13,7 +14,8 @@ from fleet.store.authors import COMMIT
 
 def force_land(project, tracking, orcas, issue, reason):
     repo = project.repository
-    with advisor_lock(repo, issue), open_project(project.database) as store:
+    with (replacement_lock(project.database, issue, "reviewer"), advisor_lock(repo, issue),
+          open_project(project.database) as store):
         state = store.ticket_round(repo, issue)
         if not state or not COMMIT.fullmatch(state.head_sha or ""):
             raise RuntimeError(f"#{issue} has no recorded head")

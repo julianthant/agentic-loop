@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.custody import reconcile, replacement_lock, stop_confirmed
 from fleet.orca import OrcaError
-from fleet.store import open_project, seats
+from fleet.store import LeaseSession, open_project, seats
 from fleet.tracking.api import Project, Tracking
 from fleet.tracking.api.leases import write_lease
 
@@ -230,7 +230,9 @@ UNCERTAIN = (seats.BLOCKED_CLOSE, "agent launch receipt lacks an execution host"
              "worker identity has a competing claim")
 
 
-class GoneTerminalTest(RoundCase):
+class GoneTerminalCase(RoundCase):
+    owner = None
+
     def setUp(self):
         super().setUp()
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
@@ -240,7 +242,7 @@ class GoneTerminalTest(RoundCase):
         self.strangers = []
         lost = OrcaError("reply lost", "runtime_timeout")
         with patch.object(self.orca, "close_terminal", side_effect=lost):
-            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=self.owner)[0], 0)
         self.assertEqual(self.leases(), [])
         call = self.orca.call
 
@@ -284,10 +286,12 @@ class GoneTerminalTest(RoundCase):
             self.check()
             self.check()
         self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
-        self.assertEqual(self.leases(), [])
+        self.assertEqual((self.leases(), self.starts()), ([], []))
         self.assertFalse(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
                                                     self.old.terminal))
 
+
+class GoneTerminalTest(GoneTerminalCase):
     def test_stale_terminal_settles_an_unconfirmed_blocked_close_and_resumes_the_round(self):
         self.settles(seats.BLOCKED_CLOSE)
 
@@ -347,3 +351,38 @@ class GoneTerminalTest(RoundCase):
             self.check()
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
         self.assertEqual((self.leases(), self.starts()), ([], []))
+
+
+class LiveLaunchTerminalTest(GoneTerminalCase):
+    owner = ("launch-old_1", "term_old_1")
+    live = {"return_value": {"terminal": {"connected": True}}}
+
+    def open_lease(self, **kwargs):
+        def launched(dispatch, *rest):
+            return LeaseSession(dispatch.replace("ctx_", "launch-"), *rest)
+
+        with patch("tests.loop.run.support.LeaseSession", side_effect=launched):
+            super().open_lease(**kwargs)
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(self.old.dispatch.startswith("launch-"))
+        self.seat(worktree="/repo-worktrees/old", pane="tab_live:leaf_live", execution_host="local")
+        self.handles = []
+
+    def test_live_launch_worker_with_an_empty_listing_stays_uncertain(self):
+        for reason in UNCERTAIN:
+            with self.subTest(reason=reason):
+                self.stays(reason, **self.live)
+
+    def test_live_launch_worker_whose_pane_moved_handles_stays_uncertain(self):
+        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
+        for reason in UNCERTAIN:
+            with self.subTest(reason=reason):
+                self.stays(reason, **self.live)
+
+    def test_live_launch_worker_with_incomplete_custody_stays_uncertain(self):
+        self.seat(execution_host=None)
+        for reason in UNCERTAIN:
+            with self.subTest(reason=reason):
+                self.stays(reason, **self.live)

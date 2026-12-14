@@ -99,9 +99,8 @@ def resolve_receipt(orca, accounts, worker):
     if not found or not all(isinstance(found[field], str) and found[field].strip()
                             for field in ("dispatch", "terminal")):
         return None
-    execution = found.get("execution_host") or saved.get("execution_host")
-    if not execution and found.get("worktree"):
-        execution = listed_host(orca, found["worktree"], found["terminal"])
+    execution = (found.get("execution_host") or saved.get("execution_host")
+                 or found.get("worktree") and listed_host(orca, found["worktree"], found["terminal"]) or None)
     accounts.reservations(seats.note_dispatch, key, found["dispatch"], terminal=found["terminal"],
                           host=worker["host"], worktree=found.get("worktree"), pane=found.get("pane"),
                           execution_host=execution)

@@ -26,3 +26,8 @@ LEASE_SEAT_SCHEMA = (
     END""",
     "INSERT OR IGNORE INTO lease_seat_origins SELECT dispatch, host, account, route FROM leases",
 )
+
+
+def backfill_execution_host(connection, host, execution_host):
+    connection.execute("""UPDATE seat_reservations SET execution_host = ?
+        WHERE host = ? AND COALESCE(execution_host, '') = ''""", (execution_host, host))

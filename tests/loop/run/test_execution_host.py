@@ -6,6 +6,7 @@ from fleet.loop.run.blocked import resolve_close
 from fleet.orca.launch import launch_dispatch
 from fleet.store import seats
 from fleet.store.accounts import AccountsStore
+from fleet.store.seat_schema import backfill_execution_host
 
 
 class Listing:
@@ -43,14 +44,14 @@ class ExecutionHostBackfillTest(unittest.TestCase):
         self.accounts.reservations(reserve, "local-known", "mac", "runtime:kept")
         self.accounts.reservations(reserve, "remote-empty", "mac2")
         for _ in range(2):
-            self.accounts.reservations(seats.backfill_execution_host, "mac", "local")
+            self.accounts.reservations(backfill_execution_host, "mac", "local")
         self.assertEqual(self.accounts.reservations(execution_hosts),
                          {"local-empty": "local", "local-blank": "local", "local-known": "runtime:kept",
                           "remote-empty": None})
 
     def test_a_backfilled_launch_close_is_proven_when_its_terminal_is_gone(self):
         self.accounts.reservations(reserve, "k", "mac")
-        self.accounts.reservations(seats.backfill_execution_host, "mac", "local")
+        self.accounts.reservations(backfill_execution_host, "mac", "local")
         [worker] = self.accounts.reservations(seats.replacements, "k")
         orca = Listing({"hostScope": {"hostIds": ["local"]}, "terminals": [{"handle": "other"}]})
         self.assertTrue(resolve_close(orca, self.accounts, worker))
@@ -66,7 +67,7 @@ class ExecutionHostBackfillTest(unittest.TestCase):
 
     def test_a_remote_launch_left_without_a_host_is_never_proven(self):
         self.accounts.reservations(reserve, "k", "mac2")
-        self.accounts.reservations(seats.backfill_execution_host, "mac", "local")
+        self.accounts.reservations(backfill_execution_host, "mac", "local")
         [worker] = self.accounts.reservations(seats.replacements, "k")
         orca = Listing({"hostScope": {"hostIds": ["local"]}, "terminals": []})
         self.assertFalse(resolve_close(orca, self.accounts, worker))

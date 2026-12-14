@@ -77,8 +77,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open a watcher terminal in the worktree and return.
   The watcher reports CI (up to 3 hours) or the command's exit and runs only while the session exists.
-- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
-  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures); a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
@@ -97,7 +96,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
   Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
-- `fleet skip-ci <n> --reason <text>` (operator only, with `FLEET_OPERATOR_TOKEN`) clears the ticket's current head for review without waiting for task CI, after posting the reason on the issue once. A new push needs task CI or a new skip; landing CI still runs, and UI tickets are refused ([skipping task CI](docs/rounds.md#skipping-task-ci-for-one-head)).
+- `fleet skip-ci <n> --reason <text>` (operator only, with `FLEET_OPERATOR_TOKEN`) clears the ticket's current head for review without waiting for task CI, after posting the reason on the issue once. A new push needs task CI or a new skip; landing CI still runs, and UI tickets are refused ([skipping task CI](docs/skip-ci.md)).
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.

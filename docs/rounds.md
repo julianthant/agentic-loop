@@ -162,16 +162,6 @@ skips review: green CI marks it ready to land. The reviewer finishes with
 `fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop
 publishes it and retires the reviewer.
 
-### Skipping task CI for one head
-
-From the operator's shell, with `FLEET_OPERATOR_TOKEN` set as for [resource custody](#resource-custody), run
-`fleet skip-ci <n> --reason "<why>"` while the ticket's handed-off head waits on task CI. Tracking checks the operator
-token, posts `Task CI skipped for review on <sha>` with the reason on the issue, then records the skip for that commit.
-The loop's next CI check treats the head as green and starts its review. A repeat for the same head posts nothing
-more, and reuses a trusted comment already on the issue if the first run stopped before recording. The skip covers
-only that commit: a new push needs task CI or a new skip. It never waives landing CI, and it refuses a UI ticket,
-because green task CI is what clears one. A worker or reviewer lease cannot run it.
-
 ### Review attempts
 
 The loop claims a review after discovery. Before reserving the start, it checks

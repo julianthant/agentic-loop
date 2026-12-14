@@ -3,7 +3,7 @@ from time import time
 
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
-from fleet.orca.launch import listing_absent
+from fleet.orca.launch import listing_absent, local_execution_host
 from fleet.store import StoreError, seats
 from fleet.store.accounts import AccountsStoreError
 
@@ -37,7 +37,7 @@ def worker_verdict(orca, worker, *, local_host=None):
     listing = terminal_listing(orca, worker.get("worktree"))
     if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list) or not listing["terminals"]:
         return Verdict.UNKNOWN
-    execution = worker.get("execution_host") or ("local" if local_host and host == local_host else None)
+    execution = worker.get("execution_host") or (local_host and local_execution_host(host, local_host))
     if listing_absent(listing, terminal, pane, execution, dispatch, require_identity=True, pane_identity=True):
         return Verdict.GONE
     return Verdict.UNKNOWN

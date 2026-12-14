@@ -12,7 +12,7 @@ from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import matches_worker, observed_exit
-from fleet.orca.launch import accepted_launch, launched, listing_absent
+from fleet.orca.launch import accepted_launch, launched, listed_host, listing_absent, local_execution_host
 from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, prune_displaced, seats
 from fleet.store.accounts import AccountsStoreError
@@ -34,7 +34,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         pending.pop(dispatch, None)
         incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
         unsettled = bool(worker["uncertain"]) and dispatch not in held
-        if unsettled or not incomplete and (not worker["uncertain"] or launched(dispatch)):
+        if incomplete and unsettled or not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
         if unsettled and settle_gone(orcas, down, accounts, worker, local):
             settled.append(dispatch)
@@ -65,11 +65,10 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         if orca is None or host in down:
             continue
         if launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
-            if host not in listings:
-                listings[host] = terminal_listing(orca)
-            execution = known.get("execution_host") or ("local" if host == local else None)
+            listing = listings[host] if host in listings else listings.setdefault(host, terminal_listing(orca))
+            execution = known.get("execution_host") or local_execution_host(host, local)
             absent = bool(known["terminal"]) and listing_absent(
-                listings[host], known["terminal"], known.get("pane"), execution, dispatch)
+                listing, known["terminal"], known.get("pane"), execution, dispatch)
         else:
             absent = gone(orca, dispatch, known)
         if absent:
@@ -100,9 +99,11 @@ def resolve_receipt(orca, accounts, worker):
     if not found or not all(isinstance(found[field], str) and found[field].strip()
                             for field in ("dispatch", "terminal")):
         return None
+    execution = (found.get("execution_host") or saved.get("execution_host")
+                 or found.get("worktree") and listed_host(orca, found["worktree"], found["terminal"]) or None)
     accounts.reservations(seats.note_dispatch, key, found["dispatch"], terminal=found["terminal"],
                           host=worker["host"], worktree=found.get("worktree"), pane=found.get("pane"),
-                          execution_host=found.get("execution_host") or saved.get("execution_host"))
+                          execution_host=execution)
     return worker | accounts.reservations(seats.replacement_worker, key)
 
 
@@ -113,7 +114,7 @@ def observe(orca, worker, *, incumbent=False):
     if launched(dispatch):
         host, pane, worktree = worker["execution_host"], worker["pane"], worker["worktree"]
         if not host:
-            return "agent launch receipt lacks an execution host"
+            return seats.HOSTLESS_LAUNCH
         if not pane or not worktree:
             return "incomplete terminal handle evidence"
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")

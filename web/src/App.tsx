@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
 import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
-import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
+import { Milestones, NextUp, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { openingProject, remaining } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
+import { nextUpNote } from './lib/next-up.ts'
 import { useFeed } from './lib/use-data.ts'
 import { custodyLines, liveLabel, staleNotes, withSignals } from './lib/panels.ts'
 import { CiPanel, LoopButton, nextRead } from './panels.tsx'
@@ -24,7 +25,7 @@ function Counts({ m, open }: { m: Model; open: number }) {
       {stat(<Mark kind="you" />, m.you, 'need you', true)}
       {stat(<Mark kind="blk" />, m.blocked.length, 'blocked')}
       {stat(<Mark kind="wait" />, m.waiting.length, 'waiting')}
-      {stat(<Mark kind="ready" />, m.ready.length, 'available')}
+      {stat(<Mark kind="ready" />, m.next.length, 'next up')}
       {stat(<Mark kind="held" />, m.held.length, 'held')}
       {stat(null, m.project.total, 'tickets')}
       {stat(<Mark kind="done" />, m.project.remaining, 'remaining')}
@@ -71,6 +72,9 @@ export default function App() {
     [repo, rows, milestones, custody, store.issues, leased, store.loop])
 
   const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.inFlight} in flight`}><NowTable m={m} /></Panel>
+  const next = m && repo && (
+    <Panel id="h-next" title="Next up" meta="What the loop starts next, in its order"><NextUp m={m} note={nextUpNote(m.next, store.loop, repo)} /></Panel>
+  )
   const road = m && (
     <Panel id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
       <RoadmapGrid m={m} />
@@ -114,11 +118,11 @@ export default function App() {
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           {wide ? (
             <>
-              {nowPanel}{road}{ms}{outcomes}
+              {nowPanel}{next}{road}{ms}{outcomes}
             </>
           ) : (
             <Tabs tabs={[
-              { value: 'now', label: 'Now', content: nowPanel },
+              { value: 'now', label: 'Now', content: <div className="grid gap-4">{nowPanel}{next}</div> },
               { value: 'roadmap', label: 'Roadmap', content: road },
               { value: 'milestones', label: 'Milestones', content: ms },
               { value: 'outcomes', label: 'Outcomes', content: outcomes },

@@ -12,8 +12,21 @@ function Status({ m, row }: { m: Model; row: Row }) {
     <div className="grid gap-0.5">
       <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="size-3.5" />{isOpen(row) || isMerged(row) ? s.label : 'Closed'}</span>
       <RoundNotes status={s} />
+      <Chain m={m} row={row} />
       <Halt m={m} row={row} />
     </div>
+  )
+}
+
+function Chain({ m, row }: { m: Model; row: Row }) {
+  const kind = kindOf(row)
+  const waits = kind === 'wait' || kind === 'blk' ? m.waitsText(row) : null
+  const blocks = m.blocksText(row)
+  return (
+    <>
+      {waits && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{waits}</p>}
+      {blocks && <p className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">{blocks}</p>}
+    </>
   )
 }
 
@@ -29,6 +42,27 @@ const Title = ({ m, row }: { m: Model; row: Row }) => {
 
 export function NowTable({ m }: { m: Model }) {
   return <>{m.sections.length ? <Active m={m} /> : <Empty>No ticket has work on it right now.</Empty>}</>
+}
+
+export function NextUp({ m, note }: { m: Model; note: string | null }) {
+  return (
+    <div className="grid gap-4">
+      {note && <p role="status" className="text-[13px] text-muted-foreground">{note}</p>}
+      {m.next.length > 0 && (
+        <ol aria-label="Starts next, in order" className="-mx-1.5 grid">
+          {m.next.map((row, i) => <TicketButton key={row.number} m={m} row={row} label={`${i + 1}. ${row.title}`} note={`#${row.number} · ${row.milestone?.title ?? ''}`} />)}
+        </ol>
+      )}
+      {m.nextWaiting.length > 0 && (
+        <section aria-labelledby="h-next-waiting" className="grid gap-1 border-t pt-3">
+          <h3 id="h-next-waiting" className="text-xs font-medium text-muted-foreground">Waiting · {m.nextWaiting.length}</h3>
+          <ul className="-mx-1.5 grid">
+            {m.nextWaiting.map((w) => <TicketButton key={w.row.number} m={m} row={w.row} note={w.reason} />)}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
 }
 
 function Active({ m }: { m: Model }) {
@@ -156,17 +190,12 @@ export function RoadmapGrid({ m }: { m: Model }) {
   )
 }
 
-const waitNote = (m: Model, row: Row) => {
-  const known = m.blockers(row).map((b) => `#${b.number}`)
-  return known.length ? `waits on ${known.join(', ')}` : 'waits on another repository'
-}
-
 function note(m: Model, row: Row) {
   const kind = kindOf(row)
-  if (row.round) return statusOf(row).label
-  if (kind === 'ready') return m.holds(row.number) ? `unblocks ${m.holds(row.number)}` : 'unblocks none'
-  if (kind === 'blk') return waitNote(m, row)
-  return statusOf(row).label
+  const blocks = m.blocksText(row)
+  if (kind === 'ready' && !row.round) return blocks ?? 'blocks none'
+  const base = !row.round && (kind === 'blk' || kind === 'wait') ? m.waitsText(row) ?? statusOf(row).label : statusOf(row).label
+  return blocks ? `${base} · ${blocks}` : base
 }
 
 type View = Model['milestones'][number]

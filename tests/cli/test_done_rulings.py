@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from fleet.cli import done
 from fleet.github.checkout import git
+from tests.config import write_workflows
 
 CONFIG = """repository = "team/app"
 board = 1
@@ -65,6 +66,7 @@ class DoneRulingsTest(unittest.TestCase):
         run(self.worktree, "checkout", "-qb", "task/app/lane")
         self.ticket = self.project / "roadmap" / "tickets" / "7"
         self.ticket.mkdir(parents=True)
+        write_workflows(self.project, "ci.yml")
         (self.project / "fleet.toml").write_text(CONFIG)
         self.enterContext(chdir(self.worktree))
         self.enterContext(patch.dict(os.environ, {

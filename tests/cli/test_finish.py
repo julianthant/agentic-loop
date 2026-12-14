@@ -16,6 +16,7 @@ from fleet.orca import Orca
 from fleet.orca.adapter import retry_id
 from tests.cli.test_review import lease_row
 from tests.orca.support import served_project
+from tests.config import write_workflows
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -224,6 +225,7 @@ class FinishCommandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             text = (Path(__file__).resolve().parents[2] / "fleet.toml").read_text()
+            write_workflows(root, "ci.yml")
             (root / "fleet.toml").write_text('work_dir = ".work"\n' + text)
             for name in ("roadmap/tickets/15/progress.md", ".work/evidence/cli/finish/a.png", ".work/specs/cli.md"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +233,8 @@ class FinishCommandTest(unittest.TestCase):
             code, _, err = invoke("finish", answer, FakeOrcaCli(checkout()), FLEET_PROJECT=folder)
             self.assertEqual(code, expect)
             files = sorted(path.name for path in root.rglob("*") if path.is_file())
-            self.assertEqual(files, ["fleet.toml"] if not expect else ["a.png", "cli.md", "fleet.toml", "progress.md"])
+            self.assertEqual(files, ["ci.yml", "fleet.toml"] if not expect else [
+                "a.png", "ci.yml", "cli.md", "fleet.toml", "progress.md"])
 
     def test_a_rerun_after_a_partial_finish_completes_it(self):
         tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())

@@ -19,7 +19,6 @@ from fleet.store.events import by_hand
 QUEUED_STATE = "Queued"
 ROLE_ORDER = ("advisor", "reviewer", "coder")
 CARD_STEPS = ("step", "stage", "agent", "status")
-CLAIM = "claim "
 
 
 def add_parser(verbs):
@@ -100,9 +99,8 @@ class Release:
                 store.finish_release(self.operation["id"])
                 return
         values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
-        claimed = (self.operation["claim"] or "").startswith(CLAIM)
         for field in CARD_STEPS:
-            if field in self.operation["done"] or field == "agent" and not claimed:
+            if field in self.operation["done"]:
                 continue
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break

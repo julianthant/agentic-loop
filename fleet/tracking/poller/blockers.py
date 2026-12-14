@@ -44,7 +44,7 @@ def _history(read, variables):
             raise TicketRefused("Blocker target not found")
         timeline, page = issue["timelineItems"], issue["comments"]
         if tip is None:
-            tip = (issue["id"], [node["id"] for node in timeline["nodes"][-1:]])
+            tip = (issue["id"], timeline["nodes"])
         for event in reversed(timeline["nodes"]):
             if event["blockingIssue"]:
                 events.setdefault(event["blockingIssue"]["id"], event["id"])
@@ -76,11 +76,11 @@ def unblock(github, read, repo, number, candidates, *, automatic=False):
             writer = journal.state["writers"].get(event)
             if ref not in candidates or not writer or (receipt(event), writer) not in comments:
                 continue
-            # An unchanged timeline tip fences older pages against a concurrent re-add.
+            # Recheck event and blocker IDs together after reading older pages.
             fresh = read(STATE, variables)["repository"]["issue"]
             if not fresh or fresh["state"] != "OPEN":
                 break
-            if (fresh["id"], [node["id"] for node in fresh["timelineItems"]["nodes"][-1:]]) != tip:
+            if (fresh["id"], fresh["timelineItems"]["nodes"]) != tip:
                 break
             if automatic:
                 declared = _declared(fresh["body"], repo)

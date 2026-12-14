@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from fleet.cli.done_scope import scope_problem
 from fleet.github.checkout import git
 from fleet.github.tickets import owned_pathspecs
+from tests.config import write_workflows
 
 CONFIG = """repository = "team/app"
 board = 1
@@ -71,6 +72,7 @@ class OutsideOwnedPathsTest(unittest.TestCase):
         run(self.worktree, "checkout", "-qb", "task/app/lane")
         self.ticket = self.project / "roadmap" / "tickets" / "7"
         self.ticket.mkdir(parents=True)
+        write_workflows(self.project, "ci.yml")
         (self.project / "fleet.toml").write_text(CONFIG)
 
     def problem(self, owned, files):

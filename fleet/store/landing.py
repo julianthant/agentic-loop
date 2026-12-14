@@ -3,6 +3,7 @@ from .authors import record_session_base
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (repository, issue))""",
@@ -105,3 +106,34 @@ class LandingRounds:
                                      "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
                                      (source, self._clock(), int(current.state == "coding"), *current.key))
             return True
+
+    def set_operator_digest(self, digest):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM operator_auth")
+            if digest:
+                self._connection.execute("INSERT INTO operator_auth VALUES (?)", (digest,))
+
+    def operator_digest(self):
+        row = self._connection.execute("SELECT digest FROM operator_auth").fetchone()
+        return row[0] if row else ""
+
+    def take_force_slot(self, current):
+        with self._transaction(immediate=True):
+            if not self.match_unleased_round(current):
+                raise RuntimeError("ticket has a lease or its round changed")
+            rows = self.landing_slot()
+            if any(held and (repo, issue) != current.key for repo, issue, held in rows):
+                raise RuntimeError("another ticket holds the landing slot")
+            previous = next((held for repo, issue, held in rows if (repo, issue) == current.key), None)
+            self._connection.execute(
+                "INSERT INTO landing_slot (repository, issue, ready_at, held) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(repository, issue) DO UPDATE SET held = 1", (*current.key, current.updated_at))
+            return previous
+
+    def restore_force_slot(self, current, previous):
+        with self._transaction(immediate=True):
+            if previous is None:
+                self.release_landing_slot(*current.key)
+            elif not previous:
+                self._connection.execute("UPDATE landing_slot SET held = 0 WHERE repository = ? AND issue = ?",
+                                         current.key)

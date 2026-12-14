@@ -15,7 +15,7 @@ from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.fake import FakeOrca
 from fleet.orca.launch import launch_operation
-from fleet.store import open_project
+from fleet.store import open_project, seats
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
 from tests.orca.support import PairedRunner, Runner
@@ -207,6 +207,8 @@ class CommandRunner:
                         "prompt": {"outcome": "handed-to-terminal"}})
         if command == ("orchestration", "worker-start"):
             return _ok({"dispatchId": "ctx_1", "effects": [{"kind": "terminal", "role": "agent", "id": "t1"}]})
+        if command == ("terminal", "list"):
+            return _ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1", "executionHostId": "local"}]})
         if command == ("terminal", "rename"):
             return _ok({})
         raise AssertionError(argv)
@@ -245,6 +247,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         self.assertEqual(launch[launch.index("--prompt") + 1].splitlines()[0], "Ship the change.")
         self.assertNotIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
         self.assertTrue(session.dispatch.startswith("launch-"))
+        self.assertEqual(self.accounts.reservations(seats.custody, session.dispatch)["execution_host"], "local")
 
     def test_only_a_grok_launch_prompt_opens_with_goal(self):
         self.assertEqual(launch_prompt("grok", self.brief).splitlines()[0], "/goal Ship the change.")

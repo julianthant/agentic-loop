@@ -5,7 +5,6 @@ from unittest.mock import patch
 from fleet.loop.run.full_suite import FullSuite
 from fleet.loop.run.jobs import Jobs
 from fleet.orca import OrcaError
-from fleet.store.accounts import AccountsStore
 from fleet.store.run_breaker import pending_wakes
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
@@ -80,7 +79,6 @@ class FullSuiteComparisonTest(RunnerFixture):
     def setUp(self):
         super().setUp()
         (self.origin / "suite.py").write_text(REPORT)
-        self.loop.accounts = AccountsStore(self.dir / "accounts.sqlite3")
         self.confirmations = self.dir / "checkout" / ".git" / "confirmations"
 
     def report(self, initial, *, targets=None, **options):
@@ -173,16 +171,20 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.register("coordinator")
         self.fresh_jobs()
         self.assertTrue(any("wake send failed" in state for state in self.check()))
-        (_, delivered), = terminal.deliveries
+        (_, delivered), = self.breaker_wakes(terminal)
         self.assertIn(second["id"], delivered)
 
         self.register("replacement")
         self.fresh_jobs()
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
-        target, text = terminal.deliveries[-1]
-        self.assertEqual((target, len(terminal.deliveries)), ("replacement", 2))
+        target, text = self.breaker_wakes(terminal)[-1]
+        self.assertEqual((target, len(self.breaker_wakes(terminal))), ("replacement", 2))
         self.assertIn(first["id"], text)
+
+    @staticmethod
+    def breaker_wakes(terminal):
+        return [(target, text) for target, text in terminal.deliveries if "circuit breaker" in text]
 
     def test_a_completed_report_waits_for_the_previous_reports_admission(self):
         with patch("fleet.loop.run.full_suite.file_bugs"):

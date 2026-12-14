@@ -155,7 +155,7 @@ The command requires a `Branch:` under `task/**` or `feasibility/**` and reads t
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` that is not a key of the machine's `[tiers]`, a `Kind:` other than `backend` or `ui`, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
@@ -179,10 +179,9 @@ environment, so set those in the shell profile.
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
 - A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
-  changes them). Lines written before those names read by their last part: `backend, hard` is
-  `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
-  `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
-  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
+  changes them); a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
+  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, including
+  pre-tier lines such as `backend, hard` or `backend, not multi-step`, starts nowhere: the
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.

@@ -1,4 +1,6 @@
-from fleet.loop.run.advisor import release_advisor
+from fleet.loop.decide import HOLD_STATE
+from fleet.loop.issue import decision_issue
+from fleet.loop.run.advisor import advisor_lock, release_advisor
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import release_reason_now
 from fleet.loop.run.review_custody import stop_reviewer
@@ -6,6 +8,43 @@ from fleet.orca.advisor import stop_advisor
 from fleet.orca.launch import launched
 from fleet.store import open_project, seats
 from fleet.store.events import confirm_exit
+
+
+REQUEUED_CARD = (("stage", None), ("agent", None), ("status", "Todo"))
+
+
+def requeue_card(tracking, repo, number, card):
+    if card is None:
+        return []
+    written = []
+    for field, value in REQUEUED_CARD:
+        current = (card.get(field) or {}).get("text" if field == "agent" else "name")
+        if current == value or field == "stage" and current == HOLD_STATE:
+            continue
+        tracking.write_card(repo, number, field, value)
+        written.append(field)
+    return written
+
+
+def requeue_released(tracking, project, issue):
+    with open_project(project.database) as store:
+        if any(lease.issue == issue for lease in store.list_leases()):
+            return []
+    row = decision_issue(tracking, project.repository, issue)
+    return requeue_card(tracking, project.repository, issue, row.get("card"))
+
+
+def requeue_idle(tracking, project, issue):
+    repo = project.repository
+    with advisor_lock(repo, issue):
+        row = decision_issue(tracking, repo, issue)
+        card = row.get("card") or {}
+        if row.get("state") != "open" or (card.get("status") or {}).get("name") != "In Progress":
+            return []
+        with open_project(project.database) as store:
+            if store.ticket_round(repo, issue) or any(lease.issue == issue for lease in store.list_leases()):
+                return []
+        return requeue_card(tracking, repo, issue, card)
 
 
 def stop_blocked_worker(loop, project, lease):

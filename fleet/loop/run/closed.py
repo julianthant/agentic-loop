@@ -10,7 +10,7 @@ from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receip
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
-from fleet.loop.run.release import release
+from fleet.loop.run.release import release, requeue_card
 from fleet.orca import OrcaError
 from fleet.store import forget_coder_sessions, open_project, session_issues
 from fleet.store.releases import release_fence
@@ -125,6 +125,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             if any(lease.issue == number for lease in store.list_leases()):
                 return
             forget_coder_sessions(store, [number])
+        if leases and row.get("card") is not None and not merged(linked):
+            requeue_card(tracking, repo, number, row.get("card"))
         pulls = receipt_candidates(tracking, repo, registered, linked if round_state or not registered else None)
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
         if round_state and action in ("open", "mismatch"):

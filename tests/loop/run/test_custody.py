@@ -83,20 +83,18 @@ class IncumbentTest(CustodyCase):
         successor = self.restart(lease, info, "acct-mac")
         self.assertEqual(self.leases()[0].session, successor)
 
-    def test_a_cross_account_replacement_keeps_the_incumbent_charged_until_its_stop_is_proven(self):
+    def test_a_cross_account_replacement_starts_nothing_and_keeps_the_incumbent_charged_until_its_stop_is_proven(self):
         lease, info = self.incumbent()
         self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time(), ())
                                    for name in ("acct-mac", "acct-mac-2")}, now=time())
-        successor = self.restart(lease, info, "acct-mac-2")
-        self.assertEqual(self.leases()[0].session, successor)
+        with self.assertRaisesRegex(OrcaError, "not confirmed stopped"):
+            self.restart(lease, info, "acct-mac-2")
+        self.assertEqual((self.leases()[0].session, self.orca.workers), (lease.session, []))
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
-        self.orca.harness["ctx_old_2"] = EXITED | {"worker": {"agentTerminalHandle": lease.session.terminal}}
-        self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), ["ctx_old_2"])
-        self.launch(3)
 
     def test_a_relabelled_incumbent_stays_charged_to_the_account_it_runs_on(self):
         lease, info = self.incumbent()

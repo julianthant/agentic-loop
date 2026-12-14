@@ -37,7 +37,8 @@ class SeatSwitchStopTest(SwitchCase):
 
     def test_a_predecessor_that_survives_its_stop_holds_the_ticket_and_starts_nothing(self):
         self.orca.harness["ctx_old_1"] = {"worker": {"state": "ready"}}
-        seen, result = self.switch("ctx_old_1")
+        with patch.object(self.orca, "stop_worker", return_value={}):
+            seen, result = self.switch("ctx_old_1")
         self.assertEqual((seen, self.orca.workers), ([], []))
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         self.assertIn((1, "predecessor close unconfirmed"), self.held(result))

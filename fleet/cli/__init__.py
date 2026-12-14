@@ -46,9 +46,9 @@ def main(argv=None):
     from fleet.cli import ticket
 
     ticket.add_parser(verbs)
-    from fleet.cli import ask, custody, done, runner, test_slot, track, watch
+    from fleet.cli import ask, custody, done, runner, skip_ci, test_slot, track, watch
 
-    for verb in (track, watch, ask, test_slot, done, custody, runner):
+    for verb in (track, watch, ask, test_slot, done, custody, runner, skip_ci):
         verb.add_parser(verbs)
     from fleet.cli import audit, findings, force_land, plan, release, reroute, restart, settle_round, start, ticket_check
 
@@ -104,6 +104,8 @@ def main(argv=None):
         return args.run_test_slot(args)
     if args.verb == "custody":
         return args.run_custody(args)
+    if args.verb == "skip-ci":
+        return args.run_skip_ci(args)
     if args.verb == "close-spawned":
         return args.run_close_spawned(args)
     if args.verb == "serve":

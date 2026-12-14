@@ -19,6 +19,7 @@ from fleet.orca import OrcaError
 from fleet.orca.launch import launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, open_project, seats
+from fleet.store.ci_skips import withdraw_ci_skip
 from fleet.store.tickets import PUBLISHING, SETTLING
 from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
@@ -48,7 +49,7 @@ def clear_ui(loop, project, state):
     with open_project(project.database) as store:
         attempt = store.review_attempt(state.issue)
         if (not attempt or attempt.phase != "starting") and store.match_unleased_round(state) \
-                and rounds.current_head(store, state):
+                and rounds.current_head(store, state) and not withdraw_ci_skip(store, state):
             store.clear_review(state)
 
 

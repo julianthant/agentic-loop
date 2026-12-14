@@ -26,9 +26,8 @@ class RepositoryReads:
         self._tickets = {}
         self._comments = Feed()
         self._issues = Feed()
-        workflows = project.get("release_workflow")
-        self._release_pulls = isinstance(workflows, list)
-        self._release_workflows = tuple(name for name in (workflows if self._release_pulls else [workflows]) if name)
+        workflows = project.get("release_workflow") or []
+        self._release_workflows = [workflows] if isinstance(workflows, str) else workflows
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
@@ -147,8 +146,8 @@ class RepositoryReads:
             endpoint = f"actions/workflows/{quote(workflow, safe='')}/runs"
             for branch in self._release_branches:
                 rows.extend(self._rows(endpoint, source="runs", key="workflow_runs", latest=True, branch=branch))
-            if self._release_pulls:
-                pulls = self._rows(endpoint, source="runs", key="workflow_runs", latest=True, event="pull_request")
+            if len(self._release_workflows) > 1:
+                pulls = self._rows(endpoint, source="runs", key="workflow_runs", event="pull_request")
                 rows.extend(row for row in pulls if self._into_release(row))
         return {row["id"]: row for row in rows}
 

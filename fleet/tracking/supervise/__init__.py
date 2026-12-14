@@ -259,12 +259,12 @@ class Supervisor:
             red += [(project["repository"], branch, run)
                     for branch, run in red_runs(sample["data"].values(), branches)]
             workflows = project.get("release_workflow")
-            if isinstance(workflows, list):
+            if isinstance(workflows, list) and len(workflows) > 1:
                 pulls += [(project["repository"], *row)
                           for row in red_pull_runs(sample["data"].values(), branches, workflows)]
         record = self.checks.check_state("release_ci")["result"] or {}
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
-        pull_woken = list(record.get("pull_woken", []))[-KEEP_WOKEN:]
+        pull_woken = list(record.get("pull_woken", []))
         listed = release_list(red, woken)
         pull_listed = pull_list(pulls, set(pull_woken))
         pending = [row for row in listed + pull_listed if not row["woken"]]
@@ -281,7 +281,9 @@ class Supervisor:
                     woken.add(row["run"])
         finally:
             kept = sorted(woken)[-KEEP_WOKEN:]
-            pull_kept = pull_woken[-KEEP_WOKEN:]
+            active = {f"{repo}#{key}" for repo, _, _, key, _ in pulls}
+            history = [key for key in pull_woken if key not in active][-KEEP_WOKEN:]
+            pull_kept = history + [key for key in pull_woken if key in active]
             if (listed != record.get("red") or kept != record.get("woken", [])
                     or pull_listed != record.get("pulls", []) or pull_kept != record.get("pull_woken", [])):
                 self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept,

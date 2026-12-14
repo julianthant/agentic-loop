@@ -87,7 +87,7 @@ def load_project(root, *, known_hosts=None):
 
 def _check_release_workflows(path, root, workflows):
     if isinstance(workflows, str):
-        return
+        workflows = [workflows]
     if not workflows or len(set(map(str, workflows))) != len(workflows):
         raise ConfigError(f"{path}: 'release_workflow' must list distinct workflow files")
     folder = root / ".github" / "workflows"

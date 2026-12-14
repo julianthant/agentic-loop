@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from .quota import PollUnavailable
+from .quota import BudgetReached, PollUnavailable
 
 RECONCILE = 3600
 
@@ -13,8 +13,19 @@ class Feed:
         self.since = None
         self.data = {}
 
-    def refresh(self, start, full, changes, merge):
-        if self.since is None or start >= self.full_at:
+    def refresh(self, start, full, changes, merge, *, recovering=False):
+        if recovering and self.since is not None:
+            # Spend the first recovered point on the missed window, then repair omissions.
+            rows = changes(self.since)
+            try:
+                baseline = full()
+            except BudgetReached:
+                baseline = self.data
+                self.full_at = start
+            else:
+                self.full_at = start + RECONCILE
+            data = merge(baseline, rows)
+        elif self.since is None or start >= self.full_at:
             data = full()
             self.full_at = start + RECONCILE
         else:

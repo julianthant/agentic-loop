@@ -349,13 +349,13 @@ class Poller:
             if start < project.scheduled_at():
                 return
             project.schedule(start + INTERVAL)
+            issues = self._read(project, "issues", start)
             if start >= project.scan_at:
                 project.scan_at = start + CARD_SCAN_INTERVAL
                 for number in project.card_scan.changed(start):
                     project.invalidate_card(number)
             with project.state_lock:
                 requested = dict(project.card_requests)
-            issues = self._read(project, "issues", start)
             try:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:

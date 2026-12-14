@@ -40,7 +40,10 @@ Numbered issue reads use the same REST and GraphQL budgets if the issue falls ou
 list. After the initial open and recent issue lists and repository comment history, each
 poll reads changes from the two repository feeds. Each feed keeps its own since URL and ETag
 while idle and advances only after all pages succeed. Hourly full reads repair missed updates
-and deletions. Ordinary numbered reads include up to the latest 1,000 cached comments. Forced
+and deletions. After a budget refusal, the issue feed replays its missed window before
+card scans and reconciles against the open and recent lists. If the recovered budget
+only covers the delta, tracking publishes it and retries reconciliation on the next poll.
+Ordinary numbered reads include up to the latest 1,000 cached comments. Forced
 reads and cache misses still revalidate up to ten issue comment pages against the REST budget. A confirmed
 local card write requests a targeted detail refresh on the next poll, including when the issue's
 REST record stayed the same.

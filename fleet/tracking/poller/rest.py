@@ -44,6 +44,7 @@ class RepositoryReads:
         self._tickets = {}
         self._comments = Feed()
         self._issues = Feed()
+        self._recover_issues = False
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -90,11 +91,18 @@ class RepositoryReads:
             page += 1
 
     def issues(self, start):
-        return self._issues.refresh(
-            start, self._full_issues,
-            lambda since: self._rows("issues", state="all", since=since, demand=True),
-            lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
-        )
+        try:
+            data = self._issues.refresh(
+                start, self._full_issues,
+                lambda since: self._rows("issues", state="all", since=since, demand=True),
+                lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
+                recovering=self._recover_issues,
+            )
+        except BudgetReached:
+            self._recover_issues = True
+            raise
+        self._recover_issues = False
+        return data
 
     def _full_issues(self):
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")

@@ -188,7 +188,8 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     card = row.get("card") or {}
     status = (card.get("status") or {}).get("name")
     milestone = (row.get("milestone") or {}).get("title")
-    links = [link for link in row.get("blocked_by") or [] if link.get("state") == "OPEN"]
+    links = [link for link in row.get("blocked_by") or []
+             if link.get("state") == "OPEN" or row.get("blocked_by_stale")]
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(

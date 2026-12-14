@@ -3,6 +3,9 @@ from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
 
+from fleet.loop.escalation import has_ci_reset
+from fleet.loop.issue import decision_issue
+from fleet.loop.run.inputs import TrackingClient
 from fleet.tracking.poller import STALE_AFTER, Response
 
 from . import test_issue_cache
@@ -11,6 +14,37 @@ from . import test_issue_cache
 class DiscussionTest(TestCase):
     setUp = test_issue_cache.IssueCacheTest.setUp
     request = test_issue_cache.IssueCacheTest.request
+
+    def test_loop_sees_a_reset_as_soon_as_the_comment_feed_finishes(self):
+        repo = "team/project"
+        client = TrackingClient(self.url)
+        poller = self.tracking.poller
+        poller.poll(repo)
+        entered, release = Event(), Event()
+        rest = self.github.rest
+        reset = {"id": 13, "issue_url": "https://api.github.com/repos/team/project/issues/7",
+                 "body": "Ruling: Retry\nResets: CI count", "author_association": "OWNER",
+                 "created_at": "2026-12-14T19:30:50Z"}
+
+        def posted(path, etag, deadline=None):
+            if "/issues/comments?" in path or "/issues/7/comments?" in path:
+                return Response(200, {}, [reset])
+            if "/pulls?" in path:
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return rest(path, etag, deadline)
+
+        self.github.rest = posted
+        self.now += 3
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            polling = pool.submit(poller.poll, repo)
+            try:
+                self.assertTrue(entered.wait(2))
+                row = decision_issue(client, repo, 7, screen=lambda comments: has_ci_reset(comments, 0))
+                self.assertEqual(row["comments"], [reset])
+            finally:
+                release.set()
+            polling.result(timeout=2)
 
     def test_repository_comments_merge_by_issue_and_id_then_reconcile(self):
         repo = "team/project"

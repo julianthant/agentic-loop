@@ -28,8 +28,10 @@ class ReloadCase(SupervisorCase):
         self.orca.titles["term_orch"] = "orchestrator"
         tracking = CodeTracking({}, None, root=self.root, started=self.started, accounts_database=self.accounts.path)
         self.server = make_server(("127.0.0.1", 0), tracking)
-        Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
         self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
     def git(self, *args):

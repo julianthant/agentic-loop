@@ -66,9 +66,15 @@ class ProjectPoll:
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
             discussions = self.discussions
-        sources = {name: sample.snapshot(now) for name, sample in samples.items()}
         if number is None:
-            return sources
+            return {name: sample.snapshot(now) for name, sample in samples.items()}
+        sources = {"pulls": samples["pulls"].snapshot(now)}
+        for name in ("issues", "issue_details"):
+            sample = samples[name]
+            rows = sample.data
+            if rows is not None:
+                rows = {number: rows[number]} if number in rows else {}
+            sources[name] = replace(sample, data=rows).snapshot(now)
         if discussions.data is not None and not discussions.error:
             sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
         return sources, observation, pending

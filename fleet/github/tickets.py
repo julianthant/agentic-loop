@@ -92,9 +92,14 @@ def task_branch_problem(branch):
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
-def label_values(body, name):
-    pairs = (line.strip().partition(":") for line in (body or "").splitlines())
-    return [value.strip() for label, colon, value in pairs if colon and label.casefold() == name.casefold()]
+def tier_kind_lines(body):
+    found, unread = {"Tier": [], "Kind": []}, []
+    for line in (body or "").splitlines():
+        label, colon, value = line.partition(":")
+        if colon and re.fullmatch(r"tier|kind", label.strip(), re.IGNORECASE):
+            exact = label in found and value.startswith(" ")
+            found[label].append(value.strip(" ")) if exact else unread.append(line)
+    return found, unread
 
 
 def ticket_lines(body):
@@ -102,7 +107,6 @@ def ticket_lines(body):
     for line in body.splitlines():
         if match := LABEL.match(line.strip()):
             found.setdefault(match[1], []).append(match[2].strip())
-    found |= {name: values for name in ("Tier", "Kind") if (values := label_values(body, name))}
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")

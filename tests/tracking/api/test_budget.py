@@ -34,6 +34,11 @@ class BudgetTest(TestCase):
                 self.assertEqual(status, 503)
                 self.assertEqual((body["budget"], body["retry_at"]), ("rest", 13610))
                 self.assertRegex(body["error"], "rest.*retry_at.*13610")
+                if name in {"runs", "milestones", "jobs"}:
+                    self.assertTrue(body["stale"])
+                    self.assertIsNone(body["data"])
+                    self.assertIsNone(body["last_good_at"])
+                    self.assertIsNone(body["age_seconds"])
         with patch.dict("os.environ", {"FLEET_API_URL": self.url}), self.assertRaisesRegex(
                 TicketRefused, "rest.*retry_at.*13610"):
             milestones(REPO)

@@ -7,20 +7,35 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fleet.config.project import load_project
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
+from fleet.tracking.poller.blockers import unblock
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("ticket", help="create a complete ticket issue from a body file")
-    parser.add_argument("--project", required=True, help="tracked repository, as owner/name or name")
-    parser.add_argument("--body-file", required=True, type=Path)
+    parser = verbs.add_parser("ticket", help="create a ticket or remove a Fleet blocker")
+    parser.add_argument("--project", help="tracked repository, as owner/name or name")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--body-file", type=Path)
+    action.add_argument("--unblock", type=int, help="ticket number in --project or the current checkout")
+    parser.add_argument("--blocker", type=int, help="same-project blocker to remove with --unblock")
     parser.add_argument("--issue", type=int, help="resume a ticket whose issue was already created")
     parser.set_defaults(run_ticket=run)
 
 
 def run(args):
     try:
+        if args.unblock is not None:
+            if args.issue is not None or args.unblock <= 0 or not args.blocker or args.blocker < 0:
+                raise TicketRefused("--unblock requires positive ticket and --blocker numbers and no --issue")
+            repo, _ = project(args.project or load_project(Path.cwd())["repository"])
+            github = GitHub()
+            removed = unblock(github, github.graphql, repo, args.unblock, {(repo.casefold(), args.blocker)})
+            print(json.dumps({"number": args.unblock, "blocker": args.blocker, "removed": bool(removed)}))
+            return 0
+        if not args.project or args.blocker is not None:
+            raise TicketRefused("--body-file requires --project and cannot be used with --blocker")
         text = args.body_file.read_text(encoding="utf-8")
         if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
             raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "

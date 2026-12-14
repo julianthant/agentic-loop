@@ -52,3 +52,19 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.check_gates(None, True)
         self.assertTrue(self.poller.snapshot(PROJECT["repository"])["issue_details"]["error"])
         self.check_gates("closed", False)
+
+    def test_failed_refresh_after_close_holds_both_gates_until_a_read_succeeds(self):
+        self.check_gates("open", True)
+        self.check_gates("closed", False)
+        self.api.replies[self.path] = lambda tag: Response(503, {}, None)
+        self.check_gates(None, True)
+        row, = self.tracking.read("issues", PROJECT["repository"], None)["data"]
+        self.assertEqual([link["state"] for link in row["blocked_by"]], ["CLOSED"])
+        self.check_gates("open", True)
+        self.check_gates("closed", False)
+
+    def test_empty_link_read_keeps_refreshing_while_the_summary_reports_a_blocker(self):
+        self.api.serve(self.path, [], "empty")
+        self.check_gates(None, False)
+        self.check_gates("open", True)
+        self.assertEqual(len(self.api.graph_calls), 1)

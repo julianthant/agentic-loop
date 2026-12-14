@@ -88,6 +88,26 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
+REDACTIONS = (
+    (re.compile(r"[A-Za-z][\w+.-]*://\S+"), "<url>"),
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
+    (re.compile(r"(?<![\w<])(?:~|[A-Za-z]:)?[/\\][^\s:'\"]*"), "<path>"),
+    (re.compile(r"\bterm_[\w-]+"), "<terminal>"),
+    (re.compile(r"[A-Za-z0-9_-]{32,}"), "<secret>"),
+)
+REDACTED_LENGTH = 200
+FULL_SUITE_STATE = re.compile(r"(?:pass|fail|not run|running|confirming) [0-9a-f]{7}(?=$|: )")
+FULL_SUITE_WAITS = ("waiting: runner is still occupied by ", "waiting: runner host unreachable: ",
+                    "waiting: the previous full-suite report is awaiting filing admission")
+
+
+def redact(message):
+    text = " ".join(message.split())
+    for pattern, placeholder in REDACTIONS:
+        text = pattern.sub(placeholder, text)
+    return text[:REDACTED_LENGTH] + "..." if len(text) > REDACTED_LENGTH else text
+
+
 def safe_job_message(message):
     if message in SAFE_JOB_MESSAGES:
         return message
@@ -95,7 +115,7 @@ def safe_job_message(message):
         return "tracking has no fresh runs"
     if failure := re.match(r"(git (?:fetch|push|merge|status|rev-parse|symbolic-ref) failed):", message):
         return failure[1]
-    return "message omitted"
+    return redact(message)
 
 
 def action_state(state, *, error_class=None):
@@ -107,6 +127,8 @@ def action_state(state, *, error_class=None):
         ", off the loop host, where a goal-first agent cannot start"
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
+    if FULL_SUITE_STATE.match(state) or state.startswith(FULL_SUITE_WAITS):
+        return redact(state)
     kind, _, details = state.partition(": ")
     if kind == "failed" and error_class:
         message = details.removeprefix(f"{error_class}: ")

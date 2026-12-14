@@ -4,10 +4,9 @@ from time import time
 
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
-from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe
-from fleet.loop.run.terminal_proof import terminal_gone
+from fleet.loop.run.ownership import cleanup_admission, guarded_close
+from fleet.loop.run.terminal_proof import Verdict, worker_verdict
 from fleet.orca import Orca, OrcaError
-from fleet.orca.launch import launched, listing_absent
 from fleet.store import StoreError, seats
 from fleet.store.accounts import AccountsStoreError
 
@@ -51,8 +50,7 @@ def resume_blocked(orca, accounts, worker, host, terminal):
     if not slot:
         return False
     try:
-        proof = bool(worker["uncertain"]) and terminal_gone(orca, worker)
-        if proof:
+        if worker["uncertain"] and worker_verdict(orca, worker) is Verdict.GONE:
             return accounts.reservations(seats.confirm_replacement, key, dispatch, host, terminal, time())
         with cleanup_admission(accounts, None, slot[0], None, dispatch, host, terminal) as allowed:
             if not allowed:
@@ -61,7 +59,7 @@ def resume_blocked(orca, accounts, worker, host, terminal):
             reason = worker["uncertain"]
             if reason in (None, seats.CLOSE_REFUSED):
                 return attempt(orca, accounts, key, dispatch, host, terminal, reason, "dispatch")
-            return proof is not None and resolve_close(orca, accounts, worker)
+            return False
     except (OrcaError, OSError, StoreError, AccountsStoreError):
         accounts.reservations(seats.hold_action, key, seats.BLOCKED_SCAN)
         return False
@@ -74,14 +72,7 @@ def resolve_close(orca, accounts, worker):
     if not host or not terminal:
         return False
     try:
-        if launched(dispatch):
-            if not (worker["worktree"] and worker["pane"] and worker["execution_host"]):
-                return False
-            listing = orca.call("terminal", "list", "--worktree", f"path:{worker['worktree']}", "--limit", "1000")
-            if not listing_absent(listing, terminal, worker["pane"], worker["execution_host"], dispatch,
-                                  require_identity=True, pane_identity=True):
-                return False
-        elif observe(orca, worker) != "exited":
+        if worker_verdict(orca, worker) is not Verdict.GONE:
             return False
         return accounts.reservations(seats.confirm_replacement, worker["request"], dispatch, host, terminal, time())
     except (OrcaError, OSError, StoreError, AccountsStoreError, AttributeError, TypeError):

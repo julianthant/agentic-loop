@@ -4,15 +4,15 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import time
 
-from fleet.loop.run.custody import GONE, exited, gone, replacement_lock, worker_request, worker_start_key
+from fleet.loop.run.custody import GONE, exited, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import expire_starts, read_record
-from fleet.loop.run.terminal_proof import settle_gone, terminal_listing
+from fleet.loop.run.terminal_proof import Verdict, settle_gone, worker_verdict
 from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import matches_worker, observed_exit
-from fleet.orca.launch import accepted_launch, launched, listing_absent
+from fleet.orca.launch import accepted_launch, launched
 from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, prune_displaced, seats
 from fleet.store.accounts import AccountsStoreError
@@ -58,21 +58,12 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
             accounts.reservations(seats.flag_replacement, worker["request"], seats.BLOCKED_SCAN)
     pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
         dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
-    listings = {}
     for dispatch, known in pending.items():
         host = known["host"]
         orca = orcas.get(host)
         if orca is None or host in down:
             continue
-        if launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
-            if host not in listings:
-                listings[host] = terminal_listing(orca)
-            execution = known.get("execution_host") or ("local" if host == local else None)
-            absent = bool(known["terminal"]) and listing_absent(
-                listings[host], known["terminal"], known.get("pane"), execution, dispatch)
-        else:
-            absent = gone(orca, dispatch, known)
-        if absent:
+        if worker_verdict(orca, {**known, "dispatch": dispatch}, local_host=local) is Verdict.GONE:
             accounts.reservations(seats.record_exit, dispatch, time(), host=known["host"], terminal=known["terminal"])
             settled.append(dispatch)
     prune_displaced(snapshots, accounts.reservations(seats.exits) if settled else proven)

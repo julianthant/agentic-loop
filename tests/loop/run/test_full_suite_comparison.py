@@ -1,5 +1,5 @@
 import json
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from unittest.mock import patch
 
 from fleet.loop.run.full_suite import FullSuite
@@ -133,7 +133,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assert_lost_reply_settles(None)
 
     def register(self, terminal):
-        self.loop.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": 0})
+        self.loop.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": time()})
 
     def fresh_jobs(self):
         self.jobs = self.loop.jobs = Jobs()

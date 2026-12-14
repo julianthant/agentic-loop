@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from unittest import TestCase
 
 from fleet.orca import OrcaError
@@ -22,7 +23,7 @@ class RunnerWakeTest(TestCase):
         self.recorded = 0
 
     def register(self, terminal):
-        self.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": 0})
+        self.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": time()})
 
     def trip(self, ident="trip-1"):
         with _database(self.database) as connection:

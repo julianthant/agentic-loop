@@ -160,7 +160,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertIn(run["id"], terminal.deliveries[0][1])
         self.assertEqual(pending_wakes(self.project.database), [])
 
-    def test_a_failed_wake_moves_to_the_replacement_tab_without_blocking_later_trips(self):
+    def test_a_failed_backlog_wake_moves_to_the_replacement_tab(self):
         terminal = WakeOrca(refuse=True)
         self.loop.orcas["local"] = terminal
         self.host.down = True
@@ -171,16 +171,18 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.register("coordinator")
         self.fresh_jobs()
         self.assertTrue(any("wake send failed" in state for state in self.check()))
-        (_, delivered), = self.breaker_wakes(terminal)
-        self.assertIn(second["id"], delivered)
+        self.assertEqual(self.breaker_wakes(terminal), [])
+        self.assertEqual([row["id"] for row in pending_wakes(self.project.database)], [first["id"], second["id"]])
 
         self.register("replacement")
         self.fresh_jobs()
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
-        target, text = self.breaker_wakes(terminal)[-1]
-        self.assertEqual((target, len(self.breaker_wakes(terminal))), ("replacement", 2))
-        self.assertIn(first["id"], text)
+        (target, text), = self.breaker_wakes(terminal)
+        self.assertEqual(target, "replacement")
+        self.assertIn(second["id"], text)
+        self.assertIn("1 older trip.", text)
+        self.assertEqual(pending_wakes(self.project.database), [])
 
     @staticmethod
     def breaker_wakes(terminal):

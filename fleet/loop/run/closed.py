@@ -128,7 +128,10 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
         pulls = receipt_candidates(tracking, repo, registered, linked if round_state or not registered else None)
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
         if action != "settle" and ((row.get("card") or {}).get("status") or {}).get("name") == "In Progress":
-            requeue_card(tracking, repo, number, row["card"])
+            try:
+                requeue_card(tracking, repo, number, row["card"])
+            except TrackingError as error:
+                log(f"fleet loop: {repo}#{number}: card requeue failed: {error}")
         if round_state and action in ("open", "mismatch"):
             opened[key] = pulls
         else:

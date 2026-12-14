@@ -259,7 +259,7 @@ class Loop:
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        idle = idle_card_jobs(self, project, tickets, infos, states, parked, switching | {lease.issue for lease in leases})
+        idle = idle_card_jobs(self, project, rows, tickets, states, parked, switching | {lease.issue for lease in leases})
         records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)

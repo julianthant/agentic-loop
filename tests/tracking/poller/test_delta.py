@@ -70,3 +70,22 @@ class IssueDeltaTest(unittest.TestCase):
         self.assertEqual(issues["data"], {})
         self.assertEqual(issues["last_good_at"], self.clock.now)
         self.assertFalse(issues["stale"])
+
+    def test_first_recovered_point_replays_issue_changes_before_a_due_card_scan(self):
+        clock, github = Clock(), FakeGitHub()
+        poller = Poller([PROJECT], github, clock=clock, hourly_limits={"rest": 9})
+        poller.comments(REPOSITORY, 7)
+        clock.now += 60
+        poller.poll()
+        self.assertEqual(poller.status()["rest"]["available"], 0)
+        clock.now += 12
+        poller.poll()
+        self.assertEqual(poller.snapshot(REPOSITORY)["issues"]["budget"], "rest")
+        new = {"number": 8, "state": "open", "node_id": "new"}
+        page = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A47%3A39Z"
+        github.serve(page, [new], '"new"')
+        clock.now += 3528
+        poller.poll()
+        sample = poller.snapshot(REPOSITORY)["issues"]
+        self.assertIsNone(sample["error"])
+        self.assertEqual(sample["data"], {8: new})

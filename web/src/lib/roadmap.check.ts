@@ -278,7 +278,7 @@ assert.deepEqual(batchModel.held.map((t) => t.number), [3060, 3061])
 assert.equal(batchModel.overall.held, 2)
 assert.deepEqual(trackOf(inBatch(3078)), ['done', 'pending', 'pending', 'pending'])
 
-const live = (issue: number, o: Partial<ReturnType<typeof lease>> & { started_at?: number; session?: { host?: string; route?: string } } = {}) =>
+const liveLease = (issue: number, o: Partial<ReturnType<typeof lease>> & { started_at?: number; session?: { host?: string; route?: string } } = {}) =>
   ({ ...lease('Coding', 90), issue, repository: REPO, ...o })
 const dependencyStep = { status: { name: 'In Progress' }, stage: { name: 'Coding' }, step: { text: 'Waiting on: issue:3228' } }
 const leasedWait = T(2834, { card: dependencyStep, round: round('coding'), leases: [lease('Coding')] })
@@ -290,7 +290,7 @@ assert.deepEqual(kinds.now.map((t) => t.number), [2834, 2835], 'a leased ticket 
 assert.equal(kinds.inFlight, 2)
 
 const fromFrame = build([T(2834, { card: dependencyStep, round: round('coding') }), T(7, { state: 'closed' }), T(8)], [M(1, 'A')], REPO, [], {},
-  { leases: [live(2834), live(7), live(99), { ...live(50), repository: 'other/repo' }] })
+  { leases: [liveLease(2834), liveLease(7), liveLease(99), { ...liveLease(50), repository: 'other/repo' }] })
 assert.deepEqual(fromFrame.now.map((t) => t.number), [99, 7, 2834], 'a lease on a closed or unlisted issue is a Now row')
 const unlisted = fromFrame.now.find((t) => t.number === 99)!
 assert.match(unlisted.title, /#99/)

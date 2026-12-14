@@ -7,7 +7,6 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.github.client import GitHub
 from fleet.loop.run.inputs import TrackingClient
-from fleet.loop.run.inputs import TrackingError
 from tests.github.fake import FakeLabels
 from tests.loop.run.support import FakeTracking, MACHINE, REPO, row
 from tests.loop.run.test_sample_retry import Script, envelope
@@ -67,17 +66,10 @@ class CardsTest(unittest.TestCase):
 
     def test_missing_status_is_reported_and_does_not_prevent_other_tickets(self):
         tracking = FakeTracking([row(1) | {"labels": [{"name": "later"}]}, row(2, "Active")])
-        write = tracking.write_card
-
-        def refuse(repo, number, field, value):
-            if number == 1:
-                raise TrackingError("Unknown option Held")
-            write(repo, number, field, value)
-
-        tracking.write_card = refuse
+        tracking.status_options.remove("Held")
         code, out, err = self.migrate(tracking)
         self.assertEqual(code, 1)
-        self.assertIn("Unknown option Held", err)
+        self.assertIn("option 'Held'", err)
         self.assertEqual(tracking.rows[0]["labels"], [{"name": "later"}])
         self.assertIn("#2", out)
 

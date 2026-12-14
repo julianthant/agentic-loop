@@ -155,7 +155,7 @@ The command requires a `Branch:` under `task/**` or `feasibility/**` and reads t
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` that is not a key of the machine's `[tiers]`, a `Kind:` other than `backend` or `ui`, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
@@ -178,11 +178,14 @@ environment, so set those in the shell profile.
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
-- A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
-  changes them); a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
-  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, including
-  pre-tier lines such as `backend, hard` or `backend, not multi-step`, starts nowhere: the
-  loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
+- `Tier:` and `Kind:` are read strictly: a line counts only when it starts at column 0 with exactly `Tier: `
+  or `Kind: `, and its value, stripped of ASCII spaces only, must equal a configured tier key (`normal`, `hard`,
+  `top` unless the machine configuration changes them) or `backend` or `ui`. A missing `Tier:` line is `normal`.
+  With no `Kind:` line, a Tier line that opens with `UI` makes the ticket Kind ui (Claude routes, no reviewer)
+  and `docs` makes it Kind docs. Any other value, such as `research` or pre-tier lines like `backend, hard`,
+  starts nowhere: the loop and `fleet start` report `waiting: unknown tier '<value>'; the tiers are ...`. A
+  variant, indented or duplicate Tier or Kind line, or a Kind value other than `backend` or `ui`, is held the
+  same way and names that line.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.

@@ -28,6 +28,10 @@ LEASE_SEAT_SCHEMA = (
 )
 
 
+HOSTLESS_LAUNCH = "agent launch receipt lacks an execution host"
+
+
 def backfill_execution_host(connection, host, execution_host):
-    connection.execute("""UPDATE seat_reservations SET execution_host = ?
-        WHERE host = ? AND COALESCE(execution_host, '') = ''""", (execution_host, host))
+    connection.execute("""UPDATE seat_reservations SET execution_host = ?,
+        uncertain = CASE WHEN uncertain = ? THEN NULL ELSE uncertain END
+        WHERE host = ? AND COALESCE(execution_host, '') = ''""", (execution_host, HOSTLESS_LAUNCH, host))

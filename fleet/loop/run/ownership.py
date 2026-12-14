@@ -114,7 +114,7 @@ def observe(orca, worker, *, incumbent=False):
     if launched(dispatch):
         host, pane, worktree = worker["execution_host"], worker["pane"], worker["worktree"]
         if not host:
-            return "agent launch receipt lacks an execution host"
+            return seats.HOSTLESS_LAUNCH
         if not pane or not worktree:
             return "incomplete terminal handle evidence"
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")

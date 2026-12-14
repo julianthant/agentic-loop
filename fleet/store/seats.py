@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from .database import connect
-from .seat_schema import LEASE_SEAT_SCHEMA as LEASE_SEAT_SCHEMA
+from .seat_schema import HOSTLESS_LAUNCH as HOSTLESS_LAUNCH, LEASE_SEAT_SCHEMA as LEASE_SEAT_SCHEMA
 
 BLOCKED_CLOSE = "blocked worker close unconfirmed"
 CLOSE_REFUSED = "blocked worker close refused"

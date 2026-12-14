@@ -176,6 +176,7 @@ class CustodyWakeTest(LoopCase):
         old = self.sessions[2]
         orca = self.orcas["mac"]
         orca.harness[old.dispatch] = shown(self.clock, verdict="exited")
+        orca.harness[old.dispatch]["terminal"]["connected"] = False
         with patch.object(events, "confirm_exit"):
             self.check()
             self.assertEqual(orca.workers, [])

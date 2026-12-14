@@ -3,9 +3,10 @@ from tempfile import TemporaryDirectory
 from time import time
 from unittest import TestCase
 
+from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStore
-from fleet.store.run_breaker import pending_wakes
-from fleet.store.runs import _database
+from fleet.store.run_breaker import pending_escalations, pending_wakes, record_not_runs
+from fleet.store.runs import _database, record_run
 from fleet.tracking.supervise import wake_runner_trips
 from tests.loop.run.test_full_suite_comparison import WakeOrca
 from tests.tracking.supervise.test_supervise import REPO
@@ -43,3 +44,25 @@ class BreakerBacklogTest(TestCase):
         self.wake()
         self.assertEqual(self.orca.deliveries, [
             ("term_app", f"Full-suite circuit breaker in {REPO}: reason 1. Run trip-1 at {1:040x}.")])
+
+    def test_each_backlog_settles_independently_even_when_a_reply_is_lost(self):
+        self.trips(2)
+        for i in range(1, 10):
+            passed = i % 3 == 1
+            record_run(self.database, {"id": f"run-{i}", "sha": f"{i:040x}", "started_at": float(i),
+                                       "duration": 1.0, "outcome": "pass" if passed else "not run",
+                                       "reason": None if passed else "offline", "red": [], "log": None})
+        record_not_runs(self.database, 2)
+        self.orca.lose_reply = True
+        with self.assertRaises(OrcaError):
+            self.wake()
+        [(_, trip), (_, alert)] = self.orca.deliveries
+        self.assertIn("1 older trip.", trip)
+        self.assertIn("Runs run-8", alert)
+        self.assertIn("and run-9", alert)
+        self.assertIn("2 older escalations", alert)
+        self.assertEqual(pending_escalations(self.database), [])
+        self.assertEqual(len(pending_wakes(self.database)), 2)
+        self.wake()
+        self.assertEqual(pending_wakes(self.database), [])
+        self.assertEqual(len(self.orca.deliveries), 2)

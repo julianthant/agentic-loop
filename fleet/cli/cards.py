@@ -1,0 +1,52 @@
+import os
+import sys
+from types import SimpleNamespace
+
+from fleet.cli.ticket import project
+from fleet.config.machine import load_machine
+from fleet.loop.run.board import apply_changes, changes
+from fleet.loop.run.inputs import TrackingClient, TrackingError, read_ticket
+
+
+def add_parser(verbs):
+    cards = verbs.add_parser("cards", help="maintain project cards")
+    migrate = cards.add_subparsers(required=True).add_parser("migrate", help="sync open cards and replace later with held")
+    migrate.add_argument("--project", required=True)
+    migrate.set_defaults(run_control=run)
+
+
+def run(args):
+    try:
+        repo, _ = project(args.project)
+        machine = load_machine()
+        hosts = {*machine.get("hosts", {}), machine["accounts"].get("local_host", "local")}
+        tracking = TrackingClient(os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790"),
+                                  os.environ.get("FLEET_API_TOKEN"))
+        rows = tracking.issues(repo)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"fleet cards migrate: {error}", file=sys.stderr)
+        return 1
+    failed = False
+    for row in rows:
+        if row.get("state") != "open":
+            continue
+        number = row["number"]
+        try:
+            if row.get("card") is None:
+                raise TrackingError("no active project card")
+            ticket, _ = read_ticket(row, machine["tiers"])
+            live = any(lease["role"] in ("coder", "reviewer") and not (lease.get("harness") or {}).get("confirmed_exit")
+                       for lease in row.get("leases") or [])
+            state = row.get("round") or {}
+            status, add, remove = changes(ticket, row, SimpleNamespace(state=state.get("state"), blocked=state.get("blocked")),
+                                          live, hosts, machine["tiers"], migrate=True)
+            if status or add or remove:
+                apply_changes(tracking, repo, number, status, add, remove)
+                edits = [status] if status else []
+                edits.extend("+" + name for name in sorted(add))
+                edits.extend("-" + name for name in sorted(remove))
+                print(f"#{number} {' '.join(edits)}")
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+            failed = True
+            print(f"fleet cards migrate: #{number}: {error}", file=sys.stderr)
+    return int(failed)

@@ -20,9 +20,10 @@ function Counts({ m, open }: { m: Model; open: number }) {
   )
   return (
     <ul aria-label="Counts" className="grid grid-cols-2 rounded-xl border bg-card sm:flex sm:flex-wrap sm:divide-x">
-      {stat(<Mark kind="run" />, m.now.length, 'in flight')}
+      {stat(<Mark kind="run" />, m.inFlight, 'in flight')}
       {stat(<Mark kind="you" />, m.you, 'need you', true)}
       {stat(<Mark kind="blk" />, m.blocked.length, 'blocked')}
+      {stat(<Mark kind="wait" />, m.waiting.length, 'waiting')}
       {stat(<Mark kind="ready" />, m.ready.length, 'available')}
       {stat(<Mark kind="held" />, m.held.length, 'held')}
       {stat(null, m.project.total, 'tickets')}
@@ -46,7 +47,7 @@ function useWide() {
 }
 
 export default function App() {
-  const { projects, info, store, live, error, errors, samples, check } = useFeed()
+  const { projects, info, store, leases, live, error, errors, samples, check } = useFeed()
   const [picked, setPicked] = useState<string | null>(() => localStorage.getItem(PICK))
   const pick = (name: string) => {
     localStorage.setItem(PICK, name)
@@ -65,9 +66,11 @@ export default function App() {
   const feedState = liveLabel(live, stale)
   const milestones = (repo && store.milestones[repo]) || null
   const custody = repo ? store.custody[repo] : undefined
-  const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo, custody, store.issues) : null), [repo, rows, milestones, custody, store.issues])
+  const leased = repo ? leases[repo] : undefined
+  const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo, custody, store.issues, { leases: leased, loop: store.loop }) : null),
+    [repo, rows, milestones, custody, store.issues, leased, store.loop])
 
-  const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.now.length} in flight`}><NowTable m={m} /></Panel>
+  const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.inFlight} in flight`}><NowTable m={m} /></Panel>
   const road = m && (
     <Panel id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
       <RoadmapGrid m={m} />

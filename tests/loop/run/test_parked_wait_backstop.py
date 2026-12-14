@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.loop.decide import HOLD_LABEL
 from fleet.loop.mail.settle import settle_by_hand
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS
 from fleet.loop.run.inputs import TrackingError
@@ -280,6 +281,37 @@ class SettledFlagKindsTest(RoundCase):
             self.checks(1)
             self.assertEqual(self.stuck(), [])
         self.track("Waiting on: operator to approve the new schema")
+        self.checks()
+        self.assertEqual([decision.message_id for decision in self.stuck()], [stuck.message_id])
+
+    def test_a_settled_dependency_resume_holds_while_its_blocker_list_shrinks(self):
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
+                                   row(3, status="In Progress"), row(4, status="In Progress")])
+        self.tracking.rows[0]["blocked_by"].extend(
+            {"number": number, "state": "OPEN", "repository": {"nameWithOwner": REPO}} for number in (3, 4))
+        self.checks()
+        [stuck] = self.stuck()
+        self.assertIn("#3", stuck.subject)
+        self.settle(stuck.message_id)
+        self.checks()
+        self.assertEqual(self.stuck(), [])
+        self.tracking.rows[2]["state"] = "closed"
+        self.tracking.rows[0]["blocked_by"][0]["state"] = "CLOSED"
+        self.checks()
+        self.assertEqual(self.stuck(), [])
+
+    def test_a_wait_removed_while_the_ticket_is_held_ends_the_settlement(self):
+        self.arrange_fix()
+        [stuck] = self.stuck()
+        self.settle(stuck.message_id)
+        self.checks()
+        self.assertEqual(self.stuck(), [])
+        self.tracking.rows[0]["labels"] = [{"name": HOLD_LABEL}]
+        self.tracking.write_card(REPO, 1, "step", None)
+        self.checks()
+        self.track(OPERATOR_WAIT)
+        self.tracking.rows[0]["labels"] = []
         self.checks()
         self.assertEqual([decision.message_id for decision in self.stuck()], [stuck.message_id])
 

@@ -54,6 +54,12 @@ def _history(read, variables):
         page = issue["comments"] if variables["automatic"] else None
         if tip is None:
             tip = (issue["id"], timeline["nodes"])
+            links = issue["blockedBy"]["nodes"]
+        elif issue["id"] != tip[0] or issue["blockedBy"]["nodes"] != links:
+            LOG.warning("Issue #%s: blocker links changed during the history read", variables["number"])
+            if variables["automatic"]:
+                raise DeferredSync
+            return tip, events, comments, []
         for event in reversed(timeline["nodes"]):
             if event["blockingIssue"]:
                 events.setdefault(event["blockingIssue"]["id"], event["id"])
@@ -71,7 +77,7 @@ def _history(read, variables):
                 page_vars[key] = cursor
                 older = True
         if not older:
-            return tip, events, comments, issue["blockedBy"]["nodes"]
+            return tip, events, comments, links
 
 
 def unblock(github, read, repo, number, candidates, *, automatic=False):

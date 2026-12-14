@@ -257,7 +257,6 @@ class GoneTerminalCase(RoundCase):
         with patch.object(self.orca, "close_terminal", side_effect=lost):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=self.owner)[0], 0)
         self.assertEqual(self.leases(), [])
-        self.seat(worktree="/repo-worktrees/old", pane="tab_old:leaf_old", execution_host="local")
         call = self.orca.call
         old = {"handle": self.old.terminal, "dispatchId": self.old.dispatch}
 
@@ -303,14 +302,15 @@ class GoneTerminalCase(RoundCase):
         self.assertEqual((self.leases(), self.starts()), ([], []))
         self.assertFalse(self.exited())
 
-    def test_only_a_gone_verdict_settles_a_stale_replacement(self):
+
+
+class EvidenceTests:
+    def test_evidence_short_of_a_gone_verdict_never_settles_a_stale_replacement(self):
         for name, show, rows in EVIDENCE:
             for reason in UNCERTAIN:
                 with self.subTest(evidence=name, reason=reason):
                     self.rows = rows
                     self.stays(reason, show)
-        self.rows = [PEER]
-        self.settles(seats.BLOCKED_CLOSE)
 
     def test_a_refused_close_retries_its_guarded_stop_until_it_succeeds(self):
         self.reason(seats.CLOSE_REFUSED)
@@ -325,7 +325,7 @@ class GoneTerminalCase(RoundCase):
         self.assertEqual((len(self.starts()), len(self.leases())), (1, 1))
 
 
-class GoneTerminalTest(GoneTerminalCase):
+class GoneTerminalTest(EvidenceTests, GoneTerminalCase):
     def test_stale_terminal_settles_an_unconfirmed_blocked_close_and_resumes_the_round(self):
         self.settles(seats.BLOCKED_CLOSE)
 
@@ -362,8 +362,12 @@ class GoneTerminalTest(GoneTerminalCase):
         self.assertEqual((self.leases(), self.starts()), ([], []))
 
 
-class LaunchedGoneTerminalTest(GoneTerminalCase):
+class LaunchedGoneTerminalTest(EvidenceTests, GoneTerminalCase):
     owner = ("launch-old_1", "term_old_1")
+
+    def setUp(self):
+        super().setUp()
+        self.seat(worktree="/repo-worktrees/old", pane="tab_old:leaf_old", execution_host="local")
 
     def open_lease(self, **kwargs):
         def launched(dispatch, *rest):

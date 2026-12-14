@@ -294,7 +294,8 @@ const busy = nextUp([ceiling(T(1, { card: { status: { name: 'In Progress' } }, l
 assert.deepEqual(busy.next.map((t) => t.number), [3])
 assert.deepEqual(busy.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Shares a.py with #1'], [4, 'Shares b.py with #3']])
 assert.deepEqual(nextUp([T(1, { sub_issues: [ref(2)], type: { name: 'Feature' } })]).waiting, [])
-assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })]).waiting[0].reason, 'Blocked by other/repo#2')
+assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Blocked by other/repo#2')
+assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')
 
 const loop = (result: Partial<NonNullable<LoopState['result']>>): LoopState =>
   ({ request_id: 1, pending: false, result: { checked_at: 1, next_check_at: 2, actions: [], hosts_down: [], ...result } })

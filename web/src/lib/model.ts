@@ -71,6 +71,11 @@ export const awaitsOperator = (row: Row) => {
     (round.state === 'coding' && !round.blocked && step && row.leases.some((lease) => lease.role === 'coder'))
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
+export function openingProject(projects: string[], saved: string | null, issues: Record<string, Row[]>) {
+  if (saved && projects.includes(saved)) return saved
+  const leases = (repo: string) => (issues[repo] ?? []).reduce((n, row) => n + row.leases.length, 0)
+  return projects.reduce<string | undefined>((best, repo) => (best === undefined || leases(repo) > leases(best) ? repo : best), undefined)
+}
 
 export function ticketOf(row: Row, now: number): Ticket {
   const lease = [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]

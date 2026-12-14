@@ -160,17 +160,17 @@ def fence(orca, accounts, configured, database, lease, request):
         if status != "gone":
             if not accounts.reservations(seats.flag_replacement, key, "predecessor close unconfirmed"):
                 return False
-            if not close_exact(orca, old.dispatch, old.terminal):
+            if not close_exact(orca, old.dispatch, old.terminal, known=worker):
                 return False
         accounts.reservations(seats.confirm_replacement, key, old.dispatch, old.host, old.terminal, time())
         return True
 
 
-def close_exact(orca, dispatch, terminal, *, predecessor=True):
+def close_exact(orca, dispatch, terminal, *, predecessor=True, known=None):
     try:
         if launched(dispatch):
             guarded_close(orca, terminal, dispatch=dispatch, action="exact")
-            return True
+            return known is None or gone(orca, dispatch, known)
         guarded_close(orca, terminal, dispatch=dispatch, action="stop" if predecessor else "dispatch")
         return exited(orca, dispatch, terminal)
     except (OSError, OrcaError):

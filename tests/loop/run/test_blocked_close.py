@@ -237,6 +237,7 @@ class GoneTerminalTest(RoundCase):
         self.orca = self.orcas["mac"]
         self.old = self.leases()[0].session
         self.handles = [self.old.terminal]
+        self.strangers = []
         lost = OrcaError("reply lost", "runtime_timeout")
         with patch.object(self.orca, "close_terminal", side_effect=lost):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
@@ -246,7 +247,8 @@ class GoneTerminalTest(RoundCase):
         def listing(*args, **kwargs):
             if args[:2] == ("terminal", "list"):
                 return {"hostScope": {"hostIds": ["local"]}, "truncated": False,
-                        "terminals": [{"handle": handle, "dispatchId": self.old.dispatch} for handle in self.handles]}
+                        "terminals": [{"handle": handle, "dispatchId": self.old.dispatch} for handle in self.handles]
+                        + self.strangers}
             return call(*args, **kwargs)
 
         self.enterContext(patch.object(self.orca, "call", side_effect=listing))
@@ -257,19 +259,27 @@ class GoneTerminalTest(RoundCase):
         [entry] = self.accounts.uncertain_launches(self.project.database)
         self.assertEqual(entry["reason"], reason)
 
+    def seat(self, **fields):
+        for column, value in fields.items():
+            self.accounts.reservations(lambda connection: connection.execute(
+                f"UPDATE seat_reservations SET {column} = ? WHERE uncertain IS NOT NULL", (value,)))
+
     def settles(self, reason):
         self.reason(reason)
         self.handles = []
         with patch.object(self.orca, "show_terminal", side_effect=GONE):
             self.check()
+            self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+            self.assertEqual(len(self.leases()), 1)
+            self.assertTrue(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
+                                                       self.old.terminal))
+            started = self.starts()
             self.check()
-        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
         self.assertEqual(len(self.leases()), 1)
-        self.assertTrue(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
-                                                   self.old.terminal))
+        self.assertEqual(self.starts(), started)
 
-    def stays(self, **show):
-        self.reason(UNCERTAIN[1])
+    def stays(self, reason=UNCERTAIN[1], **show):
+        self.reason(reason)
         with patch.object(self.orca, "show_terminal", **show):
             self.check()
             self.check()
@@ -282,6 +292,9 @@ class GoneTerminalTest(RoundCase):
         self.settles(seats.BLOCKED_CLOSE)
 
     def test_stale_terminal_settles_a_launch_receipt_without_an_execution_host(self):
+        self.seat(execution_host=None)
+        [worker] = [w for w in self.accounts.reservations(seats.replacements) if w["dispatch"] == self.old.dispatch]
+        self.assertIsNone(worker["execution_host"])
         self.settles("agent launch receipt lacks an execution host")
 
     def test_stale_terminal_settles_a_competing_claim(self):
@@ -295,6 +308,22 @@ class GoneTerminalTest(RoundCase):
 
     def test_stale_handle_still_listed_stays_uncertain(self):
         self.stays(side_effect=GONE)
+
+    def test_stale_handle_whose_pane_moved_to_a_live_terminal_stays_uncertain(self):
+        self.seat(pane="tab_live:leaf_live")
+        self.handles = []
+        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
+        for reason in UNCERTAIN:
+            with self.subTest(reason=reason):
+                self.stays(reason, side_effect=GONE)
+
+    def test_stale_handle_beside_a_terminal_without_identity_stays_uncertain(self):
+        self.seat(pane="tab_old:leaf_old")
+        self.handles = []
+        self.strangers = [{"handle": "term_unknown"}]
+        for reason in UNCERTAIN:
+            with self.subTest(reason=reason):
+                self.stays(reason, side_effect=GONE)
 
     def test_unreachable_listing_keeps_a_stale_handle_uncertain(self):
         self.reason(UNCERTAIN[2])

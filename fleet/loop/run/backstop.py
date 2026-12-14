@@ -199,7 +199,7 @@ def _wake_candidate(wait, repo, snapshots, comments, lease, recorded):
         if lease.wake and lease.wake["state"] != "sent":
             return False
         return bool(_pending_rulings(wait, comments, recorded))
-    refs = dependency_refs(reason, repo)
+    refs = dependency_refs(reason, repo, lease.issue)
     return not wait["notified"] and refs and all(snapshots.get(ref) != "open" for ref in refs)
 
 
@@ -210,7 +210,7 @@ def _wake_later(jobs, admit, tracking, fresh_blocker, project, lease, orca, wait
 
 def _wake(tracking, fresh_blocker, project, orca, wait, lease):
     repo, issue, tier = project.repository, lease.issue, lease.session.tier
-    refs = dependency_refs(wait["reason"], repo)
+    refs = dependency_refs(wait["reason"], repo, issue)
     if any(fresh_blocker(ref) != "closed" for ref in sorted(refs)):
         return
     row = decision_issue(tracking, repo, issue)

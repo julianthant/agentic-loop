@@ -7,6 +7,8 @@ from fleet.github.tickets import ensure_label
 def update_labels(github, repo, number, add, remove):
     path = f"repos/{repo}/issues/{number}"
     current = {label["name"] for label in github.rest("GET", path)["labels"]}
+    if "later" in remove and "held" not in current and ("later" not in current or "held" not in add):
+        raise GitHubError(f"#{number} hold changed during migration, refresh tracking and retry")
     missing = sorted(add - current)
     if missing:
         for name in missing:

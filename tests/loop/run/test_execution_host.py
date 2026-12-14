@@ -19,13 +19,13 @@ class Listing:
         return self.listing
 
 
-def reserve(connection, request, host, execution_host=None):
+def reserve(connection, request, host, execution_host=None, uncertain=seats.BLOCKED_CLOSE):
     seats.create(connection)
     connection.execute("""INSERT INTO seat_reservations (request, agent, account, route, reserved_at, replacement)
         VALUES (?, 'claude', 'acct', 'claude/m/low', 0, ?)""", (request, request))
     seats.note_dispatch(connection, request, launch_dispatch(request), terminal=f"term_{request}", host=host,
                         worktree="/w", pane=f"pane_{request}", execution_host=execution_host)
-    connection.execute("UPDATE seat_reservations SET uncertain = ? WHERE request = ?", (seats.BLOCKED_CLOSE, request))
+    connection.execute("UPDATE seat_reservations SET uncertain = ? WHERE request = ?", (uncertain, request))
 
 
 def execution_hosts(connection):
@@ -48,6 +48,17 @@ class ExecutionHostBackfillTest(unittest.TestCase):
         self.assertEqual(self.accounts.reservations(execution_hosts),
                          {"local-empty": "local", "local-blank": "local", "local-known": "runtime:kept",
                           "remote-empty": None})
+
+    def test_backfill_requeues_only_local_launches_held_for_a_missing_host(self):
+        self.accounts.reservations(reserve, "local-hostless", "mac", None, seats.HOSTLESS_LAUNCH)
+        self.accounts.reservations(reserve, "local-close", "mac", None, "worker close unconfirmed")
+        self.accounts.reservations(reserve, "remote-hostless", "mac2", None, seats.HOSTLESS_LAUNCH)
+        self.accounts.reservations(backfill_execution_host, "mac", "local")
+        held = self.accounts.reservations(
+            lambda connection: dict(connection.execute("SELECT request, uncertain FROM seat_reservations").fetchall()))
+        self.assertEqual(held, {"local-hostless": None, "local-close": "worker close unconfirmed",
+                                "remote-hostless": seats.HOSTLESS_LAUNCH})
+        self.assertEqual(self.accounts.reservations(seats.exits), set())
 
     def test_a_backfilled_launch_close_is_proven_when_its_terminal_is_gone(self):
         self.accounts.reservations(reserve, "k", "mac")

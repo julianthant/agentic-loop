@@ -36,8 +36,14 @@ def publish_backstop(accounts, repository, flags, now=None):
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )
         for row in flags
-    ], waits={decision_id(repository, row) for row in flags if tells.recorded_wait(row["reason"])},
+    ], waits={decision_id(repository, row): wait for row in flags if (wait := _recorded_wait(row))},
         now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
+
+
+def _recorded_wait(row):
+    if row.get("wait"):
+        return row["wait"]
+    return _reason(row["reason"]) if tells.recorded_wait(row["reason"]) else None
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,
@@ -55,7 +61,7 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
                            snapshots, fresh_blocker, accounts)
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
-             "condition": condition, **flag}
+             "condition": condition, **flag, **({"wait": state["wait"]["reason"]} if state.get("wait") else {})}
             for row in active
             for state in [store.backstop(row.issue, row.session.tier)]
             if state

@@ -27,10 +27,18 @@ def terminal_gone(orca, worker, *, local_host=None):
     else:
         return False
     listing = terminal_listing(orca, worker["worktree"])
-    if listing is None:
+    if not isinstance(listing, dict):
         return False
     execution = worker["execution_host"] or ("local" if local_host and host == local_host else None)
-    return listing_absent(listing, terminal, worker["pane"], execution, dispatch)
+
+    def proves(rows):
+        return listing_absent({**listing, "terminals": rows}, terminal, worker["pane"], execution, dispatch,
+                              require_identity=True, pane_identity=True)
+
+    rows = listing.get("terminals")
+    if not isinstance(rows, list) or not proves([]):
+        return False
+    return True if proves(rows) else None
 
 
 def settle_gone(orcas, down, accounts, worker, local_host):
@@ -38,8 +46,8 @@ def settle_gone(orcas, down, accounts, worker, local_host):
     if host not in orcas or host in down:
         return False
     try:
-        if not terminal_gone(orcas[host], worker, local_host=local_host):
-            return False
+        if not (proof := terminal_gone(orcas[host], worker, local_host=local_host)):
+            return proof
         accounts.reservations(seats.confirm_replacement, worker["request"], worker["dispatch"], host,
                               worker["terminal"], time())
     except (OSError, StoreError, AccountsStoreError):

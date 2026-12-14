@@ -51,7 +51,10 @@ def resume_blocked(orca, accounts, worker, host, terminal):
     if not slot:
         return False
     try:
-        if worker["uncertain"] and terminal_gone(orca, worker):
+        proof = bool(worker["uncertain"]) and terminal_gone(orca, worker)
+        if proof is None:
+            return False
+        if proof:
             return accounts.reservations(seats.confirm_replacement, key, dispatch, host, terminal, time())
         with cleanup_admission(accounts, None, slot[0], None, dispatch, host, terminal) as allowed:
             if not allowed:

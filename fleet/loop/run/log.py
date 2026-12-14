@@ -3,6 +3,8 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 
+from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
+
 
 SAFE_STATES = frozenset({
     "skipped: another wake is in progress",
@@ -88,6 +90,37 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
+FULL_SUITE_STATE = re.compile(r"(?:pass|fail|not run|running|confirming) [0-9a-f]{7}(?=$|[:\n])")
+SUITE_KINDS = frozenset({"full suite", "runner wake", "not-run alert", "bug filing"})
+FULL_SUITE_WAITS = ("waiting: runner is still occupied", "waiting: runner host unreachable",
+                    "waiting: the previous full-suite report is awaiting filing admission")
+SAFE_SUITE_REASONS = tuple(re.compile(pattern) for pattern in (
+    r"the runner process stopped without a result",
+    r"the command could not run \(exit -?[0-9]+\)",
+    r"the command exited -?[0-9]+ without a valid result file",
+    r"the command exited -?[0-9]+ but its result lists [0-9]+ red files",
+    r"the runner checkout is missing",
+    r"the runner checkout was still occupied at the deadline",
+    r"the runner did not stop after its time limit",
+    r"the reservation expired before the runner started",
+    r"hosts\.wsl\.environment must name a paired Orca environment",
+    r"no orchestrator registered; [0-9]+ wakes? pending",
+    r"tracking did not record the full-suite run",
+))
+RUNNER_REASONS = frozenset({DIRTY_CHECKOUT, *(GIT_FAILED.format(step) for step in GIT_STEPS)})
+RUNNER_TIME_LIMIT = re.compile(re.escape(TIME_LIMIT).replace(r"\{\}", "[0-9]+"))
+UNREACHABLE = "the runner host is unreachable"
+
+
+def safe_suite_reason(reason):
+    if (reason in RUNNER_REASONS or RUNNER_TIME_LIMIT.fullmatch(reason)
+            or any(pattern.fullmatch(reason) for pattern in SAFE_SUITE_REASONS)):
+        return reason
+    if reason.startswith(UNREACHABLE + ":"):
+        return UNREACHABLE
+    return None
+
+
 def safe_job_message(message):
     if message in SAFE_JOB_MESSAGES:
         return message
@@ -98,7 +131,7 @@ def safe_job_message(message):
     return "message omitted"
 
 
-def action_state(state, *, error_class=None):
+def action_state(state, *, error_class=None, kind=None):
     if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
         return state
     if re.fullmatch(rf"started; coders {CODER_COUNT}(?:, {CODER_COUNT})+", state):
@@ -107,10 +140,17 @@ def action_state(state, *, error_class=None):
         ", off the loop host, where a goal-first agent cannot start"
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
+    suite = kind in SUITE_KINDS
+    if suite and (verdict := FULL_SUITE_STATE.match(state)):
+        reason = safe_suite_reason(state[verdict.end():].removeprefix(": "))
+        return f"{verdict[0]}: {reason}" if reason else verdict[0]
+    if suite and (wait := next((prefix for prefix in FULL_SUITE_WAITS if state.startswith(prefix)), None)):
+        return wait
     kind, _, details = state.partition(": ")
     if kind == "failed" and error_class:
         message = details.removeprefix(f"{error_class}: ")
-        return f"failed: {error_class}: {safe_job_message(message)}"
+        safe = suite and safe_suite_reason(message)
+        return f"failed: {error_class}: {safe or safe_job_message(message)}"
     if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
         return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
@@ -135,7 +175,7 @@ def action_state(state, *, error_class=None):
 
 
 def action_line(row):
-    state = action_state(row["state"], error_class=row.get("error_class"))
+    state = action_state(row["state"], error_class=row.get("error_class"), kind=row.get("kind"))
     return f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}"
 
 

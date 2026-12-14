@@ -20,12 +20,13 @@ def terminal_gone(orca, worker, *, local_host=None):
     if not (dispatch and host and terminal):
         return False
     try:
-        orca.show_terminal(terminal, timeout=10)
+        shown = orca.show_terminal(terminal, timeout=10)
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
             return False
     else:
-        return False
+        shown = shown.get("terminal") if isinstance(shown, dict) else None
+        return None if isinstance(shown, dict) and shown.get("connected") is True else False
     listing = terminal_listing(orca, worker["worktree"])
     if not isinstance(listing, dict):
         return False

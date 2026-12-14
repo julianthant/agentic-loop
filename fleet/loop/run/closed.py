@@ -125,10 +125,10 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             if any(lease.issue == number for lease in store.list_leases()):
                 return
             forget_coder_sessions(store, [number])
-        if leases and row.get("card") is not None and not merged(linked):
-            requeue_card(tracking, repo, number, row.get("card"))
         pulls = receipt_candidates(tracking, repo, registered, linked if round_state or not registered else None)
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
+        if action != "settle" and ((row.get("card") or {}).get("status") or {}).get("name") == "In Progress":
+            requeue_card(tracking, repo, number, row["card"])
         if round_state and action in ("open", "mismatch"):
             opened[key] = pulls
         else:

@@ -1,10 +1,10 @@
 from functools import partial
 
-from fleet.loop.decide import HOLD_STATE
+from fleet.loop.decide import HOLD_STATE, held_or_nonwork
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, release_advisor
 from fleet.loop.run.custody import stop_confirmed
-from fleet.loop.run.inputs import release_reason_now
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.review_custody import stop_reviewer
 from fleet.orca.advisor import stop_advisor
 from fleet.orca.launch import launched
@@ -45,9 +45,18 @@ def requeue_idle(tracking, project, issue):
         if row.get("state") != "open" or (card.get("status") or {}).get("name") != "In Progress":
             return []
         with open_project(project.database) as store:
-            if store.ticket_round(repo, issue) or any(lease.issue == issue for lease in store.list_leases()):
+            if any(lease.issue == issue for lease in store.list_leases()):
                 return []
+            state, parked = store.ticket_round(repo, issue), store.parked_coder(issue)
+        if not released_round(read_ticket(row)[0], state, parked):
+            return []
         return requeue_card(tracking, repo, issue, card)
+
+
+def released_round(ticket, state, parked):
+    if state is None and parked is None:
+        return True
+    return held_or_nonwork(ticket) and (state is None or state.state == "coding")
 
 
 def release_held(loop, project, lease, accounts):
@@ -56,21 +65,27 @@ def release_held(loop, project, lease, accounts):
         with release_fence(project.database, lease, reason()) as admitted:
             released = admitted and release(loop.orcas[lease.session.host], project, lease, accounts=accounts,
                                             check_store=loop.accounts)
-        written = requeue_released(loop.tracking, project, lease.issue) if released else []
-    if not released:
-        return
-    record = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
-              "attempt": lease.restarts, "tier": lease.session.tier}
-    with loop._results_lock:
-        loop._released.append(record | {"kind": "release", "state": "released: held"})
-        if written:
+        if not released:
+            return
+        record = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
+                  "attempt": lease.restarts, "tier": lease.session.tier}
+        with loop._results_lock:
+            loop._released.append(record | {"kind": "release", "state": "released: held"})
+        try:
+            written = requeue_released(loop.tracking, project, lease.issue)
+        except TrackingError as error:
+            loop.log(f"fleet loop: {project.repository}#{lease.issue}: card requeue failed: {error}")
+            return
+    if written:
+        with loop._results_lock:
             loop._released.append(record | {"kind": "card", "state": f"requeued: {', '.join(written)}"})
 
 
-def idle_card_jobs(loop, project, tickets, infos, busy):
+def idle_card_jobs(loop, project, tickets, infos, states, parked, busy):
     repo, records = project.repository, []
     for issue, info in sorted(infos.items()):
         if (info.status != "In Progress" or not tickets[issue].open or issue in busy
+                or not released_round(tickets[issue], states.get(issue), parked.get(issue))
                 or loop.jobs.state((repo, "start", issue, "coder", 0)) == "running"):
             continue
         records.append({"repository": repo, "issue": issue, "role": "coder", "kind": "card", "attempt": 0,

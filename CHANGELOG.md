@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.
 - A lease the loop releases, or an In Progress card with no lease or round, puts its card back to Todo with no agent route, and `fleet release` clears a launched route too.
 - `fleet settle-round <n> --reason <text>` lets the orchestrator end a closed ticket's round after inspecting a PR that merged on a different head or base, and runs its post-merge cleanup.
 - A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.

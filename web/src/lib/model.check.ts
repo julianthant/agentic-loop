@@ -6,6 +6,7 @@ import './health.check.ts'
 import './page.check.ts'
 import './stream.check.ts'
 import './outcomes.check.ts'
+import './signals.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({

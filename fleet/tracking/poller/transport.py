@@ -174,7 +174,6 @@ class GitHubTransport:
             location = response.headers.get("Location", "")
         if not log_download_url(location):
             return Response(502, headers, None)
-        # The signed URL supplies its own credentials. Never send the API token to it.
         with self._open(Request(location), deadline) as download:
             if download.code != 200:
                 return Response(502, headers, None)

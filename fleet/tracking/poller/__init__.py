@@ -47,7 +47,6 @@ def _timeout(key):
 
 
 def _fetch_before(fetch, deadline, key):
-    # Only the waiting handler may publish a result, even if the transport returns late.
     if deadline.expired:
         raise _timeout(key)
     results = SimpleQueue()

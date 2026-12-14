@@ -5,6 +5,7 @@ from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
+KINDS = ("backend", "ui")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
 OPTIONAL = ("Parent", "Blocked by")
 LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
@@ -108,6 +109,14 @@ def ticket_lines(body):
     return {label: values[0] for label, values in found.items()}
 
 
+def check_tier_and_kind(lines, tiers):
+    tier, kind = (lines[label].strip("`").strip() for label in ("Tier", "Kind"))
+    if tier.casefold() not in tiers:
+        raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
+    if kind.casefold() not in KINDS:
+        raise TicketRefused(f"'Kind:' {kind!r} is not {' or '.join(KINDS)}")
+
+
 def owned_pathspecs(body):
     match = re.search(r"^\s*Owned paths:(.*)$", body or "", re.M)
     if not match:
@@ -162,9 +171,11 @@ def parse(text):
 
 
 def create_ticket(github, text, project, milestones, *, resume=None, issue_type="Task", labels=(),
-                  keep_status=False, milestone_title=None):
+                  keep_status=False, milestone_title=None, tiers=None):
     title, body, lines = parse(text)
     check_branch(lines["Branch"])
+    if tiers is not None:
+        check_tier_and_kind(lines, tiers)
     repo, board = project()
     refs = ticket_refs(lines, repo)
     return publish(github, repo, board, title=title, body=body,

@@ -7,6 +7,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fleet.config.machine import load_machine
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
 
@@ -25,7 +26,8 @@ def run(args):
         if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
             raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
                                 "in backticks, or none; move notes to the Outcome or the acceptance items")
-        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue)
+        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue,
+                               tiers=load_machine()["tiers"])
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:

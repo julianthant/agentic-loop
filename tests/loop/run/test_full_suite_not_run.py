@@ -1,5 +1,6 @@
 from fleet.loop.mail import check_mail
 from fleet.loop.run.jobs import Jobs
+from fleet.loop.run.log import LoopLog
 from fleet.store import DecisionsStore
 from fleet.store.run_breaker import pending_escalations
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
@@ -108,3 +109,12 @@ class FullSuiteNotRunTest(RunnerFixture):
         [alert] = self.alerts()
         for value in (first["sha"], second["sha"], EXIT_2):
             self.assertIn(value, alert)
+
+    def test_an_invalid_configuration_logs_its_class_and_key_but_not_the_checkout_path(self):
+        config = self.dir / "fleet.toml"
+        config.write_text(config.read_text().replace("[full_suite]\n", "[full_suite]\nnot_run_escalation = 0\n"))
+        LoopLog(self.dir).actions(self.suite.check(self.project))
+        text = "".join(path.read_text() for path in (self.dir / "loop-logs").glob("*.log"))
+        self.assertIn(f"{REPO}#0 full suite loop: failed: ConfigError: <path>: "
+                      "'full_suite.not_run_escalation' must be a positive integer", text)
+        self.assertNotIn(str(self.dir), text)

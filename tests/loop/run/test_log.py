@@ -6,12 +6,19 @@ from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
+from fleet.orca import OrcaError
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 from tests.store.test_events import logged
 
 from .support import MACHINE, ROUTE, LoopCase, row
+
+
+CREDENTIAL_FORMS = ('stderr {"password":"demo42"} access_token=demo42 password="two words" '
+                    "--api-key demo42 secret: 'two words'")
+CREDENTIAL_MASKED = ('stderr {"password":<secret>} access_token=<secret> password=<secret> '
+                     "--api-key <secret> secret: <secret>")
 
 
 class DecisionLogTest(LoopCase):
@@ -35,6 +42,7 @@ class DecisionLogTest(LoopCase):
              "OSError: " + ("<path>: " + "slow " * 80)[:200] + "..."),
             (13, suite, TrackingError("tracking GET issues: timed out\n/private/worktree"), True,
              "TrackingError: tracking GET issues: timed out <path>"),
+            (14, wake, OrcaError(CREDENTIAL_FORMS), True, f"OrcaError: {CREDENTIAL_MASKED}"),
         )
 
         def fail(error):
@@ -52,7 +60,7 @@ class DecisionLogTest(LoopCase):
         for issue, (kind, role), _, _, expected in cases:
             prefix = f"{self.project.repository}#{issue} {kind} {role}: failed: "
             self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
-        for private in ("/private/worktree", "private diagnostic", "hunter2", "abc.def"):
+        for private in ("/private/worktree", "private diagnostic", "hunter2", "abc.def", "demo42", "words"):
             self.assertNotIn(private, "\n".join(lines))
 
     def test_full_suite_states_keep_their_outcome_and_a_redacted_reason(self):
@@ -69,6 +77,10 @@ class DecisionLogTest(LoopCase):
             ("waiting: runner host unreachable: refused at /var/private", "waiting: runner host unreachable: refused at <path>"),
             ("waiting: the previous full-suite report is awaiting filing admission",
              "waiting: the previous full-suite report is awaiting filing admission"),
+            (f"waiting: runner host unreachable: {CREDENTIAL_FORMS}",
+             f"waiting: runner host unreachable: {CREDENTIAL_MASKED}"),
+            (f"not run abc1234: the runner host is unreachable: {CREDENTIAL_FORMS}",
+             f"not run abc1234: the runner host is unreachable: {CREDENTIAL_MASKED}"),
         )
         log = LoopLog(self.dir)
         record = {"repository": self.project.repository, "issue": 0, "kind": "full suite", "role": "loop"}

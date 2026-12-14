@@ -43,9 +43,9 @@ class PendingFailureTest(LoopCase):
     def test_worker_logs_once_even_when_snapshot_fails_and_private_details_change(self):
         def failures():
             lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
-            return [line for line in lines if "#7 round ci_failed loop: failed: TrackingError: message omitted" in line]
+            return [line for line in lines if "#7 round ci_failed loop: failed: TrackingError: timed out at <path>" in line]
 
-        errors = [TrackingError("first private detail"), TrackingError("second private detail")]
+        errors = [TrackingError("timed out at /private/first"), TrackingError("timed out at /private/second")]
         with patch.object(self.tracking, "issue", side_effect=errors) as read:
             rounds.watch_pending(self.loop, self.project, [self.pending])
             self.jobs.wait(5)

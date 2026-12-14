@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fleet.loop.run.full_suite import FullSuite
 from fleet.loop.run.jobs import Jobs
 from fleet.orca import OrcaError
+from fleet.store.accounts import AccountsStore
 from fleet.store.run_breaker import pending_wakes
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
@@ -79,6 +80,7 @@ class FullSuiteComparisonTest(RunnerFixture):
     def setUp(self):
         super().setUp()
         (self.origin / "suite.py").write_text(REPORT)
+        self.loop.accounts = AccountsStore(self.dir / "accounts.sqlite3")
         self.confirmations = self.dir / "checkout" / ".git" / "confirmations"
 
     def report(self, initial, *, targets=None, **options):
@@ -105,7 +107,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertIn("failed: RunnerWakeError: no orchestrator registered; 1 wake pending", self.check())
         self.assertEqual(len(pending_wakes(self.project.database)), 1)
 
-        terminal.titles["coordinator"] = "hr-relay dev-auto orchestrator handoff"
+        terminal.titles["coordinator"] = "app dev-auto orchestrator handoff"
         self.register("coordinator")
         self.fresh_jobs()
         self.check()
@@ -146,6 +148,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         run = self.run_until(1)
         self.check()
         self.register("coordinator")
+        self.fresh_jobs()
         self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
@@ -168,6 +171,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         second = self.run_until(2)
         self.check()
         self.register("coordinator")
+        self.fresh_jobs()
         self.assertTrue(any("wake send failed" in state for state in self.check()))
         (_, delivered), = terminal.deliveries
         self.assertIn(second["id"], delivered)

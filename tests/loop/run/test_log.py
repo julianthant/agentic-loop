@@ -23,11 +23,11 @@ class DecisionLogTest(LoopCase):
              "TrackingError: tracking GET issues: timed out"),
             (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
              "TrackingError: tracking GET issues: timed out <path>"),
-            (9, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops@example.com "
+            (9, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops" + "@" + "example.com "
                               "with token FAKEtokenFAKEtokenFAKEtokenFAKEtoken in term_example-pane"), True,
              "TrackingError: tracking POST runner at <url> for <email> with token <secret> in <terminal>"),
-            (10, OSError("C:\\Users\\private\\checkout: " + "x" * 400), True,
-             "OSError: <path>: " + "x" * 192 + "..."),
+            (10, OSError("C:\\Users\\private\\checkout: " + "slow " * 80), True,
+             "OSError: " + ("<path>: " + "slow " * 80)[:200] + "..."),
         )
 
         def fail(error):
@@ -56,10 +56,10 @@ class DecisionLogTest(LoopCase):
             ("pass abc1234", "pass abc1234"),
             ("fail abc1234", "fail abc1234"),
             ("confirming abc1234", "confirming abc1234"),
-            ("not run abc1234: the runner host is unreachable: ssh failed for /home/private/key",
+            ("not run abc1234: the runner host is unreachable: ssh failed for /var/private/key",
              "not run abc1234: the runner host is unreachable: ssh failed for <path>"),
             ("waiting: runner is still occupied by abc1234", "waiting: runner is still occupied by abc1234"),
-            ("waiting: runner host unreachable: refused at /home/private", "waiting: runner host unreachable: refused at <path>"),
+            ("waiting: runner host unreachable: refused at /var/private", "waiting: runner host unreachable: refused at <path>"),
             ("waiting: the previous full-suite report is awaiting filing admission",
              "waiting: the previous full-suite report is awaiting filing admission"),
         )

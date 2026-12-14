@@ -44,12 +44,12 @@ class RunnerWakeTest(TestCase):
                 if method == "call" and fields["args"][:2] == ("terminal", "send")]
 
     def test_the_wake_reaches_the_registered_orchestrator_under_another_title(self):
-        self.orca.titles = {"term_hr": "hr-relay dev-auto orchestrator handoff", "term_other": "orchestrator"}
-        self.register("term_hr")
+        self.orca.titles = {"term_app": "app dev-auto orchestrator handoff", "term_other": "orchestrator"}
+        self.register("term_app")
         self.trip()
         self.wake()
         [(terminal, text)] = self.orca.deliveries
-        self.assertEqual(terminal, "term_hr")
+        self.assertEqual(terminal, "term_app")
         self.assertIn("trip-1", text)
         self.assertEqual(pending_wakes(self.database), [])
 
@@ -70,7 +70,7 @@ class RunnerWakeTest(TestCase):
         self.assertEqual([row["id"] for row in pending_wakes(self.database)], ["trip-1"])
 
     def test_three_consecutive_not_runs_escalate_once_with_the_exit_reason(self):
-        self.register("term_hr")
+        self.register("term_app")
         self.run("pass", None)
         self.run()
         self.run()
@@ -81,14 +81,14 @@ class RunnerWakeTest(TestCase):
         self.run()
         self.wake()
         [(terminal, text)] = self.orca.deliveries
-        self.assertEqual(terminal, "term_hr")
+        self.assertEqual(terminal, "term_app")
         self.assertIn(f"has not run 3 times in a row in {REPO}", text)
         self.assertIn(EXIT, text)
         self.assertIn(latest, text)
         self.assertEqual(pending_escalations(self.database), [])
 
     def test_a_completed_run_ends_the_streak_and_a_new_streak_escalates_again(self):
-        self.register("term_hr")
+        self.register("term_app")
         for _ in range(3):
             self.run()
         self.wake()
@@ -101,7 +101,7 @@ class RunnerWakeTest(TestCase):
         self.assertIn("the runner checkout is missing", second)
 
     def test_the_escalation_threshold_is_configurable(self):
-        self.register("term_hr")
+        self.register("term_app")
         for _ in range(3):
             self.run()
         self.wake(not_run_limit=5)
@@ -118,7 +118,7 @@ class RunnerWakeTest(TestCase):
         with self.assertRaises(RunnerWakeError):
             self.wake()
         self.assertEqual(len(pending_escalations(self.database)), 1)
-        self.register("term_hr")
+        self.register("term_app")
         self.wake()
         self.assertEqual(len(self.orca.deliveries), 1)
         self.assertEqual(pending_escalations(self.database), [])

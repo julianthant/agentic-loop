@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `fleet ticket` reads `Tier:` and `Kind:` strictly and refuses, before any write, a value that is not exactly a configured tier or `backend`/`ui`, a variant or indented label, or a duplicate, naming the line. The loop holds such tickets, and pre-tier lines such as `backend, hard`, as `unknown tier` instead of mapping them to a tier.
+- Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.
 - `fleet settle-round <n> --reason <text>` lets the orchestrator end a closed ticket's round after inspecting a PR that merged on a different head or base, and runs its post-merge cleanup.
 - A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.
 - Only Grok's launch prompt opens with `/goal`; every other agent's brief starts with its plain goal line.

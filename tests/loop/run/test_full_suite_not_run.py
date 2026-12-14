@@ -1,5 +1,8 @@
+from fleet.loop.mail import check_mail
+from fleet.loop.run.jobs import Jobs
 from fleet.store import DecisionsStore
-from tests.loop.run.test_full_suite import SUITE, RunnerFixture
+from fleet.store.run_breaker import pending_escalations
+from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.loop.run.test_full_suite_comparison import WakeOrca
 
 EXIT_SUITE = """import sys
@@ -74,3 +77,34 @@ class FullSuiteNotRunTest(RunnerFixture):
         self.assertEqual(len(self.alerts()), 3)
         [item] = self.items()
         self.assertIn("has not run 2 times in a row", item.subject)
+
+    def test_the_mail_poll_leaves_the_item_listed_without_a_second_notification(self):
+        self.verdict("exit2", 1)
+        self.verdict("exit2", 2)
+        check_mail(self.terminal, DecisionsStore(self.loop.accounts.path), lambda line: None, intake=False)
+        self.assertEqual((len(self.alerts()), len(self.items())), (1, 1))
+        self.assertEqual([fields for method, fields in self.terminal.calls if method in ("send_mail", "reply")], [])
+
+    def test_verdicts_during_a_wake_backoff_still_raise_the_alert_and_settle_the_item(self):
+        self.now = 1000.0
+        self.jobs = self.loop.jobs = Jobs(clock=lambda: self.now)
+        self.terminal.refuse = True
+        first = self.verdict("exit2", 1)
+        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
+
+        second = self.verdict("exit2", 2)
+        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
+        self.assertEqual(len(self.items()), 1)
+        [pending] = pending_escalations(self.project.database)
+        self.assertEqual((pending["first_sha"], pending["sha"]), (first["sha"], second["sha"]))
+
+        self.assertEqual(self.verdict("green", 3)["outcome"], "pass")
+        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
+        self.assertEqual(self.items(), [])
+        self.assertEqual(self.alerts(), [])
+
+        self.now += 61
+        self.check()
+        [alert] = self.alerts()
+        for value in (first["sha"], second["sha"], EXIT_2):
+            self.assertIn(value, alert)

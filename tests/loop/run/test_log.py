@@ -18,35 +18,42 @@ class DecisionLogTest(LoopCase):
     def test_failed_job_logs_the_exception_class_and_message(self):
         self.loop.log_actions = LoopLog(self.dir).actions
         self.tracking.rows = []
+        suite, wake = ("full suite", "loop"), ("runner wake", "loop")
         cases = (
-            (7, TrackingError("tracking GET issues: timed out"), True,
+            (7, ("verdict stop", "reviewer"), TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
-            (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
-             "TrackingError: tracking GET issues: timed out <path>"),
-            (9, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops" + "@" + "example.com "
-                              "with token FAKEtokenFAKEtokenFAKEtokenFAKEtoken in term_example-pane"), True,
-             "TrackingError: tracking POST runner at <url> for <email> with token <secret> in <terminal>"),
-            (10, OSError("C:\\Users\\private\\checkout: " + "slow " * 80), True,
+            (8, ("verdict stop", "reviewer"), TrackingError("tracking GET issues: timed out\n/private/worktree"),
+             False, "TrackingError: message omitted"),
+            (9, ("verdict stop", "reviewer"), TrackingError("private diagnostic"), True,
+             "TrackingError: message omitted"),
+            (10, suite, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops" + "@"
+                                      + "example.com with token FAKEtokenFAKEtokenFAKEtokenFAKEtoken in term_example-pane"),
+             True, "TrackingError: tracking POST runner at <url> for <email> with token <secret> in <terminal>"),
+            (11, suite, OSError("refused: Authorization: Bearer abc.def password=hunter2 api_key: k1"), True,
+             "OSError: refused: Authorization: Bearer <secret> password=<secret> api_key: <secret>"),
+            (12, wake, OSError("C:\\Users\\private\\checkout: " + "slow " * 80), True,
              "OSError: " + ("<path>: " + "slow " * 80)[:200] + "..."),
+            (13, suite, TrackingError("tracking GET issues: timed out\n/private/worktree"), True,
+             "TrackingError: tracking GET issues: timed out <path>"),
         )
 
         def fail(error):
             raise error
 
-        for issue, error, retry, _ in cases:
-            report = {"repository": self.project.repository, "issue": issue, "kind": "verdict stop", "role": "reviewer"}
-            key = (self.project.repository, "verdict stop", issue, "reviewer")
+        for issue, (kind, role), error, retry, _ in cases:
+            report = {"repository": self.project.repository, "issue": issue, "kind": kind, "role": role}
+            key = (self.project.repository, kind, issue, role)
             self.assertTrue(self.jobs.submit(key, partial(fail, error), report=report, retry=retry))
             self.jobs.join(key, 5)
         self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")
         lines = path.read_text().splitlines()
-        for issue, _, _, expected in cases:
-            prefix = f"{self.project.repository}#{issue} verdict stop reviewer: failed: "
+        for issue, (kind, role), _, _, expected in cases:
+            prefix = f"{self.project.repository}#{issue} {kind} {role}: failed: "
             self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
-        self.assertNotIn("/private/worktree", "\n".join(lines))
-        self.assertNotIn("message omitted", "\n".join(lines))
+        for private in ("/private/worktree", "private diagnostic", "hunter2", "abc.def"):
+            self.assertNotIn(private, "\n".join(lines))
 
     def test_full_suite_states_keep_their_outcome_and_a_redacted_reason(self):
         cases = (

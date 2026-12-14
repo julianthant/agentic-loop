@@ -5,8 +5,8 @@ from unittest import TestCase
 
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStore
-from fleet.store.run_breaker import escalate_not_runs, pending_escalations, pending_wakes
-from fleet.store.runs import _database, record_run
+from fleet.store.run_breaker import record_not_runs, pending_escalations, pending_wakes
+from fleet.store.runs import KEPT, _database, list_runs, record_run
 from fleet.tracking.supervise import RunnerWakeError, wake_runner_trips
 from tests.loop.run.test_full_suite_comparison import WakeOrca
 
@@ -38,7 +38,7 @@ class RunnerWakeTest(TestCase):
         return ident
 
     def wake(self, limit=2):
-        escalate_not_runs(self.database, limit)
+        record_not_runs(self.database, limit)
         wake_runner_trips(self.orca, REPO, self.database, self.accounts)
 
     def test_the_wake_reaches_the_registered_orchestrator_under_another_title(self):
@@ -124,3 +124,19 @@ class RunnerWakeTest(TestCase):
         self.wake()
         self.assertEqual(len(self.orca.deliveries), 1)
         self.assertEqual(pending_escalations(self.database), [])
+
+    def test_a_long_identical_streak_alerts_once_at_its_threshold_after_retention_prunes_history(self):
+        self.register("term_app")
+        for limit in (2, 51):
+            with self.subTest(limit=limit):
+                self.database = self.database.with_name(f"project-{limit}.sqlite3")
+                self.orca = WakeOrca()
+                fired = []
+                for miss in range(1, 53):
+                    self.add_run()
+                    self.wake(limit)
+                    if len(self.orca.deliveries) > len(fired):
+                        fired.append(miss)
+                self.assertEqual(len(list_runs(self.database)), KEPT)
+                self.assertEqual(fired, [limit])
+                self.assertIn(f"has not run {limit} times in a row", self.orca.deliveries[0][1])

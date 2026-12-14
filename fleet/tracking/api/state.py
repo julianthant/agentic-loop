@@ -13,7 +13,7 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
-from fleet.tracking.poller import INTERVAL
+from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller
 
 from .batch import batch_of, labelled_later
 from .cards import Cards
@@ -69,22 +69,21 @@ class Tracking:
     def __init__(self, projects, poller, *, card_writer=None, accounts_database=None):
         self.projects = dict(projects)
         self.poller = poller
-        self.events = Events()
-        self.cards = Cards()
+        self.events, self.cards = Events(), Cards()
         self.lease_locks, self.metadata_locks = {repo: Lock() for repo in self.projects}, {}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
-        self.card_writer = card_writer
-        self._card_mutation, self._card_mutation_lock = local(), Lock()
+        self.card_writer, self._card_mutation, self._card_mutation_lock = card_writer, local(), Lock()
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
         self.event_logs = {repo: ProjectEvents(project.database, repo) for repo, project in self.projects.items()}
-        self.event_marks = {}
-        self.events_pruned_at = {}
+        self.event_marks, self.events_pruned_at = {}, {}
         for repo in self.event_logs:
             try:
                 self.event_marks[repo] = self.event_logs[repo].last_id()
             except StoreError:
                 continue
+        if isinstance(poller, Poller):
+            poller.keep_snapshots({repo: project.database.with_name(SNAPSHOT_NAME) for repo, project in self.projects.items()})
 
     def register_projects(self):
         if self.accounts is not None:
@@ -138,13 +137,14 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         flights = self.poller.issue_flights
-        use_poll = tracked and details is not None and not pending and not sample["stale"]
+        use_poll = tracked and details is not None and not pending and (not sample["stale"] or sample.get("restored"))
         if fresh:
             started = (details or {}).get("detail_poll_start")
             use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
                         and started is not None and 0 <= flights.clock() - started < INTERVAL)
         discussion_sample = sources.get("comments")
-        cached = comments and not fresh and discussion_sample and not discussion_sample["stale"]
+        cached = comments and not fresh and discussion_sample and (not discussion_sample["stale"]
+                                                                   or discussion_sample.get("restored"))
         fetch_comments = comments and not fresh and not cached
         if not use_poll:
             def fetch():

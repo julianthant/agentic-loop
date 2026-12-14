@@ -6,6 +6,15 @@ leases and the machine's `accounts.sqlite3` for account readings (the last one a
 results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
 and Projects boards and write access to their card fields.
 
+After a poll cycle, at most every 30 seconds, the service writes the last good poll for each project to
+`roadmap/tracking-snapshot.json`, which the required `roadmap/` ignore keeps out of git. It holds GitHub
+reads and comment cursors, never credentials, and is replaced atomically with a schema version. On start,
+serve loads it with each source's original fetch time, so `age_seconds` and `stale` stay true, and marks each
+source not yet re-read by the poll with `restored: true`. Until then ordinary issue and lease reads answer from
+it without GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. The first cycle reads
+comments from the saved cursor. A missing, unreadable or other-version file logs one
+`tracking snapshot … unusable` line and starts cold.
+
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
 A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send
 `Authorization: Bearer <token>` on every route, including the stream. Use an encrypted
@@ -43,7 +52,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/events` | Server-sent change events |
 | `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
-Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`, plus `restored: true` while a source still holds the restart snapshot.
 Budget refusals return HTTP 503 with `error`, `budget` and `retry_at` (Unix seconds).
 The HTTP reason also names the budget and retry time for CLI callers. A fresh scheduled
 sample remains available until stale. The retry time accounts for paid calls leaving

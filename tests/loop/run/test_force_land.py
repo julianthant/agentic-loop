@@ -24,6 +24,7 @@ class ForceLandTest(LandingCase):
         with open_project(self.project.database) as store, store._connection as db:
             db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 2, 'push', ?, 'task/b', '/gone', 0, 'normal', "
                        "1, 'gone', 'ctx-2', 'term-2', NULL)", (REPO, "2" * 40))
+        with open_project(self.project.database) as store:
             self.assertTrue(store.take_landing_slot(store.ticket_round(REPO, 2)))
         with self.assertRaisesRegex(RuntimeError, "landing slot"):
             self.force()

@@ -45,3 +45,13 @@ class ForceLandTest(unittest.TestCase):
                 with self.assertRaisesRegex(GitHubError, message):
                     self.pulls.force_merge(HEAD, self.fail)
         self.gh.assert_not_called()
+
+    def test_base_change_while_making_ready_stops_the_merge(self):
+        def retarget(args, payload):
+            self.pull.update(baseRefName="other", isDraft=False)
+            return SimpleNamespace(returncode=0)
+
+        self.gh.side_effect = retarget
+        with self.assertRaisesRegex(GitHubError, "base"):
+            self.pulls.force_merge(HEAD, lambda pull: None)
+        self.assertEqual([call.args[0][1] for call in self.gh.call_args_list], ["ready"])

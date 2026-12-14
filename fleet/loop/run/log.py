@@ -89,6 +89,9 @@ def segment_reasons(segment, kind):
 
 
 REDACTIONS = (
+    (re.compile(r"(?i)\b(bearer|basic)\s+\S+"), r"\1 <secret>"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key)(\s*[:=]\s*)\S+"),
+     r"\1\2<secret>"),
     (re.compile(r"[A-Za-z][\w+.-]*://\S+"), "<url>"),
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
     (re.compile(r"(?<![\w<])(?:~|[A-Za-z]:)?[/\\][^\s:'\"]*"), "<path>"),
@@ -97,6 +100,7 @@ REDACTIONS = (
 )
 REDACTED_LENGTH = 200
 FULL_SUITE_STATE = re.compile(r"(?:pass|fail|not run|running|confirming) [0-9a-f]{7}(?=$|: )")
+SUITE_KINDS = frozenset({"full suite", "runner wake", "not-run alert", "bug filing"})
 FULL_SUITE_WAITS = ("waiting: runner is still occupied by ", "waiting: runner host unreachable: ",
                     "waiting: the previous full-suite report is awaiting filing admission")
 
@@ -115,10 +119,10 @@ def safe_job_message(message):
         return "tracking has no fresh runs"
     if failure := re.match(r"(git (?:fetch|push|merge|status|rev-parse|symbolic-ref) failed):", message):
         return failure[1]
-    return redact(message)
+    return "message omitted"
 
 
-def action_state(state, *, error_class=None):
+def action_state(state, *, error_class=None, kind=None):
     if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
         return state
     if re.fullmatch(rf"started; coders {CODER_COUNT}(?:, {CODER_COUNT})+", state):
@@ -127,12 +131,14 @@ def action_state(state, *, error_class=None):
         ", off the loop host, where a goal-first agent cannot start"
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
-    if FULL_SUITE_STATE.match(state) or state.startswith(FULL_SUITE_WAITS):
+    suite = kind in SUITE_KINDS
+    if suite and (FULL_SUITE_STATE.match(state) or state.startswith(FULL_SUITE_WAITS)):
         return redact(state)
     kind, _, details = state.partition(": ")
     if kind == "failed" and error_class:
         message = details.removeprefix(f"{error_class}: ")
-        return f"failed: {error_class}: {safe_job_message(message)}"
+        safe = safe_job_message(message)
+        return f"failed: {error_class}: {redact(message) if suite and safe == 'message omitted' else safe}"
     if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
         return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
@@ -157,7 +163,7 @@ def action_state(state, *, error_class=None):
 
 
 def action_line(row):
-    state = action_state(row["state"], error_class=row.get("error_class"))
+    state = action_state(row["state"], error_class=row.get("error_class"), kind=row.get("kind"))
     return f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}"
 
 

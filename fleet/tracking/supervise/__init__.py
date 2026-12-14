@@ -1,9 +1,12 @@
 import sys
+from functools import partial
 from time import time
 
+from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.store.run_breaker import mark_woken, pending_wakes
+from fleet.store.run_breaker import (
+    escalate_not_runs, mark_escalated, mark_woken, pending_escalations, pending_wakes)
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -70,28 +73,43 @@ def _terminals(orca):
     return orca.call("terminal", "list", timeout=10).get("terminals") or []
 
 
-def orchestrator(orca):
+def orchestrator(orca, accounts=None):
+    if accounts is not None and (terminal := registration(accounts).get("terminal")):
+        return terminal
     try:
         return tab(orca, ORCHESTRATOR_TITLE)
     except OrcaError:
         return None
 
 
-def wake_runner_trips(orca, repository, database):
-    pending = pending_wakes(database)
-    terminal = orchestrator(orca) if pending else None
-    failure = None
-    for row in pending:
-        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}")
+class RunnerWakeError(Exception):
+    pass
+
+
+NOT_RUN_LIMIT = 3
+
+
+def wake_runner_trips(orca, repository, database, accounts, *, not_run_limit=NOT_RUN_LIMIT):
+    escalate_not_runs(database, not_run_limit)
+    wakes = [(f"fleet-runner-wake:{repository}:{row['id']}",
+              f"Full-suite circuit breaker in {repository}: {row['reason']}. Run {row['id']} at {row['sha']}.",
+              partial(mark_woken, database, row["id"])) for row in pending_wakes(database)]
+    wakes += [(f"fleet-runner-escalation:{repository}:{row['id']}",
+               f"The full suite has not run {row['count']} times in a row in {repository}: {row['reason']}. "
+               f"Latest run {row['latest']} at {row['sha']}.",
+               partial(mark_escalated, database, row["id"])) for row in pending_escalations(database)]
+    terminal = registration(accounts).get("terminal") if wakes else None
+    failure, undelivered = None, 0
+    for request_key, message, settle in wakes:
+        request = retry_id(request_key)
         try:
             status = orca.call("orchestration", "request-show", "--request", request, "--full")
             receipt = (status.get("receipt") or {}) if (
                 status.get("state") == "completed" and status.get("method") == "terminal.send") else {}
             if (receipt.get("send") or {}).get("accepted") is not True:
                 if not terminal:
+                    undelivered += 1
                     continue
-                message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
-                           f"Run {row['id']} at {row['sha']}.")
                 receipt = orca.call("terminal", "send", "--terminal", terminal, "--text", message, "--enter",
                                     "--retry-request", request)
                 if (receipt.get("send") or {}).get("accepted") is not True:
@@ -99,9 +117,11 @@ def wake_runner_trips(orca, repository, database):
         except (OrcaError, TimeoutError) as error:
             failure = failure or error
         else:
-            mark_woken(database, row["id"])
+            settle()
     if failure:
         raise failure
+    if undelivered:
+        raise RunnerWakeError(f"{NO_ORCHESTRATOR}; {undelivered} wake{'s' if undelivered != 1 else ''} pending")
 
 
 class Supervisor:
@@ -211,7 +231,7 @@ class Supervisor:
             remember_start_wake(self.checks, code["head"])
 
     def _wake_start_failure(self, failure):
-        terminal = orchestrator(self.orca)
+        terminal = orchestrator(self.orca, self.checks)
         if not terminal:
             return False
         try:
@@ -235,7 +255,7 @@ class Supervisor:
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
         listed = release_list(red, woken)
         pending = [row for row in listed if not row["woken"]]
-        terminal = orchestrator(self.orca) if pending else None
+        terminal = orchestrator(self.orca, self.checks) if pending else None
         try:
             for row in pending if terminal else ():
                 self.orca.send_text(terminal, f"Red {row['branch']} CI in {row['repository']}: run {row['run']} "

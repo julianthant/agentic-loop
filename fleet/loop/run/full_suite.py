@@ -12,7 +12,7 @@ from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.runner_host import HOST_SCRIPT
 from fleet.orca import Orca, OrcaError
 from fleet.store.run_breaker import awaiting_admission
-from fleet.tracking.supervise import wake_runner_trips
+from fleet.tracking.supervise import NOT_RUN_LIMIT, wake_runner_trips
 
 GRACE = 600
 CALL_TIMEOUT = 120
@@ -71,7 +71,9 @@ class FullSuite:
                                   report=report | {"kind": "bug filing"}, retry=True)
             if orca := self.loop.orcas.get(self.loop.local_host):
                 self.loop.jobs.submit((project.repository, "runner wake"),
-                                      partial(wake_runner_trips, orca, project.repository, project.database),
+                                      partial(wake_runner_trips, orca, project.repository, project.database,
+                                              self.loop.accounts, not_run_limit=config["full_suite"].get(
+                                                  "not_run_escalation", NOT_RUN_LIMIT)),
                                       report=report | {"kind": "runner wake"}, retry=True)
         return []
 

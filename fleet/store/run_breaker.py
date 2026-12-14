@@ -60,6 +60,43 @@ def mark_woken(path, ident):
         connection.execute("UPDATE full_suite_trips SET woken = 1 WHERE id = ?", (ident,))
 
 
+ESCALATIONS = """CREATE TABLE IF NOT EXISTS full_suite_escalations (
+    id TEXT PRIMARY KEY, latest TEXT NOT NULL, sha TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
+    woken INTEGER NOT NULL DEFAULT 0)"""
+
+
+def escalate_not_runs(path, limit):
+    with _database(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(ESCALATIONS)
+        streak = []
+        for row in connection.execute("SELECT id, sha, outcome, reason FROM full_suite_runs ORDER BY rowid DESC"):
+            if row["outcome"] != "not run":
+                break
+            streak.append(row)
+        if len(streak) < limit:
+            return
+        latest, first = streak[0], streak[-1]
+        connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1 AND id != ?", (first["id"],))
+        connection.execute("INSERT OR IGNORE INTO full_suite_escalations (id, latest, sha, reason, count) "
+                           "VALUES (?, ?, ?, ?, ?)",
+                           (first["id"], latest["id"], latest["sha"], latest["reason"] or "no reason recorded",
+                            len(streak)))
+
+
+def pending_escalations(path):
+    with _database(path) as connection:
+        connection.execute(ESCALATIONS)
+        return [dict(row) for row in connection.execute(
+            "SELECT id, latest, sha, reason, count FROM full_suite_escalations WHERE woken = 0 ORDER BY rowid")]
+
+
+def mark_escalated(path, ident):
+    with _database(path) as connection:
+        connection.execute(ESCALATIONS)
+        connection.execute("UPDATE full_suite_escalations SET woken = 1 WHERE id = ?", (ident,))
+
+
 def cap_reason(cap):
     return f"the daily auto-filed ticket cap of {cap} leaves no room for this run"
 

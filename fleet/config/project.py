@@ -90,7 +90,7 @@ def _check_full_suite(path, config):
     if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
         raise ConfigError(f"{path}: 'full_suite.command' must be a non-empty list of strings")
     for key, default in (("timeout_minutes", 60), ("newly_red_limit", NEWLY_RED_LIMIT),
-                         ("daily_ticket_cap", DAILY_TICKET_CAP)):
+                         ("daily_ticket_cap", DAILY_TICKET_CAP), ("not_run_escalation", 3)):
         value = suite.get(key, default)
         if type(value) is not int or value < 1:
             raise ConfigError(f"{path}: 'full_suite.{key}' must be a positive integer")

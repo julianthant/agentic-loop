@@ -1,6 +1,8 @@
+import json
 from functools import partial
 from hashlib import sha256
 from math import floor
+from time import time
 
 from fleet.loop.run.custody import stop_confirmed
 from fleet.github.client import GitHub
@@ -17,24 +19,44 @@ from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 
 STUCK_SECONDS = 3 * 3600
+SETTLED_WAIT_SECONDS = 7 * 24 * 3600
 FIX_LIMIT = 3
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
+def settle_key(repository, row):
+    return f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}"
+
+
 def decision_id(repository, row):
-    key = f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}"
+    key = settle_key(repository, row)
     return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
 
 
-def publish_backstop(accounts, repository, flags):
-    DecisionsStore(accounts.path).sync_backstop(repository, (
+def round_waits(rows, states, leases):
+    coders = {lease.issue: lease for lease in leases if lease.role == "coder"}
+    waits = {}
+    for row in rows:
+        issue = row["number"]
+        state, lease = states.get(issue), coders.get(issue)
+        blocked = _reason(state.blocked if state else None)
+        step = _reason(((row.get("card") or {}).get("step") or {}).get("text"))
+        recorded = tells.recorded_wait(blocked) or tells.recorded_wait(step)
+        waits[issue] = json.dumps([state.updated_at if state else None, lease.session.dispatch if lease else None,
+                                   blocked, step]) if recorded else None
+    return waits
+
+
+def publish_backstop(accounts, repository, flags, now=None, waits=None):
+    DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
             "stuck", repository, f"#{row['issue']} {row['reason']}",
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )
         for row in flags
-    ))
+    ], items={decision_id(repository, row): (settle_key(repository, row), row["issue"]) for row in flags},
+        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

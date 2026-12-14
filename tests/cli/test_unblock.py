@@ -8,11 +8,12 @@ from fleet.cli import main
 from fleet.github.client import GitHub
 from fleet.github.tickets import create_ticket
 from tests.cli.test_ticket import BODY, TRACKING
-from tests.tracking.poller.test_blockers import BlockerGh
+from tests.tracking.poller.test_blockers import BlockerGh, isolated_store
 
 
 class UnblockTest(unittest.TestCase):
     def setUp(self):
+        isolated_store(self)
         self.gh = BlockerGh()
         create_ticket(GitHub(self.gh), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
                       lambda repo: TRACKING["milestones"]["data"].values())
@@ -46,3 +47,22 @@ class UnblockTest(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("RemoveBlockedBy refused", err)
         self.assertEqual(len(self.gh.comments), 1)
+
+    def test_manual_replacement_during_history_read_is_preserved(self):
+        self.gh.replace_during_read = True
+        self.assertFalse(json.loads(self.invoke(3)[1])["removed"])
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+    def test_retry_records_confirmed_removal_when_comment_failed(self):
+        self.check_retry("before")
+
+    def test_retry_does_not_duplicate_a_comment_after_a_lost_reply(self):
+        self.check_retry("after")
+
+    def check_retry(self, failure):
+        self.gh.comment_failure = failure
+        self.assertEqual(self.invoke(3)[0], 1)
+        self.assertEqual(self.invoke(3)[0], 0)
+        self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
+        self.assertEqual(len(self.gh.comments), 2)
+        self.assertIn("removed", self.gh.comments[-1]["body"])

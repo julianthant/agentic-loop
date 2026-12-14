@@ -1,8 +1,10 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from fleet.github.client import GitHub
-from fleet.github.tickets import create_ticket
+from fleet.github.tickets import TicketFailed, create_ticket
 from fleet.loop.run.inputs import read_ticket
 from fleet.tracking.poller import Poller, Response
 from tests.cli.test_ticket import BODY, TRACKING
@@ -13,6 +15,9 @@ from tests.tracking.poller.test_poller import PROJECT, Clock, FakeGitHub
 class BlockerGh(FakeGh):
     def __init__(self):
         super().__init__()
+        self.replace_during_read = False
+        self.comment_failure = None
+        self.concurrent_add = False
         self.events = []
         self.comments = []
         self.links = []
@@ -22,17 +27,30 @@ class BlockerGh(FakeGh):
         node = {"id": f"I{number}", "number": number, "state": "OPEN",
                 "repository": {"nameWithOwner": "sample/first"}}
         self.links.append(node)
-        self.events.append({"id": event, "blockingIssue": node})
+        self.events.append({"id": event, "blockingIssue": node, "actor": {"id": "writer"}})
 
     def graphql(self, name, variables):
+        if name == "BeforeBlocker":
+            return {"viewer": {"id": "writer"}, "node": {"timelineItems": {"nodes": self.events[-1:]}}}
         if name == "AddBlockedBy":
             self.add(int(variables["blocker"][1:]), "E3")
-            return {"addBlockedBy": {"issue": {"id": "I41", "timelineItems": {"nodes": self.events[-1:]}}}}
+            if self.concurrent_add:
+                self.links.clear()
+                self.add(3, "replacement")
+            return {"addBlockedBy": {"issue": {"id": "I41", "timelineItems": {"nodes": self.events[-2:]}}}}
         if name == "BlockerState":
+            events = list(self.events) if not variables.get("events") else []
+            older = self.replace_during_read and not variables.get("events")
+            if self.replace_during_read and variables.get("events"):
+                self.replace_during_read = False
+                self.links = [link for link in self.links if link["number"] != 3]
+                self.add(3, "manual")
             return {"repository": {"issue": {"id": "I41", "body": self.body, "state": "OPEN",
-                    "blockedBy": {"nodes": self.links}, "timelineItems": {"nodes": self.events,
-                    "pageInfo": {"hasPreviousPage": False}},
-                    "comments": {"nodes": self.comments, "pageInfo": {"hasPreviousPage": False}}}}}
+                    "blockedBy": {"nodes": list(self.links)}, "timelineItems": {"nodes": events,
+                    "pageInfo": {"hasPreviousPage": older, "startCursor": "older"}},
+                    "comments": {"nodes": list(self.comments), "pageInfo": {"hasPreviousPage": False}}}}}
+        if name == "BlockerComments":
+            return {"node": {"comments": {"nodes": self.comments, "pageInfo": {"hasPreviousPage": False}}}}
         if name == "RemoveBlockedBy":
             node = next(link for link in self.links if link["id"] == variables["blocker"])
             self.links.remove(node)
@@ -42,12 +60,23 @@ class BlockerGh(FakeGh):
     def __call__(self, args, payload):
         result = super().__call__(args, payload)
         if self.names()[-1].endswith("/comments"):
-            self.comments.append({"viewerDidAuthor": True, "body": self.calls[-1][1]["body"]})
+            failure, self.comment_failure = self.comment_failure, None
+            if failure != "before":
+                self.comments.append({"viewerDidAuthor": False, "author": {"id": "writer"},
+                                      "body": self.calls[-1][1]["body"]})
+            if failure:
+                return self.reply(1, {"message": "lost comment reply"})
         return result
+
+
+def isolated_store(case):
+    directory = case.enterContext(tempfile.TemporaryDirectory())
+    case.enterContext(patch.dict(os.environ, {"FLEET_CONFIG_DIR": directory}))
 
 
 class BlockerSyncTest(unittest.TestCase):
     def setUp(self):
+        isolated_store(self)
         self.gh = BlockerGh()
         self.enterContext(patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", self.gh)))
         create_ticket(GitHub(), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
@@ -91,7 +120,7 @@ class BlockerSyncTest(unittest.TestCase):
         self.assertNotIn("RemoveBlockedBy", self.gh.names())
 
     def test_a_foreign_receipt_cannot_authorize_removal(self):
-        self.gh.comments[0]["viewerDidAuthor"] = False
+        self.gh.comments[0]["author"]["id"] = "foreign"
         self.assertEqual(self.blockers(), (3,))
         self.assertNotIn("RemoveBlockedBy", self.gh.names())
 
@@ -112,3 +141,36 @@ class BlockerSyncTest(unittest.TestCase):
         self.assertIn("blocker sync failed", sample["error"])
         self.assertEqual(sample["data"][41]["blocked_by"][0]["number"], 3)
         self.assertEqual(len(self.gh.comments), 1)
+
+    def test_manual_replacement_while_reading_older_events_stays_blocking(self):
+        self.gh.replace_during_read = True
+        self.assertEqual(self.blockers(), (3,))
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+
+class AddReceiptTest(unittest.TestCase):
+    def setUp(self):
+        isolated_store(self)
+        self.gh = BlockerGh()
+
+    def publish(self, resume=None):
+        return create_ticket(GitHub(self.gh), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
+                             lambda repo: TRACKING["milestones"]["data"].values(), resume=resume)
+
+    def test_concurrent_same_actor_add_is_not_claimed(self):
+        self.gh.concurrent_add = True
+        with self.assertRaises(TicketFailed):
+            self.publish()
+        self.assertEqual(self.gh.comments, [])
+
+    def test_resume_repairs_only_the_confirmed_add(self):
+        self.gh.comment_failure = "before"
+        with self.assertRaises(TicketFailed):
+            self.publish()
+        self.gh.resumed = {"id": "I41", "number": 41, "url": "url", "parent": {"id": "I9"},
+                           "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]},
+                           "blockedBy": {"nodes": self.gh.links}}
+        self.publish(41)
+        self.assertEqual(self.gh.names().count("AddBlockedBy"), 1)
+        self.assertEqual(len(self.gh.comments), 1)
+        self.assertIn("E3", self.gh.comments[0]["body"])

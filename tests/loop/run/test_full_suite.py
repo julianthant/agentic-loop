@@ -53,6 +53,7 @@ Path(os.environ["FLEET_RESULT_FILE"]).write_text(json.dumps(
 sys.exit(1 if red or mode == "large" else 0)
 """
 
+
 class LocalHost:
     def __init__(self):
         self.down = False
@@ -73,6 +74,7 @@ class LocalHost:
         lines = [f"nonce {chunk}" for chunk in chunks] + [f"nonce END 0 {hashlib.sha256(data).hexdigest()}"]
         return _read_receipt(lines[-5000:], "nonce")
 
+
 class RunnerFixture(TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -82,8 +84,7 @@ class RunnerFixture(TestCase):
             os.environ.pop(name, None)
         self.addCleanup(self.drain)
         self.origin = self.dir / "origin"
-        self.origin.mkdir()
-        self.git(self.origin, "init", "-q", "-b", "main")
+        self.git(self.dir, "init", "-q", "-b", "main", "origin")
         (self.origin / "suite.py").write_text(SUITE)
         self.heads = {}
         self.git(self.dir, "clone", "-q", str(self.commit("green")[1]), "checkout")
@@ -133,11 +134,10 @@ class RunnerFixture(TestCase):
         return sha, self.origin
 
     def write_config(self, checkout, suite=True):
-        command = json.dumps([sys.executable, "suite.py"])
         (self.dir / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
-            + (f"[full_suite]\ncommand = {command}\n" if suite else "")
+            + (f'[full_suite]\ncommand = {json.dumps([sys.executable, "suite.py"])}\n' if suite else "")
             + f"[hosts.wsl]\ncheckout = {json.dumps(str(checkout))}\n")
 
     def check(self):

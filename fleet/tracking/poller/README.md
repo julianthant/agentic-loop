@@ -14,6 +14,12 @@ on each configured release branch. Issue details are keyed by issue number and c
 fields from the configured board, the parent, sub-issues and blockers. When a detail read fails, the
 detail sample keeps results that match the latest REST rows and reports the incomplete read.
 Scheduled samples stay stale until their first good read and become stale again at 30 seconds.
+Each project checks issue links with up to eight concurrent workers sharing the existing quota.
+When the issue list is at least ten seconds old after detail reads, the poller reads the issue
+delta again and joins changed rows to their details before publishing. A failed recheck keeps
+the previous published list and its timestamp. Each scheduled source reports `duration_seconds`
+after its first attempt. Issue timing covers the last feed read. Detail timing sums both passes
+when a recheck finds changes and excludes the feed read.
 
 Per-commit run lists share a cache of 128 commits per repository. Empty and active lists
 expire after three seconds. Resuming a CI error report rechecks unfinished lists immediately.

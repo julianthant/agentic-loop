@@ -20,7 +20,7 @@ class BudgetTest(TestCase):
         self.tracking.poller = poller
         poller.comments(REPO, 1)
         clock.now += 10
-        poller.comments(REPO, 1)  # 304
+        poller.comments(REPO, 1)
         poller.comments(REPO, 2)
         clock.now += 3590
         poller.comments(REPO, 3)

@@ -257,7 +257,6 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             except (StoreError, AccountsStoreError):
                 self.send_json({"error": "Tracking store unavailable"}, 503)
             except BudgetReached as error:
-                # Fleet clients using urllib display the HTTP reason on failure.
                 self.send_json(error.fields(), 503, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
                 self.send_json({"error": "Tracking source unavailable"}, 503)

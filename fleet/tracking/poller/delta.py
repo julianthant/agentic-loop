@@ -15,7 +15,6 @@ class Feed:
 
     def refresh(self, start, full, changes, merge, *, recovering=False):
         if recovering and self.since is not None:
-            # Spend the first recovered point on the missed window, then repair omissions.
             rows = changes(self.since)
             try:
                 baseline = full()

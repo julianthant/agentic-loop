@@ -16,7 +16,6 @@ def reusable_runs(sample, sha, recent, now, interval):
         return False
     if recent.last_good_at is None or recent.last_good_at <= sample.last_good_at:
         return True
-    # A new workflow or rerun can supersede an otherwise final set.
     fields = ("run_attempt", "status", "conclusion")
     for key, row in recent.data.items():
         if row.get("head_sha") == sha:

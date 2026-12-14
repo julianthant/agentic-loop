@@ -25,7 +25,7 @@ class DependencyResumeTest(RoundCase):
 
     def refuse_branch(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.name_branch("task/b")
         for _ in range(3):
             result = self.check()
@@ -43,7 +43,7 @@ class DependencyResumeTest(RoundCase):
     def test_a_null_head_round_resumes_when_its_closed_dependency_is_still_listed_open_on_the_ticket(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         self.assertIsNone(self.ticket().head_sha)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.tracking.rows[0]["blocked_by"].append({"number": 2, "state": "OPEN", "repository": {"nameWithOwner": REPO}})
         for _ in range(3):
             result = self.check()
@@ -53,7 +53,7 @@ class DependencyResumeTest(RoundCase):
 
     def test_a_closed_dependency_behind_another_open_blocker_names_that_blocker(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"}, row(3, status="In Progress")])
+        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"}, row(3, status="Backlog")])
         self.tracking.rows[0]["blocked_by"].append({"number": 3, "state": "OPEN", "repository": {"nameWithOwner": REPO}})
         result = self.check()
         self.assertEqual((self.starts(), self.leases()), ([], []))
@@ -63,7 +63,7 @@ class DependencyResumeTest(RoundCase):
 
     def test_a_resume_the_start_refuses_is_listed_with_its_reason(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.tracking.rows[0]["body"] = self.tracking.rows[0]["body"].replace("task/a", "task/b")
         for _ in range(3):
             result = self.check()
@@ -74,7 +74,7 @@ class DependencyResumeTest(RoundCase):
 
     def test_another_repositorys_open_blocker_with_the_closed_dependencys_number_still_blocks_the_plan(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.tracking.rows[0]["blocked_by"] = [link(2), link(2, OTHER)]
         for _ in range(3):
             result = self.check()
@@ -85,7 +85,7 @@ class DependencyResumeTest(RoundCase):
 
     def test_a_fresh_read_that_adds_another_repositorys_blocker_with_the_same_number_refuses_the_start(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         fresh_issue = self.tracking.fresh_issue
 
         def lookup(repo, number):
@@ -111,7 +111,7 @@ class DependencyResumeTest(RoundCase):
     def test_a_local_open_blocker_with_the_closed_external_dependencys_number_still_blocks(self):
         self.assertEqual(self.invoke("--blocked", f"Waiting on: {OTHER}#2")[0], 0)
         self.serve_other_repository("closed")
-        self.tracking.rows.append(row(2, status="In Progress"))
+        self.tracking.rows.append(row(2, status="Backlog"))
         self.tracking.rows[0]["blocked_by"] = [link(2, OTHER), link(2)]
         for _ in range(4):
             result = self.check()
@@ -122,7 +122,7 @@ class DependencyResumeTest(RoundCase):
     def test_a_new_blocker_replaces_the_refusal_whose_cause_was_corrected(self):
         self.refuse_branch()
         self.name_branch("task/a")
-        self.tracking.rows.append(row(3, status="In Progress"))
+        self.tracking.rows.append(row(3, status="Backlog"))
         self.tracking.rows[0]["blocked_by"] = [link(3)]
         for _ in range(2):
             result = self.check()

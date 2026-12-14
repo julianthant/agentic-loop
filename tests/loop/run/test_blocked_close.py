@@ -14,7 +14,7 @@ from .test_rounds import RoundCase
 
 class BlockedCloseTest(RoundCase):
     def test_dependency_resume_excludes_seat_cleanup_until_the_stop_check_finishes(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         [prior] = self.accounts.reservations(seats.replacements)
         remaining = []
@@ -33,7 +33,7 @@ class BlockedCloseTest(RoundCase):
         self.assertEqual(self.accounts.reservations(seats.replacements), [])
 
     def test_resume_waits_for_tracking_to_finish_closing_the_departing_coder(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         orca = self.orcas["mac"]
         close = orca.close_terminal
         attempted = Event()
@@ -62,7 +62,7 @@ class BlockedCloseTest(RoundCase):
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
 
     def test_confirmed_blocked_exit_survives_a_retained_worker_with_a_stale_handle(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         [lease] = self.leases()
         old = lease.session
         orca = self.orcas["mac"]
@@ -101,7 +101,7 @@ class BlockedCloseTest(RoundCase):
         self.assertIn("claim", entry["reason"])
 
     def test_resume_cannot_stop_the_same_worker_reclaimed_in_its_original_slot(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         orca = self.orcas["mac"]
         refusal = OrcaError("close refused")
         refusal.refused = True
@@ -121,7 +121,7 @@ class BlockedCloseTest(RoundCase):
         self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
 
     def test_lost_close_reply_waits_for_exact_read_only_exit_proof(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         orca = self.orcas["mac"]
         close = orca.close_terminal
         [lease] = self.leases()
@@ -254,7 +254,7 @@ class GoneTerminalCase(RoundCase):
 
     def setUp(self):
         super().setUp()
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.orca = self.orcas["mac"]
         self.old = self.leases()[0].session
         self.rows, self.scope = [PEER], ["local"]

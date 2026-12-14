@@ -18,7 +18,7 @@ RECORDED = (
 
 class RecordedReasonsTest(RoundCase):
     def assert_resumes(self, reason, *numbers):
-        blockers = [row(number, status="In Progress") for number in numbers]
+        blockers = [row(number, status="Backlog") for number in numbers]
         self.tracking.rows.extend(blockers)
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
         for blocker in blockers:
@@ -58,7 +58,7 @@ class RecordedReasonsTest(RoundCase):
         self.assert_repository_reference_resumes("`other/project#3`")
 
     def assert_repository_reference_resumes(self, detail):
-        blocker = row(3, status="In Progress")
+        blocker = row(3, status="Backlog")
         reason = f"Waiting on: {detail}"
         fresh_issue = self.tracking.fresh_issue
 
@@ -73,8 +73,8 @@ class RecordedReasonsTest(RoundCase):
         self.assertEqual((len(self.starts()), self.ticket().blocked), (1, None))
 
     def test_ambiguous_additional_wait_keeps_the_round_parked(self):
-        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
-                                   row(3, status="In Progress"), row(4, status="In Progress")])
+        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"},
+                                   row(3, status="Backlog"), row(4, status="Backlog")])
         for detail in ("issue:2. Ticket:3 must close too.",
                        "issue:2 - ticket:3 must close too",
                        "issue:2; also wait for #3 to close",
@@ -103,7 +103,7 @@ class RecordedReasonsTest(RoundCase):
                 self.open_lease(age=0)
 
     def test_operator_wait_or_unread_reference_after_a_clause_end_stays_parked(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         for reason in ("Waiting on: operator (Development recopy, Duo)",
                        "Waiting on: issue:2. Then the operator approves the recopy.",
                        "Waiting on: issue:2 - orchestrator ruling",

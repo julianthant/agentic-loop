@@ -111,6 +111,8 @@ class Poller:
         if project.snapshot_path is None or (project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
             return
         with project.state_lock:
+            if project.samples["issue_details"].error:
+                return
             samples = {name: (sample.data, sample.last_good_at, sample.duration_seconds)
                        for name, sample in project.samples.items() if sample.last_good_at is not None}
             good = project.good_discussions

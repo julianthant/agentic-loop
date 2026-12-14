@@ -90,8 +90,15 @@ def _link(row):
             and isinstance(repository, dict) and isinstance(repository.get("nameWithOwner"), str))
 
 
+def _issue_row(value):
+    return (isinstance(value, dict) and isinstance(value.get("body"), (str, type(None)))
+            and (value.get("labels") is None or _dicts(value["labels"], lambda label: True)))
+
+
 def _detail_row(value):
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not isinstance(value.get("detail_poll_start", 0), Real):
+        return False
+    if isinstance(value.get("detail_poll_start"), bool):
         return False
     checks = {"cards": lambda card: isinstance(card.get("id"), str), "pull_requests": _link,
               "blocked_by": _link, "sub_issues": _link}
@@ -99,7 +106,8 @@ def _detail_row(value):
 
 
 def _comment_rows(value):
-    return isinstance(value, list) and all(isinstance(row, dict) and type(row.get("id")) is int for row in value)
+    return isinstance(value, list) and all(isinstance(row, dict) and type(row.get("id")) is int
+                                           and isinstance(row.get("body"), str) for row in value)
 
 
 def dump(repository, samples, comments, feeds):
@@ -147,7 +155,11 @@ def _validated(loaded, sources):
     if "comments" in feeds and comments is None or "issues" in feeds and "issues" not in samples:
         raise SnapshotError("cursor without its data")
     if "issues" in samples:
-        _numbered(samples["issues"][0], "issues", lambda value: isinstance(value, dict))
+        _numbered(samples["issues"][0], "issues", _issue_row)
+    for name in ("pulls", "runs", "milestones", "heads"):
+        if name in samples and not all(isinstance(value, str if name == "heads" else dict)
+                                       for value in samples[name][0].values()):
+            raise SnapshotError(f"invalid {name} rows")
     if "issue_details" in samples:
         data, at, duration = samples["issue_details"]
         _numbered(data, "issue_details", _detail_row)

@@ -14,7 +14,7 @@ source not yet re-read by the poll with `restored: true`. Until then ordinary is
 it without GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes
 cached comments reports the older fetch time and is stale when either part is. The first cycle reads comments
 from the saved cursor even when the hourly full read is due, which then runs on the next cycle. A cursor is saved
-only together with the data it describes. A missing, unreadable or other-version file logs one
+only together with the data it describes. A cycle whose issue details fail keeps the previous file, and a file with rows the API cannot read starts cold. A missing, unreadable or other-version file logs one
 `tracking snapshot … unusable` line and starts cold.
 
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.

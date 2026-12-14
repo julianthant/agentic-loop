@@ -223,3 +223,98 @@ class BlockedCloseTest(RoundCase):
             close.assert_not_called()
             [entry] = self.accounts.uncertain_launches(self.project.database)
             self.assertEqual((entry["issue"], entry["host"], entry["reason"]), (1, session.host, seats.BLOCKED_CLOSE))
+
+
+GONE = OrcaError("stale", "terminal_handle_stale")
+UNCERTAIN = (seats.BLOCKED_CLOSE, "agent launch receipt lacks an execution host",
+             "worker identity has a competing claim")
+
+
+class GoneTerminalTest(RoundCase):
+    def setUp(self):
+        super().setUp()
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.orca = self.orcas["mac"]
+        self.old = self.leases()[0].session
+        self.handles = [self.old.terminal]
+        lost = OrcaError("reply lost", "runtime_timeout")
+        with patch.object(self.orca, "close_terminal", side_effect=lost):
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        self.assertEqual(self.leases(), [])
+        call = self.orca.call
+
+        def listing(*args, **kwargs):
+            if args[:2] == ("terminal", "list"):
+                return {"hostScope": {"hostIds": ["local"]}, "truncated": False,
+                        "terminals": [{"handle": handle, "dispatchId": self.old.dispatch} for handle in self.handles]}
+            return call(*args, **kwargs)
+
+        self.enterContext(patch.object(self.orca, "call", side_effect=listing))
+
+    def reason(self, reason):
+        self.accounts.reservations(lambda connection: connection.execute(
+            "UPDATE seat_reservations SET uncertain = ? WHERE uncertain IS NOT NULL", (reason,)))
+        [entry] = self.accounts.uncertain_launches(self.project.database)
+        self.assertEqual(entry["reason"], reason)
+
+    def settles(self, reason):
+        self.reason(reason)
+        self.handles = []
+        with patch.object(self.orca, "show_terminal", side_effect=GONE):
+            self.check()
+            self.check()
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+        self.assertEqual(len(self.leases()), 1)
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
+                                                   self.old.terminal))
+
+    def stays(self, **show):
+        self.reason(UNCERTAIN[1])
+        with patch.object(self.orca, "show_terminal", **show):
+            self.check()
+            self.check()
+        self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
+        self.assertEqual(self.leases(), [])
+        self.assertFalse(self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host,
+                                                    self.old.terminal))
+
+    def test_stale_terminal_settles_an_unconfirmed_blocked_close_and_resumes_the_round(self):
+        self.settles(seats.BLOCKED_CLOSE)
+
+    def test_stale_terminal_settles_a_launch_receipt_without_an_execution_host(self):
+        self.settles("agent launch receipt lacks an execution host")
+
+    def test_stale_terminal_settles_a_competing_claim(self):
+        self.settles("worker identity has a competing claim")
+
+    def test_live_terminal_stays_uncertain(self):
+        self.stays(return_value={"terminal": {"connected": True}})
+
+    def test_unreachable_host_stays_uncertain(self):
+        self.stays(side_effect=OrcaError("host did not answer"))
+
+    def test_stale_handle_still_listed_stays_uncertain(self):
+        self.stays(side_effect=GONE)
+
+    def test_unreachable_listing_keeps_a_stale_handle_uncertain(self):
+        self.reason(UNCERTAIN[2])
+        self.handles = []
+        with (patch.object(self.orca, "show_terminal", side_effect=GONE),
+              patch.object(self.orca, "call", side_effect=OrcaError("host did not answer"))):
+            self.check()
+            self.check()
+        self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
+        self.assertEqual(self.leases(), [])
+
+    def test_closed_ticket_with_no_round_settles_its_old_entry(self):
+        self.tracking.rows[0]["state"] = "closed"
+        self.check()
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.ticket_round(REPO, 1))
+        self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
+        self.clock.now += 3 * 86400
+        self.handles = []
+        with patch.object(self.orca, "show_terminal", side_effect=GONE):
+            self.check()
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+        self.assertEqual((self.leases(), self.starts()), ([], []))

@@ -12,7 +12,7 @@ from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions, custody_wake, dependency_resume, full_suite, landing_slot, log as decision_log, parking, restart, reviews, rounds, tells
 from fleet.loop.run.actions import Project
-from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
+from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
@@ -251,7 +251,7 @@ class Loop:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
                                    snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags
-            publish_backstop(self.accounts, project.repository, flags)
+            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases))
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = round_flags

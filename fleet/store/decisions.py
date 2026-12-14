@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from time import time
 
 from . import seats
 from .accounts import AccountsStoreError
@@ -51,6 +52,10 @@ class DecisionsStore:
                     "message TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS superseded_questions (id TEXT PRIMARY KEY)")
                 connection.execute("CREATE TABLE IF NOT EXISTS forward_targets (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS backstop_waits (message_id TEXT PRIMARY KEY, "
+                                   "settle_key TEXT NOT NULL, issue INTEGER NOT NULL, wait TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS backstop_settlements (settle_key TEXT PRIMARY KEY, "
+                                   "issue INTEGER NOT NULL, wait TEXT NOT NULL, settled_at REAL NOT NULL)")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
@@ -78,13 +83,30 @@ class DecisionsStore:
             return connection.execute("SELECT 1 FROM decisions WHERE message_id = ?",
                                       (decision.message_id,)).fetchone() is not None
 
-    def sync_backstop(self, repository, decisions):
-        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions
-                   if ":custody:" not in row.message_id}
+    def sync_backstop(self, repository, decisions, *, items=None, waits=None, now=0, hold=0):
+        rows = {row.message_id: row for row in decisions if ":custody:" not in row.message_id}
+        items, waits = items or {}, waits or {}
+        recorded = [(key, *items[key], waits[items[key][1]]) for key in rows
+                    if key in items and waits.get(items[key][1]) is not None]
+        prefix = f"{repository}#"
         with self._connect() as connection:
             existing = {row["message_id"] for row in connection.execute(
                 "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)
             )}
+            connection.executemany("DELETE FROM backstop_waits WHERE message_id = ?", (
+                (row["message_id"],) for row in connection.execute("SELECT message_id FROM backstop_waits").fetchall()
+                if row["message_id"].startswith(prefix)))
+            connection.executemany("INSERT INTO backstop_waits VALUES (?, ?, ?, ?)", recorded)
+            held = set()
+            for row in connection.execute("SELECT * FROM backstop_settlements").fetchall():
+                if not row["settle_key"].startswith(prefix):
+                    continue
+                if now - row["settled_at"] >= hold or row["issue"] in waits and waits[row["issue"]] != row["wait"]:
+                    connection.execute("DELETE FROM backstop_settlements WHERE settle_key = ?", (row["settle_key"],))
+                else:
+                    held.add(row["settle_key"])
+            held = {key for key in rows if key in items and items[key][0] in held}
+            pending = {key: tuple(asdict(row).values()) for key, row in rows.items() if key not in held}
             connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
             connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
 
@@ -167,12 +189,16 @@ class DecisionsStore:
                 settled.add(question)
         return settled
 
-    def settle_stranded(self, forwards):
+    def settle_stranded(self, forwards, now=None):
+        settled_at = time() if now is None else now
         outcomes = {}
         with self._connect() as connection:
             for question, forward_id in forwards.items():
                 held = connection.execute(
                     "SELECT answer IS NOT NULL AND answer != 'held' AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                connection.execute(
+                    "INSERT OR REPLACE INTO backstop_settlements SELECT settle_key, issue, wait, ? FROM decisions "
+                    "JOIN backstop_waits USING (message_id) WHERE message_id = ? AND kind = 'stuck'", (settled_at, question))
                 connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
                 connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
                 connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))

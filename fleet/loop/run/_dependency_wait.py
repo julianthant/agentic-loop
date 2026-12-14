@@ -66,4 +66,4 @@ def stale_wait(state, evidence, ticket, leased):
         return []
     closed = ", ".join(f"{repository}#{number}" for repository, number in sorted(refs))
     return [{"repository": state.repository, "issue": state.issue, "tier": state.tier, "at": state.updated_at,
-             "condition": "stale-wait", "reason": f"the round waits on {closed}, which has closed"}]
+             "condition": "stale-wait", "reason": f"the round waits on {closed}, which has closed", "wait": state.blocked}]

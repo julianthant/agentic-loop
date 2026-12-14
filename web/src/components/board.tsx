@@ -1,6 +1,6 @@
 import { isOpen, type Row } from '../lib/model.ts'
-import { useState } from 'react'
-import { KIND_LABEL, kindOf, shortTitle, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { useState, type ReactNode } from 'react'
+import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Details, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
@@ -169,16 +169,34 @@ function note(m: Model, row: Row) {
 }
 
 type View = Model['milestones'][number]
-const scroll = 'max-h-80 overflow-y-auto pr-1'
+const FIRST = 6
+
+function ShowAll({ total, label, children }: { total: number; label: string; children: (limit: number) => ReactNode }) {
+  const [all, setAll] = useState(false)
+  const limit = all ? total : FIRST
+  return (
+    <>
+      {children(limit)}
+      {total > FIRST && (
+        <button type="button" aria-expanded={all} onClick={() => setAll(!all)}
+          className="justify-self-start rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+          {all ? `Show fewer ${label}` : `Show all ${total} ${label}`}
+        </button>
+      )}
+    </>
+  )
+}
 
 function TicketsView({ m, v }: { m: Model; v: View }) {
   if (!v.tickets.length) return <Empty>No open tickets.</Empty>
   return (
-    <div className={`grid gap-3 ${scroll}`}>
+    <div className="grid gap-3">
       {v.tickets.map((g) => (
         <section key={g.kind} aria-label={KIND_LABEL[g.kind]} className="grid gap-0.5">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold"><Mark kind={g.kind} className="size-3.5" />{KIND_LABEL[g.kind]} · {g.rows.length}</h4>
-          <ul className="-mx-1.5 grid">{g.rows.map((row) => <TicketButton key={row.number} m={m} row={row} label={shortTitle(row)} note={note(m, row)} />)}</ul>
+          <ShowAll total={g.rows.length} label="tickets">
+            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>}
+          </ShowAll>
         </section>
       ))}
     </div>
@@ -207,15 +225,21 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
 function FeaturesView({ m, v }: { m: Model; v: View }) {
   if (!v.features.length && !v.loose.length) return <Empty>No open Features.</Empty>
   const kids = (rows: Row[]) => (
-    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} label={shortTitle(row)} note={note(m, row)} />)}</ul>
+    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>
   )
   return (
-    <ul className={`-mx-1.5 grid gap-1.5 ${scroll}`}>
-      {v.features.map(({ f, s }) => (
-        <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
-      ))}
-      {v.loose.length > 0 && <li><p className="px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground">Not in a Feature</p>{kids(v.loose)}</li>}
-    </ul>
+    <div className="grid gap-1">
+      <ShowAll total={v.features.length} label="Features">
+        {(limit) => (
+          <ul className="-mx-1.5 grid gap-1.5">
+            {v.features.slice(0, limit).map(({ f, s }) => (
+              <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
+            ))}
+            {v.loose.length > 0 && <li><p className="px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground">Not in a Feature</p>{kids(v.loose)}</li>}
+          </ul>
+        )}
+      </ShowAll>
+    </div>
   )
 }
 

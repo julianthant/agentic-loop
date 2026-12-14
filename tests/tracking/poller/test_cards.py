@@ -115,3 +115,24 @@ class CardScanTest(unittest.TestCase):
         self.updated = "changed page"
         self.assertEqual(self.scan(), [CARD])
         self.assertIn((next_page, '"empty page"'), self.github.rest_calls)
+
+    def test_large_board_without_timestamps_or_etags_spreads_pages_across_cycles(self):
+        self.updated = None
+        for index in range(6):
+            path = ITEMS + (f"&after={index}" if index else "")
+            headers = {"Link": f'<https://api.github.com/items?after={index + 1}>; rel="next"'} if index < 5 else {}
+            self.github.replies[path] = lambda _, headers=headers: Response(200, headers, [])
+
+        previous = 0
+        for cycle in range(3):
+            self.assertEqual(self.scan(), [])
+            spent = self.poller.status()["rest"]["points_last_hour_by_source"]["card_scan"]
+            self.assertEqual(spent - previous, 3 if cycle == 0 else 2)
+            previous = spent
+
+        self.card = CARD
+        self.github.serve(ITEMS + "&after=5", [item(1, "new")], '"last"')
+        self.updated = "changed"
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.scan(), [CARD])

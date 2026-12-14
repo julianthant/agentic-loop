@@ -67,7 +67,7 @@ def ci_errors(poller, repo, sha, resume=None, clock=monotonic):
         return {"sha": sha, "pending": 0, "next": None, "incomplete": incomplete, "jobs": []}
     done = {tuple(pair) for pair in resume["done"]} if resume else set()
     at = {(run_id, attempt): job_id for run_id, attempt, job_id in resume["at"]} if resume else {}
-    runs = poller.commit_runs(repo, full, deadline)
+    runs = poller.commit_runs(repo, full, deadline, resume=resume is not None)
     if runs["error"]:
         kept = "; using the last list read" if runs["data"] is not None else ""
         incomplete.append(f"run list unread: {runs['error']}{kept}")

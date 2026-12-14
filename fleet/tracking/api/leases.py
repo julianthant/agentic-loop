@@ -19,6 +19,7 @@ from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
+from fleet.tracking.poller.quota import BudgetReached
 
 from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata, tree_change_base
 from .state import APIError, stable_lease
@@ -295,6 +296,8 @@ def completion_evidence(tracking, repo, number, body):
     if workflow := project.task_ci_workflow:
         sample = tracking.poller.commit_runs(repo, sha, Deadline(RECHECK_SECONDS))
         if sample.get("stale") or sample["error"] or sample["data"] is None:
+            if "budget" in sample:
+                raise BudgetReached(sample["budget"], sample["retry_at"])
             raise APIError(503, "Task CI runs unavailable")
         run = latest_run(sample["data"].values(), current, workflow)
         if run and run.get("status") != "completed":

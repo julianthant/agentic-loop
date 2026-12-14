@@ -217,7 +217,7 @@ If the base moves, the holder returns to `push` with the slot. A clean merge car
 A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
 
 The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged
-base parks as `Waiting on: base` without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
+base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
 ### Same-head PR metadata recheck

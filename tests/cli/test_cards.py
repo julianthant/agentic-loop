@@ -9,9 +9,24 @@ from tests.loop.run.support import FakeTracking, MACHINE, REPO, row
 
 
 class CardsTest(unittest.TestCase):
+    def setUp(self):
+        self.field = {"id": "STATUS", "options": [
+            {"name": name, "id": f"id-{i}", "color": "BLUE", "description": f"option {i}"}
+            for i, name in enumerate(("Todo", "Blocked", "Active", "Waiting", "Held", "Done"))]}
+        self.renames = []
+
+    def graphql(self, query, variables):
+        if "updateProjectV2Field" in query:
+            self.renames.append(variables["input"])
+            self.field = {"id": "STATUS", "options": variables["input"]["singleSelectOptions"]}
+            return {"updateProjectV2Field": {"projectV2Field": self.field}}
+        self.assertEqual(variables, {"owner": REPO.split("/")[0], "board": 5})
+        return {"owner": {"projectV2": {"field": self.field}}}
+
     def migrate(self, tracking):
         out, err = StringIO(), StringIO()
         with (patch("fleet.cli.ticket.tracking", return_value=[{"repository": REPO, "board": 5, "hosts": ["build-box"]}]),
+              patch("fleet.cli.cards.GitHub.graphql", side_effect=self.graphql),
               patch("fleet.cli.cards.TrackingClient", return_value=tracking),
               patch("fleet.cli.cards.load_machine", return_value=MACHINE),
               redirect_stdout(out), redirect_stderr(err)):
@@ -59,3 +74,30 @@ class CardsTest(unittest.TestCase):
         self.assertIn("Unknown option Held", err)
         self.assertEqual(tracking.rows[0]["labels"], [{"name": "later"}])
         self.assertIn("#2", out)
+
+    def test_migrate_renames_in_place_once_before_setting_active(self):
+        expected = [option.copy() for option in self.field["options"]]
+        self.field["options"][2]["name"] = "In Progress"
+        tracking = FakeTracking([row(1) | {"round": {"state": "reviewing"}}])
+        write = tracking.write_card
+
+        def checked(repo, number, field, value):
+            self.assertIn(value, [option["name"] for option in self.field["options"]])
+            write(repo, number, field, value)
+
+        tracking.write_card = checked
+        code, out, err = self.migrate(tracking)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("In Progress", out)
+        self.assertEqual(self.migrate(tracking), (0, "", ""))
+        self.assertEqual(self.renames, [{"fieldId": "STATUS", "singleSelectOptions": expected}])
+        self.assertEqual(tracking.cards, [(1, "status", "Active")])
+
+    def test_incomplete_options_prevent_a_destructive_field_replacement(self):
+        self.field["options"][2]["name"] = "In Progress"
+        del self.field["options"][0]["id"]
+        tracking = FakeTracking([row(1, "Waiting")])
+        code, _, error = self.migrate(tracking)
+        self.assertEqual(code, 1)
+        self.assertIn("Status", error)
+        self.assertEqual((self.renames, tracking.cards), ([], []))

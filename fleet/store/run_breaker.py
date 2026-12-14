@@ -55,9 +55,9 @@ def pending_wakes(path):
             "SELECT id, sha, reason FROM full_suite_trips WHERE woken = 0 ORDER BY rowid")]
 
 
-def mark_woken(path, ident):
+def mark_woken(path, trips):
     with _database(path) as connection:
-        connection.execute("UPDATE full_suite_trips SET woken = 1 WHERE id = ?", (ident,))
+        connection.executemany("UPDATE full_suite_trips SET woken = 1 WHERE id = :id", trips)
 
 
 ESCALATIONS = """CREATE TABLE IF NOT EXISTS full_suite_escalations (
@@ -115,10 +115,10 @@ def pending_escalations(path):
             f"SELECT {FIELDS} FROM full_suite_escalations WHERE woken = 0 ORDER BY rowid")]
 
 
-def mark_escalated(path, ident):
+def mark_escalated(path, alerts):
     with _database(path) as connection:
         connection.execute(ESCALATIONS)
-        connection.execute("UPDATE full_suite_escalations SET woken = 1 WHERE id = ?", (ident,))
+        connection.executemany("UPDATE full_suite_escalations SET woken = 1 WHERE id = :id", alerts)
 
 
 def cap_reason(cap):

@@ -34,6 +34,14 @@ class Sample:
         return {"data": deepcopy(self.data)} | self.status(now)
 
 
+def with_oldest(sample, other):
+    merged = sample | {"stale": sample["stale"] or other["stale"]}
+    if other["last_good_at"] is not None and (sample["last_good_at"] is None
+                                              or other["last_good_at"] < sample["last_good_at"]):
+        merged |= {"last_good_at": other["last_good_at"], "age_seconds": other["age_seconds"]}
+    return merged | ({"restored": True} if other.get("restored") else {})
+
+
 class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)
@@ -59,30 +67,60 @@ class ProjectPoll:
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
         self.poll_lock = Lock()
         self.state_lock = Lock()
+        self.answers = {}
+        self.snapshot_path = None
+        self.saved_at = None
+        self.save_error = None
+
+    def answer(self, name, sample):
+        cached = self.answers.get(name) if sample.last_good_at is None else None
+        return (sample, {}) if cached is None else (cached, {"restored": True})
+
+    def _selected(self):
+        selected = {}
+        for name, live in self.samples.items():
+            sample, mark = self.answer(name, live)
+            selected[name] = (replace(sample, error=live.error) if mark else sample, mark)
+        return selected
+
+    def retire(self, **samples):
+        for name, sample in samples.items():
+            if sample.last_good_at is not None:
+                self.answers.pop(name, None)
+
+    def discussion(self):
+        with self.state_lock:
+            return self.answer("comments", self.discussions)[0]
 
     def snapshot(self, now, number=None):
         with self.state_lock:
-            samples = self.samples.copy()
+            selected = self._selected()
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
-            discussions = self.discussions
+            discussions, mark = self.answer("comments", self.discussions)
+        sources = {}
+        names = selected if number is None else ("issues", "issue_details", "pulls")
+        for name in names:
+            sample, restored = selected[name]
+            if number is not None and name != "pulls" and sample.data is not None:
+                rows = sample.data
+                sample = replace(sample, data={number: rows[number]} if number in rows else {})
+            sources[name] = sample.snapshot(now) | restored
+        if sources["issues"]["data"] is not None:
+            for other in (sources["issue_details"], discussions.status(now) | mark):
+                if other.get("restored"):
+                    sources["issues"] = with_oldest(sources["issues"], other)
         if number is None:
-            return {name: sample.snapshot(now) for name, sample in samples.items()}
-        sources = {"pulls": samples["pulls"].snapshot(now)}
-        for name in ("issues", "issue_details"):
-            sample = samples[name]
-            rows = sample.data
-            if rows is not None:
-                rows = {number: rows[number]} if number in rows else {}
-            sources[name] = replace(sample, data=rows).snapshot(now)
+            comments = discussions.data if discussions.data is not None and not discussions.error else {}
+            return sources, lambda issue: comments.get(issue, [])
         if discussions.data is not None and not discussions.error:
-            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
+            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now) | mark
         return sources, observation, pending
 
     def sources(self, now):
         with self.state_lock:
-            samples = self.samples.copy()
-        return {name: sample.status(now) for name, sample in samples.items()}
+            selected = self._selected()
+        return {name: sample.status(now) | mark for name, (sample, mark) in selected.items()}
 
     def publish(self, **samples):
         with self.state_lock:

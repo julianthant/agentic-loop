@@ -4,7 +4,7 @@ import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
-import { remaining } from './lib/model.ts'
+import { openingProject, remaining } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
@@ -32,6 +32,7 @@ function Counts({ m, open }: { m: Model; open: number }) {
   )
 }
 
+const PICK = 'roadmap.project'
 const WIDE = '(min-width: 64rem)'
 function useWide() {
   const [wide, setWide] = useState(() => matchMedia(WIDE).matches)
@@ -46,14 +47,18 @@ function useWide() {
 
 export default function App() {
   const { projects, info, store, live, error, errors, samples, check } = useFeed()
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(() => localStorage.getItem(PICK))
+  const pick = (name: string) => {
+    localStorage.setItem(PICK, name)
+    setPicked(name)
+  }
   const [now, setNow] = useState(Date.now() / 1000)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 1_000)
     return () => clearInterval(timer)
   }, [])
   const wide = useWide()
-  const repo = picked && projects.includes(picked) ? picked : projects[0]
+  const repo = useMemo(() => openingProject(projects, picked, store.issues), [projects, picked, store.issues])
   const loopResult = store.loop?.result
   const rows = useMemo(() => (repo && store.issues[repo] ? withSignals(store.issues[repo], loopResult, repo) : null), [repo, store.issues, loopResult])
   const stale = repo ? staleNotes(samples[repo], store.status, repo, now) : []
@@ -78,7 +83,7 @@ export default function App() {
           <h1 className="text-[22px] font-bold tracking-[-0.015em]">Roadmap</h1>
           <nav aria-label="Projects" className="flex flex-wrap gap-1 rounded-xl border bg-card p-1">
             {projects.map((name) => (
-              <button key={name} type="button" aria-pressed={name === repo} aria-label={name} onClick={() => setPicked(name)}
+              <button key={name} type="button" aria-pressed={name === repo} aria-label={name} onClick={() => pick(name)}
                 className={cn('rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors', name === repo ? 'bg-accent text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.4)]' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground')}>
                 {name.split('/').pop()}
               </button>

@@ -210,7 +210,15 @@ decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 ## Landing and cleanup
 
 After PUSH, the loop verifies the reviewed remote head and merges the current
-base in the ticket worktree. A clean merge carries the verdict. A conflict starts
+base in the ticket worktree. Each project has one landing slot. A ticket takes it
+in one transaction before that base merge and holds it until its PR merge is
+confirmed, so a green landing run is not discarded because another ticket merged
+first. Other ready tickets wait in `push`, without an idle flag, and take the slot
+in the order they became ready to land. The slot frees when its holder leaves
+landing for a red run, a conflict, a gate or another block, or a moved head, when
+its ticket is held or blocked on tracking, and when the ticket's round ends.
+A round already in `landing` without the slot finishes as before. The base-moved
+check stays: a base that still moves under a landing sends it back to `push`. A clean merge carries the verdict. A conflict starts
 one landing coder with the pinned base, conflicting paths and saved progress.
 The coder fixes and pushes the branch, then hands it back with `fleet done`.
 The loop compares the two ranges and the resulting tree outside the project's

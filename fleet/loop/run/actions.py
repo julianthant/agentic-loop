@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
@@ -19,7 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_re
                                     replacement_lock, retire_restart_collision, saved_intent, stop_reserved_worker,
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
-from fleet.loop.run.inputs import fresh_coder_info
+from fleet.loop.run.inputs import TrackingError, fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
                                     off_loop_host, read_claim as read_claim, request_key, saved_seat as saved_seat)
@@ -332,7 +333,11 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
         raise RuntimeError("another start holds this ticket's lease; its worker was stopped or stays reserved")
     tracking.write_card(project.repository, action.issue, "agent", session.route)
     if info.status != "Active":
-        tracking.write_card(project.repository, action.issue, "status", "Active")
+        try:
+            tracking.write_card(project.repository, action.issue, "status", "Active")
+        except TrackingError as error:
+            logging.getLogger(__name__).warning("%s#%s started. Board status pending reconciliation: %s",
+                                                project.repository, action.issue, error)
 
 
 def seat_full(error):

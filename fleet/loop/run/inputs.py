@@ -104,10 +104,14 @@ class TrackingClient:
     def _apply_label_writes(self, repo, sample):
         revision = sample.get("last_good_at")
         previous, writes = self._label_writes.get(repo, (None, {}))
-        if previous is None:
+        if revision is None:
+            self._label_writes.pop(repo, None)
+        elif previous is None:
             self._label_writes[repo] = revision, writes
         elif previous != revision:
             self._label_writes[repo] = revision, {}
+            return
+        if not writes:
             return
         for row in sample["data"]:
             if change := writes.get(row["number"]):

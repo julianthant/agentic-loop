@@ -73,7 +73,6 @@ class IssueDetails:
         self._ready = {}
         self._links = {}
         self._card_revisions = {}
-        self._states = {}
 
     def refresh(self, rows, reads, requested=None, *, poll_start):
         requested = requested or {}
@@ -104,9 +103,6 @@ class IssueDetails:
                     self._ready[number] = versions[number], details
                 except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
-        moved = {number for number, row in rows.items()
-                 if number in self._states and self._states[number] != row.get("state")}
-        self._states = {number: row.get("state") for number, row in rows.items()}
         merged, links = {}, {}
         for number, (version, details) in self._ready.items():
             row = rows[number]
@@ -115,7 +111,7 @@ class IssueDetails:
             cached = self._links.get(number)
             try:
                 relations = (cached[1] if cached is not None and cached[0] == key
-                             and not self._names(cached[1], moved) else reads.issue_links(row))
+                             and not self._stale(cached[1], rows) else reads.issue_links(row))
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = error or "GitHub issue links incomplete"
                 continue
@@ -124,9 +120,11 @@ class IssueDetails:
         self._links = links
         return merged, error
 
-    def _names(self, relations, numbers):
-        return any(link["number"] in numbers
-                   and link["repository"]["nameWithOwner"].casefold() == self._repository
+    def _stale(self, relations, rows):
+        return any(link["repository"]["nameWithOwner"].casefold() == self._repository
+                   and link["number"] in rows
+                   and rows[link["number"]].get("state") in ("open", "closed")
+                   and rows[link["number"]]["state"].upper() != link["state"]
                    for link in relations["blocked_by"])
 
     def read(self, row, reads):

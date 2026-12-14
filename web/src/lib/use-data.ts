@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { readRunner } from './health.ts'
 import { apply, emptyStore, type Store } from './model.ts'
-import type { ProjectInfo } from './panels.ts'
+import { sampleMeta, type ProjectInfo, type SampleMeta } from './panels.ts'
 import { openStream, type Source } from './stream.ts'
 
 export type Feed = {
   projects: string[]; info: Record<string, ProjectInfo>; store: Store; live: boolean
-  error: string | null; errors: Record<string, string>
+  error: string | null; errors: Record<string, string>; samples: Record<string, Record<string, SampleMeta>>
   check: (kind: 'loop') => Promise<void>
 }
 
@@ -19,7 +19,7 @@ const get = async (path: string) => {
 const sampleData = (body: unknown) => (body as { data?: unknown }).data
 
 export function useFeed(): Feed {
-  const [feed, setFeed] = useState<Omit<Feed, 'check'>>({ projects: [], info: {}, store: emptyStore, live: false, error: null, errors: {} })
+  const [feed, setFeed] = useState<Omit<Feed, 'check'>>({ projects: [], info: {}, store: emptyStore, live: false, error: null, errors: {}, samples: {} })
   useEffect(() => {
     let closed = false
     const patch = (name: string, repo: string | null, data: unknown, number?: number) =>
@@ -32,7 +32,9 @@ export function useFeed(): Feed {
     const read = async (key: string, path: string, name: string, repo: string | null, sample: boolean) => {
       try {
         const body = await get(path)
-        if (!closed) patch(name, repo, sample ? sampleData(body) : body)
+        if (closed) return
+        patch(name, repo, sample ? sampleData(body) : body)
+        if (sample && repo) setFeed((last) => ({ ...last, samples: { ...last.samples, [repo]: { ...last.samples[repo], [name]: sampleMeta(body) } } }))
       } catch (e) {
         fail(key, e)
       }

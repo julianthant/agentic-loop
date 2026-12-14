@@ -115,9 +115,12 @@ class RepositoryReads:
         number = row["number"]
         return {
             "sub_issues": self._issue_links(number, "sub_issues", row.get("sub_issues_summary"), "total"),
-            "blocked_by": self._issue_links(number, "dependencies/blocked_by",
-                                            row.get("issue_dependencies_summary"), "total_blocked_by"),
+            "blocked_by": self.blockers(row),
         }
+
+    def blockers(self, row):
+        return self._issue_links(row["number"], "dependencies/blocked_by",
+                                 row.get("issue_dependencies_summary"), "total_blocked_by")
 
     def _issue_links(self, number, endpoint, summary, count):
         if isinstance(summary, dict) and type(summary.get(count)) is int and summary[count] == 0:

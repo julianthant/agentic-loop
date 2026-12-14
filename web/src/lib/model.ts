@@ -12,11 +12,13 @@ export type Lease = { role: string; stage: string; restarts: number; escalations
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
+export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null
+  waiting?: Waiting | null; signals?: string[]
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
@@ -69,6 +71,11 @@ export const awaitsOperator = (row: Row) => {
     (round.state === 'coding' && !round.blocked && round.asking == null && step && row.leases.some((lease) => lease.role === 'coder'))
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
+export function openingProject(projects: string[], saved: string | null, issues: Record<string, Row[]>) {
+  if (saved && projects.includes(saved)) return saved
+  const leases = (repo: string) => (issues[repo] ?? []).reduce((n, row) => n + row.leases.length, 0)
+  return projects.reduce<string | undefined>((best, repo) => (best === undefined || leases(repo) > leases(best) ? repo : best), undefined)
+}
 
 export function ticketOf(row: Row, now: number): Ticket {
   const lease = [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]

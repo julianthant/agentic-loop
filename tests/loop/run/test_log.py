@@ -22,7 +22,12 @@ class DecisionLogTest(LoopCase):
             (7, TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
             (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
-             "TrackingError: message omitted"),
+             "TrackingError: tracking GET issues: timed out <path>"),
+            (9, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops@example.com "
+                              "with token FAKEtokenFAKEtokenFAKEtokenFAKEtoken in term_example-pane"), True,
+             "TrackingError: tracking POST runner at <url> for <email> with token <secret> in <terminal>"),
+            (10, OSError("C:\\Users\\private\\checkout: " + "x" * 400), True,
+             "OSError: <path>: " + "x" * 192 + "..."),
         )
 
         def fail(error):
@@ -41,6 +46,32 @@ class DecisionLogTest(LoopCase):
             prefix = f"{self.project.repository}#{issue} verdict stop reviewer: failed: "
             self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
         self.assertNotIn("/private/worktree", "\n".join(lines))
+        self.assertNotIn("message omitted", "\n".join(lines))
+
+    def test_full_suite_states_keep_their_outcome_and_a_redacted_reason(self):
+        cases = (
+            ("not run abc1234: the command could not run (exit 2)",
+             "not run abc1234: the command could not run (exit 2)"),
+            ("running abc1234", "running abc1234"),
+            ("pass abc1234", "pass abc1234"),
+            ("fail abc1234", "fail abc1234"),
+            ("confirming abc1234", "confirming abc1234"),
+            ("not run abc1234: the runner host is unreachable: ssh failed for /home/private/key",
+             "not run abc1234: the runner host is unreachable: ssh failed for <path>"),
+            ("waiting: runner is still occupied by abc1234", "waiting: runner is still occupied by abc1234"),
+            ("waiting: runner host unreachable: refused at /home/private", "waiting: runner host unreachable: refused at <path>"),
+            ("waiting: the previous full-suite report is awaiting filing admission",
+             "waiting: the previous full-suite report is awaiting filing admission"),
+        )
+        log = LoopLog(self.dir)
+        record = {"repository": self.project.repository, "issue": 0, "kind": "full suite", "role": "loop"}
+        log.actions([record | {"state": state} for state, _ in cases])
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        prefix = f"{self.project.repository}#0 full suite loop: "
+        self.assertEqual(
+            [line.split(prefix, 1)[1] for line in path.read_text().splitlines()[1:]],
+            [expected for _, expected in cases],
+        )
 
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):
         cases = (

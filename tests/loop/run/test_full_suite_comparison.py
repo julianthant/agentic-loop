@@ -97,11 +97,17 @@ class FullSuiteComparisonTest(RunnerFixture):
         state = {"repo": REPO, "state": "1"}
         reason = "the full suite could not run because the runner host is unreachable"
         self.assertEqual(self.loop.tracking._send("GET", "runner", state)["breaker"], {"reason": reason})
-        self.assertIn(("call", {"args": ("terminal", "list")}), terminal.calls)
         self.assertFalse(any(fields["args"][:2] == ("terminal", "send") for method, fields in terminal.calls
                              if method == "call"))
 
         terminal.titles["coordinator"] = "orchestrator"
+        self.fresh_jobs()
+        self.assertIn("failed: RunnerWakeError: no orchestrator registered; 1 wake pending", self.check())
+        self.assertEqual(len(pending_wakes(self.project.database)), 1)
+
+        terminal.titles["coordinator"] = "hr-relay dev-auto orchestrator handoff"
+        self.register("coordinator")
+        self.fresh_jobs()
         self.check()
         self.check()
         send, = [fields["args"] for method, fields in terminal.calls
@@ -118,27 +124,33 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
 
     def test_a_delivered_wake_with_a_lost_reply_is_not_delivered_to_the_replacement(self):
-        self.assert_lost_reply_settles({"replacement": "orchestrator"})
+        self.assert_lost_reply_settles("replacement")
 
     def test_a_delivered_wake_with_a_lost_reply_is_not_resent_to_the_same_tab(self):
-        self.assert_lost_reply_settles({"coordinator": "orchestrator"})
+        self.assert_lost_reply_settles("coordinator")
 
     def test_a_delivered_wake_with_a_lost_reply_settles_even_without_a_tab(self):
-        self.assert_lost_reply_settles({})
+        self.assert_lost_reply_settles(None)
 
-    def assert_lost_reply_settles(self, next_titles):
+    def register(self, terminal):
+        self.loop.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": 0})
+
+    def fresh_jobs(self):
+        self.jobs = self.loop.jobs = Jobs()
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+
+    def assert_lost_reply_settles(self, next_terminal):
         terminal = WakeOrca(lose_reply=True)
         self.loop.orcas["local"] = terminal
         self.host.down = True
         run = self.run_until(1)
         self.check()
-        terminal.titles["coordinator"] = "orchestrator"
+        self.register("coordinator")
         self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
-        terminal.titles = next_titles
-        self.jobs = self.loop.jobs = Jobs()
-        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        self.register(next_terminal)
+        self.fresh_jobs()
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
         self.assertEqual(len(terminal.deliveries), 1)
@@ -155,14 +167,13 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.commit("another head")
         second = self.run_until(2)
         self.check()
-        terminal.titles["coordinator"] = "orchestrator"
+        self.register("coordinator")
         self.assertTrue(any("wake send failed" in state for state in self.check()))
         (_, delivered), = terminal.deliveries
         self.assertIn(second["id"], delivered)
 
-        terminal.titles = {"replacement": "orchestrator"}
-        self.jobs = self.loop.jobs = Jobs()
-        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        self.register("replacement")
+        self.fresh_jobs()
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
         target, text = terminal.deliveries[-1]

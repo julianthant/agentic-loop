@@ -41,6 +41,8 @@ class Board(FakeGh):
             return self.reply(1, {"message": "reply lost"}) if lost else reply
         self.calls.append((f"{method} {path}", body))
         if added := re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/labels", path):
+            if "labels" in self.fail:
+                return self.reply(1, {"message": "labels refused"})
             number = int(added[1])
             self.labels[number] = sorted({*self.labels.get(number, []), *body["labels"]})
             return self.reply(0, [{"name": name} for name in self.labels[number]])

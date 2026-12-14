@@ -84,7 +84,7 @@ class LaterGitHub(CommentFailureGitHub):
         return super().rest(path, etag, deadline)
 
 
-class WarmRestartTest(TestCase):
+class WarmRestartCase(TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.snapshot = self.directory / "tracking-snapshot.json"
@@ -113,6 +113,9 @@ class WarmRestartTest(TestCase):
         with urlopen(url + path, timeout=5) as reply:
             body = json.load(reply)
         return body, monotonic() - began
+
+
+class WarmRestartTest(WarmRestartCase):
     def test_restart_answers_reads_from_the_snapshot_with_its_age_and_no_github_calls(self):
         self.warm()
         github = FakeGitHub()
@@ -176,7 +179,14 @@ class WarmRestartTest(TestCase):
         def comment(field, value):
             return changed(lambda copy: copy["comments"]["data"][0][1][0].__setitem__(field, value))
 
+        link = {"number": 8, "state": "open", "repository": {"nameWithOwner": REPO}}
         cases = {
+            **{f"missing {key}": changed(lambda copy: copy["issue_details"]["data"][0][1].pop(key))
+               for key in ("parent", "sub_issues", "blocked_by")},
+            "lowercase blocker": detail("blocked_by", [link]),
+            "merged parent": detail("parent", link | {"state": "MERGED"}),
+            "invalid sub-issue": detail("sub_issues", [link | {"state": "UNKNOWN"}]),
+            "lowercase pull": detail("pull_requests", [link]),
             "missing": None,
             "corrupt": '{"version": 2, "issues": {',
             "version": json.dumps(saved | {"version": saved["version"] + 1}),

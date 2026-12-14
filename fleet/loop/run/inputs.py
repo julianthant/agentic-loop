@@ -104,7 +104,9 @@ class TrackingClient:
     def _apply_label_writes(self, repo, sample):
         revision = sample.get("last_good_at")
         previous, writes = self._label_writes.get(repo, (None, {}))
-        if revision is None or previous != revision:
+        if previous is None:
+            self._label_writes[repo] = revision, writes
+        elif previous != revision:
             self._label_writes[repo] = revision, {}
             return
         for row in sample["data"]:
@@ -123,7 +125,7 @@ class TrackingClient:
         return rows
 
     def write_labels(self, repo, number, add, remove):
-        _, writes = self._label_writes.get(repo, (None, {}))
+        _, writes = self._label_writes.setdefault(repo, (None, {}))
         update_labels(GitHub(), repo, number, add, remove)
         added, removed = writes.get(number, (set(), set()))
         writes[number] = (added - remove) | add, (removed - add) | remove

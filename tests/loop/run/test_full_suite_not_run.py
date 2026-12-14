@@ -110,11 +110,10 @@ class FullSuiteNotRunTest(RunnerFixture):
         for value in (first["sha"], second["sha"], EXIT_2):
             self.assertIn(value, alert)
 
-    def test_an_invalid_configuration_logs_its_class_and_key_but_not_the_checkout_path(self):
+    def test_an_invalid_configuration_logs_its_class_but_not_the_checkout_path(self):
         config = self.dir / "fleet.toml"
         config.write_text(config.read_text().replace("[full_suite]\n", "[full_suite]\nnot_run_escalation = 0\n"))
         LoopLog(self.dir).actions(self.suite.check(self.project))
         text = "".join(path.read_text() for path in (self.dir / "loop-logs").glob("*.log"))
-        self.assertIn(f"{REPO}#0 full suite loop: failed: ConfigError: <path>: "
-                      "'full_suite.not_run_escalation' must be a positive integer", text)
+        self.assertIn(f"{REPO}#0 full suite loop: failed: ConfigError: message omitted", text)
         self.assertNotIn(str(self.dir), text)

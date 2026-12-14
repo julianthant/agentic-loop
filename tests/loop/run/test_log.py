@@ -6,7 +6,6 @@ from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
-from fleet.orca import OrcaError
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
@@ -15,82 +14,74 @@ from tests.store.test_events import logged
 from .support import MACHINE, ROUTE, LoopCase, row
 
 
-CREDENTIAL_FORMS = ('stderr {"password":"demo42"} access_token=demo42 password="two words" '
-                    "--api-key demo42 secret: 'two words'")
-CREDENTIAL_MASKED = ('stderr {"password":<secret>} access_token=<secret> password=<secret> '
-                     "--api-key <secret> secret: <secret>")
-
-
 class DecisionLogTest(LoopCase):
     def test_failed_job_logs_the_exception_class_and_message(self):
         self.loop.log_actions = LoopLog(self.dir).actions
         self.tracking.rows = []
-        suite, wake = ("full suite", "loop"), ("runner wake", "loop")
         cases = (
-            (7, ("verdict stop", "reviewer"), TrackingError("tracking GET issues: timed out"), True,
+            (7, TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
-            (8, ("verdict stop", "reviewer"), TrackingError("tracking GET issues: timed out\n/private/worktree"),
-             False, "TrackingError: message omitted"),
-            (9, ("verdict stop", "reviewer"), TrackingError("private diagnostic"), True,
+            (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
              "TrackingError: message omitted"),
-            (10, suite, TrackingError("tracking POST runner at http://127.0.0.1:8790/api/runner for ops" + "@"
-                                      + "example.com with token FAKEtokenFAKEtokenFAKEtokenFAKEtoken in term_example-pane"),
-             True, "TrackingError: tracking POST runner at <url> for <email> with token <secret> in <terminal>"),
-            (11, suite, OSError("refused: Authorization: Bearer abc.def password=hunter2 api_key: k1"), True,
-             "OSError: refused: Authorization: Bearer <secret> password=<secret> api_key: <secret>"),
-            (12, wake, OSError("C:\\Users\\private\\checkout: " + "slow " * 80), True,
-             "OSError: " + ("<path>: " + "slow " * 80)[:200] + "..."),
-            (13, suite, TrackingError("tracking GET issues: timed out\n/private/worktree"), True,
-             "TrackingError: tracking GET issues: timed out <path>"),
-            (14, wake, OrcaError(CREDENTIAL_FORMS), True, f"OrcaError: {CREDENTIAL_MASKED}"),
         )
 
         def fail(error):
             raise error
 
-        for issue, (kind, role), error, retry, _ in cases:
-            report = {"repository": self.project.repository, "issue": issue, "kind": kind, "role": role}
-            key = (self.project.repository, kind, issue, role)
+        for issue, error, retry, _ in cases:
+            report = {"repository": self.project.repository, "issue": issue, "kind": "verdict stop", "role": "reviewer"}
+            key = (self.project.repository, "verdict stop", issue, "reviewer")
             self.assertTrue(self.jobs.submit(key, partial(fail, error), report=report, retry=retry))
             self.jobs.join(key, 5)
         self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")
         lines = path.read_text().splitlines()
-        for issue, (kind, role), _, _, expected in cases:
-            prefix = f"{self.project.repository}#{issue} {kind} {role}: failed: "
+        for issue, _, _, expected in cases:
+            prefix = f"{self.project.repository}#{issue} verdict stop reviewer: failed: "
             self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
-        for private in ("/private/worktree", "private diagnostic", "hunter2", "abc.def", "demo42", "words"):
-            self.assertNotIn(private, "\n".join(lines))
+        self.assertNotIn("/private/worktree", "\n".join(lines))
 
-    def test_full_suite_states_keep_their_outcome_and_a_redacted_reason(self):
+    def test_full_suite_lines_keep_known_safe_reasons_and_omit_everything_else(self):
+        private = ('{"password":"demo42"}', "access_token=demo42", 'password="two words"', "--api-key demo42",
+                   "Authorization: Bearer abc.def", "https://example.com/api/runner", "/private/checkout/fleet.toml",
+                   "ops" + "@" + "example.com", "term_example-pane", "tracking GET issues: private diagnostic")
+        safe = ("the runner process stopped without a result", "the command could not run (exit 2)",
+                "the command exited 3 without a valid result file", "the command exited 1 but its result lists 0 red files",
+                "the runner checkout is missing", "the runner checkout was still occupied at the deadline",
+                "the runner did not stop after its time limit", "the reservation expired before the runner started",
+                "hosts.wsl.environment must name a paired Orca environment")
         cases = (
-            ("not run abc1234: the command could not run (exit 2)",
-             "not run abc1234: the command could not run (exit 2)"),
-            ("running abc1234", "running abc1234"),
-            ("pass abc1234", "pass abc1234"),
-            ("fail abc1234", "fail abc1234"),
-            ("confirming abc1234", "confirming abc1234"),
-            ("not run abc1234: the runner host is unreachable: ssh failed for /var/private/key",
-             "not run abc1234: the runner host is unreachable: ssh failed for <path>"),
-            ("waiting: runner is still occupied by abc1234", "waiting: runner is still occupied by abc1234"),
-            ("waiting: runner host unreachable: refused at /var/private", "waiting: runner host unreachable: refused at <path>"),
-            ("waiting: the previous full-suite report is awaiting filing admission",
+            *(((kind, f"failed: OSError: {text}", "OSError"), "failed: OSError: message omitted")
+              for text in private for kind in ("full suite", "runner wake", "not-run alert", "bug filing")),
+            *((("full suite", f"not run abc1234: {text}", None), "not run abc1234") for text in private),
+            *((("full suite", f"waiting: runner host unreachable: {text}", None), "waiting: runner host unreachable")
+              for text in private),
+            *((("full suite", f"not run abc1234: {text}", None), f"not run abc1234: {text}") for text in safe),
+            *((("full suite", f"failed: OrcaError: {text}", "OrcaError"), f"failed: OrcaError: {text}") for text in safe),
+            (("full suite", "not run abc1234: the runner host is unreachable: ssh failed for /private/key", None),
+             "not run abc1234: the runner host is unreachable"),
+            (("runner wake", "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending", "RunnerWakeError"),
+             "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending"),
+            (("full suite", "failed: TrackingError: tracking GET issues: timed out", "TrackingError"),
+             "failed: TrackingError: tracking GET issues: timed out"),
+            (("full suite", "running abc1234", None), "running abc1234"),
+            (("full suite", "pass abc1234", None), "pass abc1234"),
+            (("full suite", "fail abc1234", None), "fail abc1234"),
+            (("full suite", "confirming abc1234", None), "confirming abc1234"),
+            (("full suite", "waiting: runner is still occupied by abc1234", None), "waiting: runner is still occupied"),
+            (("full suite", "waiting: the previous full-suite report is awaiting filing admission", None),
              "waiting: the previous full-suite report is awaiting filing admission"),
-            (f"waiting: runner host unreachable: {CREDENTIAL_FORMS}",
-             f"waiting: runner host unreachable: {CREDENTIAL_MASKED}"),
-            (f"not run abc1234: the runner host is unreachable: {CREDENTIAL_FORMS}",
-             f"not run abc1234: the runner host is unreachable: {CREDENTIAL_MASKED}"),
+            (("verdict stop", "not run abc1234: the command could not run (exit 2)", None), "state details omitted"),
         )
-        log = LoopLog(self.dir)
-        record = {"repository": self.project.repository, "issue": 0, "kind": "full suite", "role": "loop"}
-        log.actions([record | {"state": state} for state, _ in cases])
+        record = {"repository": self.project.repository, "issue": 0, "role": "loop"}
+        LoopLog(self.dir).actions([record | {"kind": kind, "state": state, "error_class": error_class}
+                                   for (kind, state, error_class), _ in cases])
         [path] = (self.dir / "loop-logs").glob("*.log")
-        prefix = f"{self.project.repository}#0 full suite loop: "
-        self.assertEqual(
-            [line.split(prefix, 1)[1] for line in path.read_text().splitlines()[1:]],
-            [expected for _, expected in cases],
-        )
+        lines = path.read_text().splitlines()[1:]
+        self.assertEqual([line.split(": ", 1)[1] for line in lines], [expected for _, expected in cases])
+        for text in ("demo42", "two words", "abc.def", "example.com", "/private", "term_example", "private diagnostic"):
+            self.assertNotIn(text, "\n".join(lines))
 
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):
         cases = (

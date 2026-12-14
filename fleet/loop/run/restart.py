@@ -4,12 +4,13 @@ from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.custody import exited, recover_replacement, replacement_lock, restart_request_key
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca import OrcaError
+from fleet.orca.launch import launched
 from fleet.store import lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
@@ -116,7 +117,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
 
     def stopped_first():
-        if not stop_old():
+        if not (stop_old() or proven_exit(old_orca, old)):
             raise held_predecessor(accounts, project.database, lease, request)
         return old.host == seat.host
 
@@ -135,6 +136,15 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
 
 
 STOP_UNCONFIRMED = "predecessor stop unconfirmed"
+
+
+def proven_exit(orca, old):
+    if orca is None or launched(old.dispatch):
+        return False
+    try:
+        return exited(orca, old.dispatch, old.terminal)
+    except (OSError, OrcaError):
+        return False
 
 
 def held_predecessor(accounts, database, lease, request):

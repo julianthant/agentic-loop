@@ -139,3 +139,16 @@ class BoardTest(LoopCase):
         self.check()
         self.assertEqual(self.tracking.rows[0]["card"]["status"], {"name": "Active"})
         self.assertEqual(len(self.orcas["mac"].workers), 1)
+
+    def test_a_fresh_dead_harness_reads_todo_while_an_in_flight_round_stays_active(self):
+        from .test_actions import seed_round
+
+        self.loop.paused = True
+        self.open_lease(age=60)
+        with open_project(self.project.database) as store:
+            lease, = store.list_leases()
+            store.record_harness(lease, {"liveness": "dead", "observed_at": self.clock.now - 1})
+        seed_round(self.project.database, REPO, 2, "reviewing")
+        self.tracking.rows = [row(1, "Active"), row(2, "Todo")]
+        self.check()
+        self.assertEqual([ticket["card"]["status"]["name"] for ticket in self.tracking.rows], ["Todo", "Active"])

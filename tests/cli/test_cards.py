@@ -1,11 +1,16 @@
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.github.client import GitHub
+from fleet.loop.run.inputs import TrackingClient
 from fleet.loop.run.inputs import TrackingError
+from tests.github.fake import FakeLabels
 from tests.loop.run.support import FakeTracking, MACHINE, REPO, row
+from tests.loop.run.test_sample_retry import Script, envelope
 
 
 class CardsTest(unittest.TestCase):
@@ -23,11 +28,12 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(variables, {"owner": REPO.split("/")[0], "board": 5})
         return {"owner": {"projectV2": {"field": self.field}}}
 
-    def migrate(self, tracking):
+    def migrate(self, tracking, client=None):
         out, err = StringIO(), StringIO()
         with (patch("fleet.cli.ticket.tracking", return_value=[{"repository": REPO, "board": 5, "hosts": ["build-box"]}]),
               patch("fleet.cli.cards.GitHub.graphql", side_effect=self.graphql),
-              patch("fleet.cli.cards.TrackingClient", return_value=tracking),
+              patch("fleet.cli.cards.TrackingClient", return_value=tracking) if client is None else
+              patch("fleet.cli.cards.TrackingClient", side_effect=client),
               patch("fleet.cli.cards.load_machine", return_value=MACHINE),
               redirect_stdout(out), redirect_stderr(err)):
             code = main(["cards", "migrate", "--project", REPO])
@@ -118,3 +124,25 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("option IDs", error)
         self.assertEqual(tracking.cards, [])
+
+    def test_a_fresh_dead_harness_is_not_live_unless_its_round_is_in_flight(self):
+        dead = [{"role": "coder", "harness": {"liveness": "dead", "observed_at": time.time() - 1}}]
+        rows = [row(1, "Active") | {"leases": dead}, row(2, "Todo") | {"leases": dead, "round": {"state": "reviewing"}}]
+        tracking = FakeTracking(rows)
+        self.assertEqual(self.migrate(tracking)[0], 0)
+        self.assertEqual(tracking.cards, [(1, "status", "Todo"), (2, "status", "Active")])
+
+    def test_a_second_process_reading_the_same_sample_reports_and_mutates_nothing(self):
+        ticket = row(1, "Held") | {"labels": [{"name": name} for name in ("later", "tier:normal", "kind:backend")]}
+        github = FakeLabels({1: {"later", "tier:normal", "kind:backend"}})
+
+        def client(*_):
+            return TrackingClient("http://tracking.example", opener=Script([envelope([ticket]) | {"last_good_at": 1}]))
+
+        with patch("fleet.loop.run.inputs.GitHub", side_effect=lambda: GitHub(github)):
+            code, out, err = self.migrate(None, client)
+            self.assertEqual((code, err, out), (0, "", "#1 +held -later\n"))
+            self.assertEqual(len(github.mutations), 2)
+            self.assertEqual(self.migrate(None, client), (0, "", ""))
+        self.assertEqual(len(github.mutations), 2)
+        self.assertEqual(github.labels[1], {"held", "tier:normal", "kind:backend"})

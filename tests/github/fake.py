@@ -62,3 +62,27 @@ class FakeGh:
 
     def names(self):
         return [name for name, _ in self.calls]
+
+
+class FakeLabels:
+    def __init__(self, labels):
+        self.labels = {number: set(names) for number, names in labels.items()}
+        self.mutations = []
+
+    def __call__(self, args, payload):
+        method, path = args[2], args[3]
+        parts = path.split("/")
+        if parts[3] != "issues":
+            return FakeGh.reply(0, {"name": parts[-1]})
+        number = int(parts[4])
+        if method == "GET":
+            return FakeGh.reply(0, {"labels": self.listed(number)})
+        self.mutations.append((method, path))
+        if method == "POST":
+            self.labels[number] |= set(json.loads(payload)["labels"])
+        else:
+            self.labels[number].discard(parts[-1])
+        return FakeGh.reply(0, self.listed(number))
+
+    def listed(self, number):
+        return [{"name": name} for name in sorted(self.labels[number])]

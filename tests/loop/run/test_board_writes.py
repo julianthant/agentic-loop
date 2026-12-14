@@ -68,3 +68,14 @@ class BoardWritesTest(unittest.TestCase):
             client.write_labels("org/app", 1, {"wait:host"}, {"wait:ci"})
         self.assertEqual(client.issues("org/app")[0]["labels"], [{"name": "keep", "id": 8}, {"name": "wait:host"}])
         self.assertEqual(client.issues("org/app"), [row])
+
+    def test_label_write_before_first_issue_list_survives_until_the_next_poll(self):
+        from .test_sample_retry import Script, envelope
+
+        first = envelope([{"number": 1, "labels": []}]) | {"last_good_at": 1}
+        client = TrackingClient("http://tracking.example", opener=Script([first, first, first | {"last_good_at": 2}]))
+        with patch("fleet.loop.run.inputs.update_labels"):
+            client.write_labels("org/app", 1, {"wait:ci"}, set())
+        for _ in range(2):
+            self.assertEqual(client.issues("org/app")[0]["labels"], [{"name": "wait:ci"}])
+        self.assertEqual(client.issues("org/app")[0]["labels"], [])

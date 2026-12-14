@@ -381,6 +381,13 @@ class LiveLaunchTerminalTest(GoneTerminalCase):
             with self.subTest(reason=reason):
                 self.stays(reason, **self.live)
 
+    def test_unanswered_show_with_a_moved_pane_keeps_a_launch_worker_uncertain(self):
+        self.strangers = [{"handle": "term_moved", "tabId": "tab_live", "leafId": "leaf_live"}]
+        for execution_host, reason in [(host, reason) for host in ("local", None) for reason in UNCERTAIN]:
+            self.seat(execution_host=execution_host)
+            with self.subTest(execution_host=execution_host, reason=reason):
+                self.stays(reason, side_effect=OrcaError("timed out", "runtime_timeout"))
+
     def test_live_launch_worker_with_incomplete_custody_stays_uncertain(self):
         self.seat(execution_host=None)
         for reason in UNCERTAIN:

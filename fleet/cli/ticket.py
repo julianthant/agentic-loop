@@ -7,10 +7,11 @@ from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fleet.config.machine import load_machine
 from fleet.config.project import load_project
 from fleet.github.blockers import unblock
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
+from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs, tier_kind_lines
 
 
 def add_parser(verbs):
@@ -42,6 +43,7 @@ def run(args):
         if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
             raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
                                 "in backticks, or none; move notes to the Outcome or the acceptance items")
+        check_tier_and_kind(text, load_machine()["tiers"])
         result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
@@ -56,6 +58,21 @@ def run(args):
         return 1
     print(json.dumps(result))
     return 0
+
+
+def check_tier_and_kind(text, tiers):
+    found, unread = tier_kind_lines(text)
+    if unread:
+        raise TicketRefused(f"{unread[0]!r} is not an exact 'Tier: ' or 'Kind: ' line")
+    for label, values in found.items():
+        if len(values) > 1:
+            raise TicketRefused(f"'{label}:' occurs {len(values)} times: {', '.join(map(repr, values))}")
+    for tier in found["Tier"]:
+        if tier not in tiers:
+            raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
+    for kind in found["Kind"]:
+        if kind not in ("backend", "ui"):
+            raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
 
 
 def project(name):

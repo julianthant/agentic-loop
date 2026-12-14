@@ -168,16 +168,8 @@ def _branch(body):
     return branch_name(_line(body, "Branch"))
 
 
-LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",
-                "backend": "normal", "ui": "normal", "docs": "normal"}
-
-
 def _tier_and_kind(body, tiers):
-    line = (_line(body, "Tier") or "normal").casefold()
-    parts = [part.strip() for part in line.split(",")]
-    names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
-    tier = next((name for name in names if name in tiers), line)
-    return tier, ticket_kind(body)
+    return (_line(body, "Tier") or "normal").casefold(), ticket_kind(body)
 
 
 def ticket_kind(body):

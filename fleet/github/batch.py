@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from tempfile import TemporaryDirectory
 
-from fleet.github.checkout import PINNED, git
+from fleet.github.checkout import PINNED, _credentials, git
 from fleet.github.client import GitHubError
 from fleet.store.authors import COMMIT
 
@@ -93,3 +93,22 @@ def build_batch(root, base, members):
     if _checked(root, "rev-parse", "--verify", ref) != current:
         raise GitHubError("landing branch moved during the batch build")
     return Batch(current, branch, tuple(included), tuple(conflicts))
+
+
+def _remote(root, *args):
+    code, output = git(root, *_credentials(), *PINNED, *args)
+    if code:
+        raise GitHubError(f"git {args[0]} failed: {output}")
+    return output
+
+
+def remote_batch_head(root, branch):
+    ref = f"refs/heads/{branch}"
+    rows = (line.split() for line in _remote(root, "ls-remote", "origin", ref).splitlines())
+    return next((row[0] for row in rows if len(row) == 2 and row[1] == ref and COMMIT.fullmatch(row[0])), None)
+
+
+def publish_batch(root, branch, head):
+    """Create the branch. The empty lease refuses a ref that already exists."""
+    ref = f"refs/heads/{branch}"
+    _remote(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:", "origin", f"{head}:{ref}")

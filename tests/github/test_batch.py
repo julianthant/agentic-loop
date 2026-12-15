@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import Conflict, build_batch
+from fleet.github.batch import Conflict, build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 
@@ -174,3 +174,19 @@ class BatchTest(TestCase):
         self.assertEqual(result.included, (member,))
         self.assertEqual(self.git("rev-parse", result.head + ":legacy"), self.git("rev-parse", base + ":legacy"))
         self.assertEqual(self.git("rev-parse", result.head + "^{tree}"), self.git("rev-parse", member + "^{tree}"))
+
+    def test_publish_creates_the_branch_and_refuses_an_existing_one(self):
+        remote = self.enterContext(TemporaryDirectory())
+        self.git("init", "--bare", remote)
+        self.git("remote", "add", "origin", remote)
+        branch = "landing/batch/1-a"
+        self.assertIsNone(remote_batch_head(self.root, branch))
+        publish_batch(self.root, branch, self.start)
+        self.assertEqual(remote_batch_head(self.root, branch), self.start)
+        self.assertIsNone(remote_batch_head(self.root, "1-a"))
+        with self.assertRaises(GitHubError):
+            publish_batch(self.root, branch, self.base)
+        self.assertEqual(remote_batch_head(self.root, branch), self.start)
+        self.git("remote", "set-url", "origin", remote + "/missing")
+        with self.assertRaises(GitHubError):
+            remote_batch_head(self.root, branch)

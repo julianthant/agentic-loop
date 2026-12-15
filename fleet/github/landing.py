@@ -234,6 +234,9 @@ class LandingPulls:
             raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
         return pulls[0] if pulls else None
 
+    def history(self):
+        return self.listed(FIND_PULL.replace("[OPEN]", "[OPEN, CLOSED, MERGED]"))
+
     def force_merge(self, head, before_merge):
         def current():
             pulls = self.listed(FIND_PULL.replace("[OPEN]", "[OPEN, MERGED]"))

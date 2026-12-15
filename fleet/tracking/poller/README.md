@@ -31,7 +31,10 @@ eviction, restart or a newer repository poll showing a new workflow, attempt or 
 `status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
 GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. Each
 budget's `points_last_hour_by_source` attributes the rolling-hour total to the read that spent it.
-REST 304s spend zero points. The
+REST 304s spend zero points. A read whose first GitHub connection fails, before any request is
+sent (refused connection, failed name lookup, no route), spends nothing but still
+counts as a numbered issue read. Every other failed read, including one after sending or after
+GitHub answers, spends its reserve. The
 standard interval is three seconds. It widens to twelve seconds when either budget falls below
 the floor and returns to three seconds after recovery. The poller stops sending requests for a
 depleted budget or during a shared cooldown. Each authenticated REST 304 refreshes its cached

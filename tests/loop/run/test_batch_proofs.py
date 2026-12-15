@@ -22,7 +22,7 @@ class BatchProofCase(BatchLandingCase):
         write_workflows(self.project.root, "package.yml", "docs.yml")
         self.configure(KEYS + f"landing_batch_extra_workflows = {table}\n")
 
-    def github_rest(self, method, path, fields):
+    def github_rest(self, method, path, fields=None):
         if path == f"repos/{REPO}":
             return {"default_branch": "main"}
         if path.startswith(f"repos/{REPO}/contents/.github/workflows/"):

@@ -173,7 +173,9 @@ class BatchConflictTest(BatchRunCase):
             held = self.step()
             self.assertEqual((held["stage"], held["members"]), ("admitted", batch["members"]))
             self.assertEqual(held["blockers"], ["#1 head moved or is unavailable. Rebuild before routing its conflict."])
-        with patch("fleet.loop.run.batch_landing.fresh_head", return_value="f" * 40):
+        self.command("push", "--force", "origin", f"{self.reviewed}:refs/heads/{BRANCH}")
+        with patch("fleet.loop.run.batch_landing.fresh_head",
+                   side_effect=lambda repo, branch: "f" * 40 if branch == "main" else self.remote_sha(branch)):
             self.assertIn("Base moved", self.step()["blockers"][0])
         self.open_lease(age=0)
         self.assertIn("Reserved rounds changed", self.step()["blockers"][0])

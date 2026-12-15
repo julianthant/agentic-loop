@@ -228,7 +228,7 @@ class StaleRunCacheTest(BatchProofCase):
         rerun = self.step("checking")["checks"]["package.yml"]
         self.assertEqual((rerun["id"], rerun["attempt"]), (300, 2))
         self.assertEqual(self.step("checking")["stage"], "checking")
-        self.split([self.pr_run, red], [self.pr_run, red | {"run_attempt": 2}])
+        self.split([self.pr_run, red], [self.pr_run, red | {"run_attempt": 2, "conclusion": "success"}])
         self.step("tested")
         self.merge_once()
         self.assertEqual(len(self.dispatches), 1)

@@ -70,6 +70,17 @@ class ExitedCoderRestartTest(LoopCase):
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
 
+    def test_repeated_full_seat_refusals_show_one_loop_decision_without_stopping(self):
+        self.open_lease(age=16 * 60)
+        with patch.object(self.accounts, "admit", return_value=(None, "no free sessions")):
+            self.check()
+            self.check()
+            [flag] = self.check()["decisions"]
+        self.assertEqual(flag["issue"], 1)
+        self.assertIn("no free sessions", flag["reason"])
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
+        self.assertEqual(self.orca.workers, [])
+
     def test_post_fence_refusal_surfaces_once_and_the_loop_restarts_one_coder(self):
         self.open_lease(age=16 * 60)
 

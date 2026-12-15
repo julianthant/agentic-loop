@@ -180,3 +180,35 @@ class FreshBudgetTest(TestCase):
         self.assertIs(quota.request("graphql", "issue_on_demand", lambda: reply), reply)
         self.now = 500
         self.assertIs(quota.request("graphql", "card_field", lambda: reply), reply)
+
+    def test_rolling_points_distinguish_cold_fresh_card_and_retry_callers(self):
+        from urllib.request import urlopen
+
+        from fleet.github.cards import CardWriter
+
+        poller = self.tracking.poller
+        self.tracking.card_writer = CardWriter(poller.card_field, self.github.graphql)
+        self.assertEqual(self.request(self.path.split("&fresh")[0])[0], 200)
+        client = TrackingClient(self.url)
+        decision_issue(client, self.repo, 7)
+        client.write_card(self.repo, 7, "stage", "Coding")
+        attempts = []
+
+        def lose_first_reply(request, timeout):
+            attempts.append(request.full_url)
+            if len(attempts) == 1:
+                raise TimeoutError("lost reply")
+            return urlopen(request, timeout=timeout)
+
+        with patch("fleet.loop.run.inputs.sleep"):
+            TrackingClient(self.url, opener=lose_first_reply).write_card(self.repo, 7, "stage", "Coding")
+
+        def points():
+            return self.request("/api/status")[1]["graphql"]["demand_points_last_hour"]
+
+        self.assertEqual(points(), {
+            "issue_on_demand": {"issues": {"cold_restart": 2}, "loop": {"fresh_read": 2, "card_write": 2, "retry": 2}},
+            "card_field": {"loop": {"card_write": 1, "retry": 1}},
+        })
+        self.now += 3600
+        self.assertEqual(points(), {})

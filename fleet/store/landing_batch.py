@@ -1,6 +1,10 @@
 import json
+import sqlite3
+from contextlib import closing
 
 from .authors import COMMIT, NOW
+from .database import connect
+from .errors import StoreError
 
 BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
@@ -87,3 +91,28 @@ class LandingBatches:
             self._connection.execute("DELETE FROM landing_slot WHERE repository = '' AND issue = ?",
                                      (-current["generation"],))
             return True
+
+
+def landing_status(path):
+    view = dict(generation=None, stage="empty", members=[], blockers=[], run=None)
+    try:
+        if not path.exists():
+            return view
+        with closing(connect(path, read_only=True)) as db:
+            db.execute("BEGIN")
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "landing_slot" not in tables:
+                return view
+            owner = db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1").fetchone()
+            if owner is None:
+                return view
+            repo, issue = owner
+            if repo:
+                return dict(view, stage="serial", repository=repo, members=[{"issue": issue}])
+            if "landing_batches" in tables:
+                batch = unpack(db.execute(ACTIVE).fetchone())
+                if batch:
+                    return batch
+            return dict(view, stage="interrupted", generation=-issue, blockers=["missing batch record"])
+    except (sqlite3.Error, ValueError, OSError) as error:
+        raise StoreError(f"Cannot read landing status: {error}") from error

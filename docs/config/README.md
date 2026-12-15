@@ -262,6 +262,11 @@ checks began. Fleet reads the jobs, then confirms that the run and every member 
 A failed required check from another pull request workflow follows the same rules at `tested`,
 even while GitHub reports the PR as blocked.
 
+Fleet acts only when no required check is still running and every failed or cancelled one
+matches a current, completed red run with a matching job. Every failed job in those runs
+needs named, completed failed steps or a proven timeout. One gap holds the whole batch: no
+split, return, repair record or rerun.
+
 - With two or more members, Fleet splits the batch into two halves in the same order. The
   left half is the larger one when the count is odd. Both halves are saved with the old generation
   and the slot passes straight to the left half. The right half waits in `pending_halves` and is
@@ -278,7 +283,7 @@ even while GitHub reports the PR as blocked.
   `allow_ci_rerun = false` turns this off.
 - When the validation step of `PR metadata` failed and no other check did, correct the batch
   PR's title or body. The batch keeps its members and waits for a new pull request run, even if
-  other jobs stopped at setup. A rerun of the old run does not count.
+  other jobs were proven to stop at setup. A rerun of the old run does not count.
 
 Any other result holds the batch with its members: cancelled or stale runs, missing jobs,
 and failures without a named job and check step. Rerun or resolve the run on GitHub and Fleet reads the new

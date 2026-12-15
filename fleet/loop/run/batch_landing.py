@@ -174,7 +174,8 @@ def open_pull(loop, project, store, batch, config):
 
 
 def watch(loop, project, store, batch, config):
-    found = LandingPulls(batch["repository"], batch["branch"], project.base_branch).history()
+    pulls = LandingPulls(batch["repository"], batch["branch"], project.base_branch)
+    found = pulls.history()
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
     runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
@@ -191,34 +192,54 @@ def watch(loop, project, store, batch, config):
     elif sample["conclusion"] == "success":
         store.update_batch(batch, stage="tested", blockers=[])
     else:
-        resolve(loop, project, store, batch, config, [sample])
+        resolve(loop, project, store, batch, config, pulls, found[0], [sample])
 
 
 def ended(sample):
     return f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}."
 
 
-def resolve(loop, project, store, batch, config, samples):
-    repo, head = batch["repository"], batch["built_head"]
-    if any(sample["conclusion"] not in RED for sample in samples):
-        return block(store, batch, *map(ended, samples))
-    jobs = {sample["id"]: loop.tracking.jobs(repo, sample["id"]) for sample in samples}
-    runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
-    if any(select_run(runs.values(), batch, project.base_branch, workflow=sample["workflow"]) != sample
-           for sample in samples):
-        return block(store, batch, "The batch run changed while Fleet read its jobs.")
+def read_jobs(loop, batch, samples):
+    jobs = {sample["id"]: loop.tracking.jobs(batch["repository"], sample["id"]) for sample in samples}
     found = {sample["id"]: classify(sample, jobs[sample["id"]], rounds.METADATA_CHECK) for sample in samples}
+    return jobs, found, [ended(sample) for sample in samples if found[sample["id"]] == "unclear"]
+
+
+def resolve(loop, project, store, batch, config, pulls, pull, samples):
+    """Act on a red batch only when every failed required check has complete, current evidence."""
+    repo, head, base = batch["repository"], batch["built_head"], project.base_branch
+
+    def read_runs():
+        return {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
+
+    jobs, found, unclear = read_jobs(loop, batch, samples)
+    if unclear:
+        return block(store, batch, *unclear)
+    pending, rows = pulls.required_checks(pull)
+    if pending:
+        return block(store, batch, "Fleet waits for the running required checks before it acts on the red batch.")
+    rows = [dict(row, id=metadata.run_id(row)) for row in rows]
+    required, unresolved = red_runs(batch, base, read_runs(), rows)
+    more = [sample for sample in required if sample["id"] not in jobs]
+    more_jobs, more_found, unclear = read_jobs(loop, batch, more)
+    samples, jobs, found = [*samples, *more], jobs | more_jobs, found | more_found
+    if not unclear:
+        unresolved += unproven(rows, jobs)
+    if unclear or unresolved:
+        return block(store, batch, *unclear, *(f"Required check {row['name']} lacks complete evidence from a current run."
+                                               for row in unresolved))
+    runs = read_runs()
+    if not samples or any(select_run(runs.values(), batch, base, workflow=sample["workflow"]) != sample
+                          for sample in samples):
+        return block(store, batch, "The batch checks changed while Fleet read their jobs.")
     if red := [sample for sample in samples if found[sample["id"]] == "check"]:
         return isolate(loop, project, store, batch, [(runs[sample["id"]], jobs[sample["id"]]) for sample in red])
-    if repair := [sample["id"] for sample in samples if found[sample["id"]] == "metadata"]:
-        known = batch["receipts"].get("metadata_runs", [])
+    known = batch["receipts"].get("metadata_runs", [])
+    if repair := [sample["id"] for sample in samples if found[sample["id"]] == "metadata" or sample["id"] in known]:
         if set(repair) - set(known):
             batch = store.update_batch(batch, receipts=batch["receipts"] | {"metadata_runs": sorted({*known, *repair})})
         return batch and block(store, batch, METADATA_WAIT)
-    for sample in samples:
-        if found[sample["id"]] == "infrastructure":
-            return rerun(project, store, batch, config, sample)
-    block(store, batch, *map(ended, samples))
+    rerun(project, store, batch, config, samples[0])
 
 
 def rerun(project, store, batch, config, sample):
@@ -293,8 +314,9 @@ def merge(loop, project, store, batch, config):
         if guard(project, store, batch, operation={"ready": pull["number"]}):
             pulls.cli("ready", pull["number"])
         return
-    if failed := required_failures(loop, project, batch, pulls, pull):
-        return resolve(loop, project, store, batch, config, failed)
+    pending, rows = pulls.required_checks(pull)
+    if not pending and any(row["bucket"] in ("fail", "cancel") for row in rows):
+        return resolve(loop, project, store, batch, config, pulls, pull, [])
     if pull["mergeable"] != "MERGEABLE" or pull["mergeStateStatus"] != "CLEAN":
         return block(store, batch, "The batch pull is not mergeable.")
     tree = batch_tree(project.root, batch)
@@ -304,14 +326,6 @@ def merge(loop, project, store, batch, config):
         submit(loop, project, store, batch, config, pulls, pull, tree)
     except UNAVAILABLE:
         block(store, batch, "Final batch proof unavailable.")
-
-
-def required_failures(loop, project, batch, pulls, pull):
-    pending, rows = pulls.required_checks(pull)
-    if pending or all(row["bucket"] != "fail" for row in rows):
-        return []
-    runs = {run["id"]: run for run in loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()}
-    return red_runs(batch, project.base_branch, runs, [dict(row, id=metadata.run_id(row)) for row in rows])
 
 
 def submit(loop, project, store, batch, config, pulls, pull, tree):

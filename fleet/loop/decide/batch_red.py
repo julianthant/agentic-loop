@@ -15,7 +15,9 @@ def failure_kind(job):
         return "unclear"
     checks = [step for step in steps if not before_check(step)]
     failed = [step for step in steps if step.get("conclusion") in RED]
-    if any(step in checks and step.get("status") == "completed" for step in failed):
+    if any(step.get("status") != "completed" for step in failed):
+        return "unclear"
+    if any(step in checks for step in failed):
         return "check"
     if not checks:
         proven = failed and all(INFRASTRUCTURE.fullmatch(step["name"]) for step in failed)
@@ -31,7 +33,8 @@ def identified(row):
 def current(job, run):
     attempt = job.get("run_attempt")
     return (identified(job) and job.get("run_id") == run["id"] and job.get("head_sha") == run["head"]
-            and job.get("status") == "completed" and type(attempt) is int
+            and job.get("status") == "completed" and job.get("conclusion") in RED | PASSED | {"cancelled"}
+            and type(attempt) is int
             and (attempt == run["attempt"] or attempt < run["attempt"] and job.get("conclusion") in PASSED))
 
 
@@ -40,23 +43,34 @@ def classify(run, jobs, metadata_check):
     if run["conclusion"] not in RED or not all(current(job, run) for job in jobs):
         return "unclear"
     failed = [(job["name"] == metadata_check, failure_kind(job)) for job in jobs if job.get("conclusion") in RED]
+    if not failed or any(kind == "unclear" for _, kind in failed):
+        return "unclear"
     if (False, "check") in failed:
         return "check"
     if (True, "check") in failed:
         return "metadata"
-    return "infrastructure" if {kind for _, kind in failed} == {"infrastructure"} else "unclear"
+    return "infrastructure"
 
 
 def red_runs(batch, base_branch, runs, rows):
-    found = {}
+    """Match every failed required row to its current red run. Return the rows without one."""
+    found, unresolved = {}, []
     for row in rows:
-        run = runs.get(row["id"])
-        if row["bucket"] != "fail" or not run:
+        if row["bucket"] not in ("fail", "cancel"):
             continue
-        latest = select_run(runs.values(), batch, base_branch, workflow=Path(run["path"]).name)
+        run = runs.get(row["id"])
+        latest = run and select_run(runs.values(), batch, base_branch, workflow=Path(run.get("path") or "").name)
         if latest and latest["id"] == run["id"] and latest["status"] == "completed" and latest["conclusion"] in RED:
             found[latest["id"]] = latest
-    return list(found.values())
+        else:
+            unresolved.append(row)
+    return list(found.values()), unresolved
+
+
+def unproven(rows, jobs):
+    expected = {"fail": RED, "cancel": {"cancelled"}}
+    return [row for row in rows if row["bucket"] in expected and row["id"] in jobs and not any(
+        job["name"] == row["name"] and job["conclusion"] in expected[row["bucket"]] for job in jobs[row["id"]])]
 
 
 def halves(members):

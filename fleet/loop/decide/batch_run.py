@@ -72,6 +72,10 @@ def pull_problem(pulls, batch, base_branch):
 
 
 def select_run(runs, batch, base_branch, *, workflow=None, event="pull_request"):
+    return max(matching_runs(runs, batch, base_branch, workflow=workflow, event=event), key=order, default=None)
+
+
+def matching_runs(runs, batch, base_branch, *, workflow=None, event="pull_request"):
     workflow = workflow or batch["workflow"]
 
     def repository(run, key):
@@ -85,10 +89,9 @@ def select_run(runs, batch, base_branch, *, workflow=None, event="pull_request")
                 and (event == "workflow_dispatch" or any(pull.get("number") == batch["pull"]["number"]
                         and (pull.get("base") or {}).get("ref") == base_branch for pull in run.get("pull_requests") or [])))
 
-    found = [dict(id=run["id"], number=run["run_number"], attempt=run["run_attempt"], workflow=workflow,
-                  event=run["event"], head=run["head_sha"], status=run.get("status"), conclusion=run.get("conclusion"))
-             for run in runs if intended(run)]
-    return max(found, key=order, default=None)
+    return [dict(id=run["id"], number=run["run_number"], attempt=run["run_attempt"], workflow=workflow,
+                 event=run["event"], head=run["head_sha"], status=run.get("status"), conclusion=run.get("conclusion"))
+            for run in runs if intended(run)]
 
 
 def order(run):
@@ -109,10 +112,11 @@ def proofs_pass(batch, base_branch, runs, contexts, rows, extras):
         latest = select_run(runs.values(), batch, base_branch, workflow=Path(run["path"]).name)
         if not green(latest) or latest["id"] != row["id"]:
             return False
-    if not isinstance(extras, list) or not set(extras).issubset(batch["checks"]):
+    if not isinstance(extras, list) or set(extras) != set(batch["checks"]):
         return False
     for workflow, pin in batch["checks"].items():
-        if not workflow or any(type(pin[key]) is not int or pin[key] <= 0 for key in ("id", "attempt")):
+        if (not workflow or pin.get("ref") != batch["branch"] or not isinstance(pin.get("key"), str) or not pin["key"]
+                or any(type(pin[key]) is not int or pin[key] <= 0 for key in ("id", "attempt"))):
             return False
         extra = select_run(runs.values(), batch, base_branch, workflow=workflow, event="workflow_dispatch")
         if not green(extra) or (extra["id"], extra["attempt"]) != (pin["id"], pin["attempt"]):

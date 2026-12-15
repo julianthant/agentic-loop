@@ -3,7 +3,11 @@ from unittest.mock import patch
 from fleet.github.client import GitHubError
 from fleet.loop.run import closed
 
-from .test_batch_landing import BatchLandingCase
+from tests.config import write_workflows
+
+from .test_batch_landing import PREFIX, BatchLandingCase
+
+KEY = "k" * 32
 
 
 class BatchSettleTest(BatchLandingCase):
@@ -23,18 +27,39 @@ class BatchSettleTest(BatchLandingCase):
 
     def test_rechecks_admission_required_pr_checks_and_extra_attempt(self):
         batch = self.tested()
-        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml")
+        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml",
+                               display_title=f"Package proof {KEY}")
         self.tracking.workflow_runs["202"] = extra
-        self.store.update_batch(batch, checks={"package.yml": {"id": 202, "attempt": 1}})
+        self.require_package_proof()
+        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "key": KEY, "id": 202, "attempt": 1}})
         for data, change in ((self.row, {"labels": [{"name": "held"}]}), (self.required, {"bucket": "fail"}),
                              (self.required, {"name": "other"}), (self.required, {"link": "/actions/runs/202/job/2"}),
-                             (extra, {"head_sha": self.base}), (extra, {"run_attempt": 2}),
-                             (extra, {"conclusion": "cancelled"})):
+                             (extra, {"head_sha": self.base}), (extra, {"conclusion": "cancelled"})):
             with self.subTest(change=change), patch.dict(data, change):
                 self.assertTrue(self.step()["blockers"])
                 self.cli.assert_not_called()
         self.assertEqual(self.step()["stage"], "merging")
         self.cli.assert_called_once_with("merge", 40, "--merge", "--match-head-commit", batch["built_head"])
+
+    def require_package_proof(self):
+        write_workflows(self.project.root, "package.yml")
+        self.configure(f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "batch.yml"\n'
+                       'landing_batch_extra_workflows = { "package.yml" = ["task.txt"] }\n')
+
+    def test_newer_extra_attempt_returns_to_checking_and_cannot_use_the_pinned_green(self):
+        batch = self.tested()
+        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml",
+                               display_title=f"Package proof {KEY}")
+        self.tracking.workflow_runs["202"] = extra
+        self.require_package_proof()
+        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "key": KEY, "id": 202, "attempt": 1}})
+        extra.update(run_attempt=2, status="in_progress", conclusion=None)
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["attempt"], 1)
+        self.cli.assert_not_called()
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["attempt"], 2)
+        extra.update(status="completed", conclusion="success")
+        self.step("tested")
+        self.assertEqual(self.step()["stage"], "merging")
 
     def test_base_movement_discards_run_and_rebuilds_in_new_generation(self):
         old = self.tested()
@@ -160,9 +185,8 @@ class BatchSettleTest(BatchLandingCase):
         self.assertEqual(self.cli.call_count, 2)
         self.batch_pulls[0]["isDraft"] = False
         self.step("tested")
-        path = self.project.root / "fleet.toml"
-        path.write_text('landing_batch_extra_workflows = ["package.yml"]\n' + path.read_text())
-        self.assertTrue(self.step()["blockers"])
+        self.require_package_proof()
+        self.assertEqual(self.step("checking")["checks"], {})
         self.assertEqual([c.args for c in self.cli.call_args_list], [("ready", 40)] * 2)
 
     def test_lost_issue_close_reply_reconciles_without_a_duplicate_close(self):

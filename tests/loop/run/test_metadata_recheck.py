@@ -45,7 +45,7 @@ class MetadataCase(LandingCase):
         self.metadata_required.return_value = True
         self.required = []
         self.gh = self.enterContext(patch("fleet.github.landing.gh", side_effect=self.run_gh))
-        self.poller.commit_runs = lambda repo, sha, deadline: {"data": {}, "stale": False, "error": None}
+        self.poller.commit_runs = lambda repo, sha, deadline, *, resume=False, refresh=False: {"data": {}, "stale": False, "error": None}
         self.jobs_read([job()])
         self.reruns = self.enterContext(patch("fleet.github.client.GitHub.rerun_job", create=True))
         self.compares = []

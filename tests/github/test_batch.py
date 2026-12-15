@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import Conflict, build_batch, contributors, publish_batch, remote_batch_head
+from fleet.github.batch import Conflict, build_batch, contributors, proof_paths, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit
@@ -254,3 +254,59 @@ class BatchTest(TestCase):
         self.assertFalse(landing.equivalent(reviewed, split, head, [], pathless=True))
         with self.assertRaisesRegex(GitHubError, "could not preview the landing merge"):
             landing.equivalent(reviewed, split, head, [])
+
+class ProofPathsTest(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        for args in (("init", "-b", "main"), ("config", "user.name", "Fleet Tests"), ("config", "user.email", "fleet@localhost")):
+            self.git(*args)
+        (self.root / "packages").mkdir()
+        (self.root / "packages" / "core.py").write_text("core\n")
+        (self.root / "notes.txt").write_text("notes\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def git(self, *args):
+        code, output = git(self.root, *args)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def change(self, *args):
+        self.git("switch", "--detach", self.base)
+        self.git(*args)
+        self.git("commit", "-m", " ".join(args))
+        return self.git("rev-parse", "HEAD")
+
+    def test_renames_deletes_and_edits_select_by_either_side_of_the_complete_diff(self):
+        extras = {"package.yml": ["packages/**"], "docs.yml": ["docs/**"]}
+        self.git("config", "diff.renames", "copies")
+        for args in (("mv", "packages/core.py", "core.py"), ("rm", "packages/core.py")):
+            with self.subTest(args=args):
+                head = self.change(*args)
+                changed, matches = proof_paths(self.root, self.base, head, extras)
+                self.assertIn("packages/core.py", changed)
+                self.assertEqual((bool(matches["package.yml"]), matches["docs.yml"]), (True, []))
+        head = self.change("mv", "notes.txt", "packages/notes.txt")
+        changed, matches = proof_paths(self.root, self.base, head, extras)
+        self.assertEqual(sorted(changed), ["notes.txt", "packages/notes.txt"])
+        self.assertEqual(matches["package.yml"], ["packages/notes.txt"])
+        head = self.change("mv", "notes.txt", "other.txt")
+        self.assertEqual(proof_paths(self.root, self.base, head, extras)[1], {"package.yml": [], "docs.yml": []})
+
+    def test_a_changed_gitlink_selects_its_proof_even_when_the_repository_ignores_submodules(self):
+        self.git("config", "diff.ignoreSubmodules", "all")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},packages/vendor")
+        self.git("commit", "-m", "add gitlink")
+        base = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--cacheinfo", f"160000,{'2' * 40},packages/vendor")
+        (self.root / "notes.txt").write_text("edited\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "-m", "move gitlink and edit notes")
+        changed, matches = proof_paths(self.root, base, self.git("rev-parse", "HEAD"), {"package.yml": ["packages/**"]})
+        self.assertEqual(sorted(changed), ["notes.txt", "packages/vendor"])
+        self.assertEqual(matches, {"package.yml": ["packages/vendor"]})
+
+    def test_unreadable_commits_fail_closed(self):
+        with self.assertRaises(GitHubError):
+            proof_paths(self.root, self.base, "f" * 40, {"package.yml": ["packages/**"]})

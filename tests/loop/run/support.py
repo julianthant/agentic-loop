@@ -80,6 +80,9 @@ class FakeTracking:
     def runs(self, repo):
         return self.workflow_runs
 
+    def fresh_runs(self, repo, sha):
+        return self.commit_runs(repo, sha)
+
     def task_workflow(self, repo):
         return "ci.yml"
 

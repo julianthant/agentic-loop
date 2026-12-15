@@ -84,8 +84,7 @@ lease. A round parked for an operator decision keeps its existing reason.
 
 ## Resource custody
 
-Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true` or `quiet_start = "release"`. Omit the setting or use `false` to allow starts.
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase

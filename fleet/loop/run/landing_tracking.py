@@ -49,6 +49,8 @@ def landing_runs(loop, state):
     sample = rounds.latest_run(runs, state, workflow)
     if not sample and not metadata.carried_ci(state):
         loop.missing_landing_ci[state.key] = state.head_sha
+    else:
+        loop.missing_landing_ci.pop(state.key, None)
     return workflow, runs, sample
 
 

@@ -187,8 +187,9 @@ def base_head(project):
 
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
-    loop.missing_landing_ci.pop(state.key, None)
     pull = pulls.find()
+    if pull and pull["autoMergeRequest"]:
+        loop.missing_landing_ci.pop(state.key, None)
     if prepared := metadata.correction(state):
         if (not pull or pull["number"] not in prepared["pulls"] or pull["baseRefName"] != prepared["base"]
                 or pull["headRefName"] != state.branch):

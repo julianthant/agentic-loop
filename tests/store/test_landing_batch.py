@@ -51,6 +51,7 @@ class LandingBatchTest(unittest.TestCase):
         with open_project(self.path) as store, store._connection as db:
             db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 1, 'push', ?, 'task/1', '/w', "
                        "0, 'normal', 1, 'mac', 'd', 't', NULL)", (REPO, "1" * 40))
+            db.commit()
             current = store.ticket_round(REPO, 1)
             self.assertTrue(store.take_landing_slot(current))
             db.execute("DROP TABLE IF EXISTS landing_batches")

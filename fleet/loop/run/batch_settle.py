@@ -8,6 +8,7 @@ from fleet.github.batch import contains_member, remote_batch_head, verified_merg
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_run import identity, label
+from fleet.loop.run._receipt import settle_merged
 from fleet.loop.run.batch_admission import UNAVAILABLE
 from fleet.loop.run.landing_tracking import fresh_issue
 from fleet.loop.run.settlement import fresh_head
@@ -53,16 +54,24 @@ def settle(loop, project, store, batch, member, status):
     if remote not in (None, head) or not contains_member(project.root, head, sha):
         return save(store, batch, member, "quarantined")
     state = store.ticket_round(repo, issue) if issue is not None else None
+    if issue is not None:
+        if state and (state.branch != branch or state.head_sha and state.head_sha != head):
+            return save(store, batch, member, "quarantined")
+        if store.pending_control(issue) or any(lease.issue == issue for lease in store.list_leases()):
+            return batch
+        if state and (state.blocked or state.state not in ("push", "landing") or not state.head_sha
+                      or not store.owns_member(state, member["pull"])):
+            return batch
     if status != "cleanup":
         pulls = LandingPulls(repo, branch, project.base_branch)
         pull = member_pull(pulls, member)
-        if not pull or (pull["state"] == "OPEN" and remote != head):
+        if not pull:
             return save(store, batch, member, "quarantined")
-        if issue is not None:
-            if (not state or (state.branch, state.head_sha, state.updated_at) != (branch, head, member["ready_at"])
-                    or not store.owns_member(state, member["pull"])):
-                return save(store, batch, member, "quarantined")
-        elif not store.unowned_pull(member):
+        if pull["state"] == "OPEN" and remote != head:
+            return batch
+        if issue is not None and not state and fresh_issue(loop.tracking, repo, issue)["state"] != "closed":
+            return batch
+        if issue is None and not store.unowned_pull(member):
             return save(store, batch, member, "quarantined")
         if store.landing_batch() != batch:
             return
@@ -74,7 +83,7 @@ def settle(loop, project, store, batch, member, status):
         if issue is None:
             return save(store, batch, member, "done")
         row = fresh_issue(loop.tracking, repo, issue)
-        if row["state"] == "open":
+        if state and row["state"] == "open":
             pulls.close("issues", issue)
             row = fresh_issue(loop.tracking, repo, issue)
         if row["state"] != "closed" or not row.get("card"):
@@ -84,12 +93,13 @@ def settle(loop, project, store, batch, member, status):
         if row["state"] != "closed" or any(finish_card_changes(row.get("card"))):
             raise GitHubError("ticket card unconfirmed")
         with store._transaction(immediate=True):
-            if store.landing_batch() != batch or not store.owns_member(state, member["pull"]):
-                return
-            if not store.settle_merged(state, batch["pull"]["number"]):
-                return
+            if store.landing_batch() != batch or store.ticket_round(repo, issue) != state:
+                return batch
+            if state and (not store.owns_member(state, member["pull"])
+                          or not settle_merged(store, state, batch["pull"])):
+                return batch
             batch = save(store, batch, member, "cleanup")
-    if (not batch or store.landing_batch() != batch or store.ticket_round(repo, issue)
+    if (not batch or store.landing_batch() != batch or store.ticket_round(repo, issue) or store.pending_control(issue)
             or any(lease.issue == issue for lease in store.list_leases())):
         return batch
     results = remove_rows(project, issue, lambda row: (branch, head), loop.orcas, loop._down(), act=True, exact=True)

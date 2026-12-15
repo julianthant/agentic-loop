@@ -201,11 +201,7 @@ verdict once: FIX starts a coder round in the same worktree with `progress.md` a
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.
 
-Every routing step reads the task branch head from GitHub first: reviewer
-admission and replacement, binding a reviewer after a slow start, UI clearance,
-consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
-round. An unavailable head defers the step. A moved head holds the round with one
-decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
@@ -220,17 +216,20 @@ The loop opens or updates the draft PR with the saved body and closing keyword b
 base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
+### Operator approval before auto-merge
+
+Set `operator_approval_paths = [".github/", "scripts/ci/", "scripts/test/ci-files.ts"]` at the top level of `fleet.toml`. Paths are literal and repository-relative. Omit the setting or use an empty list to leave landing unchanged.
+If the PR changes a listed file or directory, Fleet keeps it in draft, shows `waiting: operator approval` on the round and raises one decision. Fleet rechecks automatically.
+An owner, member or collaborator records approval on the issue with `Ruling: operator approved <sha>.` on the first line. Use the landing SHA or a unique prefix of at least seven hex digits.
+Approval of an earlier head carries only for a byte-identical protected diff. Fleet compares each head against its merge base with the landing base using paths, modes and full old and new Git object IDs. Changes elsewhere do not invalidate approval.
+
 ### Same-head PR metadata recheck
 
-In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
-if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
-Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red. Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
 ### Failed metadata during landing
 
-A failed required `PR metadata` check on the landing head opens a counted landing round with
-the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
-GitHub decides whether the check passes, including after partial reruns.
+A failed required `PR metadata` check on the landing head opens a counted landing round with the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress. GitHub decides whether the check passes, including after partial reruns.
 
 Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
 Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.

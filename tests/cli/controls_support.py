@@ -63,7 +63,8 @@ class ProvableOrca(FakeOrca):
             return super().call(*args, **_)
         if args[:2] == ("terminal", "list"):
             return {"terminals": [{"handle": worker["terminal"], "recordedPaneKey": "pane-1", "executionHostId": "host-a"}
-                                  for worker in self.workers if worker["state"] == "ready"]}
+                                  for worker in self.workers if worker["state"] == "ready"],
+                    "hostScope": {"hostIds": ["host-a"]}}
         if args[:2] != ("terminal", "close"):
             raise AttributeError("call")
         for worker in self.workers:

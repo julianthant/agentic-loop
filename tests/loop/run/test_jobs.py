@@ -59,15 +59,20 @@ class JobsJoinTest(unittest.TestCase):
         self.assertTrue(jobs.submit(card, lambda: None))
         jobs.wait(5)
 
-    def test_card_failure_skips_next_minute_without_holding_unrelated_cards(self):
+    def test_card_failure_backs_off_exponentially_without_holding_unrelated_cards(self):
         now = 0
         jobs = Jobs(lambda: now)
         key = ("one", "card", 7, "coder", 0)
         jobs.submit(key, lambda: 1 / 0)
         jobs.wait(5)
-        now += 60
+        now += 59
         self.assertFalse(jobs.submit(key, lambda: None))
         self.assertTrue(jobs.submit(("one", "board", 8), lambda: None))
+        now += 1
+        self.assertTrue(jobs.submit(key, lambda: 1 / 0))
+        jobs.wait(5)
+        now += 60
+        self.assertFalse(jobs.submit(key, lambda: None))
         now += 60
         self.assertTrue(jobs.submit(key, lambda: None))
         jobs.wait(5)

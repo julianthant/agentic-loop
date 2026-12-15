@@ -93,6 +93,40 @@ class QuotaFailureTest(unittest.TestCase):
                 self.assertEqual(quota.status()["rest"]["points_last_hour"], 2)
                 self.assertEqual(quota.status()["rest"]["available"], 3)
 
+    @patch("fleet.tracking.poller.transport.build_opener")
+    def test_a_body_read_that_fails_after_github_answered_is_charged(self, build_opener):
+        def answer(code, location=None):
+            response = MagicMock(code=code)
+            response.__enter__.return_value = response
+            response.headers = Message()
+            if location:
+                response.headers["Location"] = location
+            down = OSError(errno.ENETDOWN, "Network is down")
+            response.read.side_effect = down
+            response.read1.side_effect = down
+            return response
+
+        log = "https://pipelines.actions.githubusercontent.com/log"
+        cases = (
+            ("rest", 1, [answer(200)], lambda transport: transport.rest("/repos/a/b/issues", None)),
+            ("graphql", 10, [answer(200)], lambda transport: transport.graphql("query", {})),
+            ("rest", 1, [answer(200)], lambda transport: transport.job_log("/repos/a/b/actions/jobs/1/logs")),
+            ("rest", 1, [answer(404)], lambda transport: transport.artifact("/repos/a/b/actions/artifacts/1/zip")),
+            ("rest", 1, [answer(302, log), answer(200)],
+             lambda transport: transport.job_log("/repos/a/b/actions/jobs/1/logs")),
+            ("rest", 1, [answer(302, log), answer(200)],
+             lambda transport: transport.artifact("/repos/a/b/actions/artifacts/1/zip")),
+        )
+        for index, (name, points, responses, read) in enumerate(cases):
+            with self.subTest(case=index):
+                build_opener.return_value.open.side_effect = responses
+                quota = Quota(self.clock, {"rest": 5, "graphql": 50}, 0)
+                transport = GitHubTransport("fixture-token")
+                with self.assertRaises(OSError) as raised:
+                    quota.request(name, "reads", lambda: read(transport))
+                self.assertEqual(raised.exception.errno, errno.ENETDOWN)
+                self.assertEqual(quota.status()[name]["points_last_hour"], points)
+
     def test_a_refused_numbered_issue_read_counts_once_without_points_for_an_hour(self):
         issue = ("loop", "team/project#7")
         with self.assertRaises(URLError):

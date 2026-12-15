@@ -165,7 +165,7 @@ class FreshBudgetTest(TestCase):
         self.assertEqual(decision_issue(TrackingClient(self.url), self.repo, 9)["body"], "Old issue")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}, {"ids": ["old"]}])
         self.now += 3600
-        self.assertEqual(self.request(path, {"field": "stage", "value": "Coding"})[0], 200)
+        self.assertEqual(poller.card_field("card", "Agent state").status, 200)
 
     def test_remote_graphql_floor_defers_cards_until_github_reset(self):
         from fleet.tracking.poller.quota import BudgetReached, Quota

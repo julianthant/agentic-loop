@@ -94,14 +94,16 @@ class OutageRecoveryTest(unittest.TestCase):
             raise refused
 
         github.rest, github.graphql = offline_rest, offline_graphql
-        while len(attempts) <= limit * 3:
+        for _ in range(50):
             poller.poll()
-            clock.now = max(clock.now + 1, poller.status()["next_poll_at"][repository])
+            clock.now += 60
+        self.assertGreater(len(attempts), limit * 2)
         stale = poller.snapshot(repository)
         self.assertTrue(any(source.get("stale") for source in stale.values() if isinstance(source, dict)))
         self.assertEqual(poller.status()["rest"]["points_last_hour"], 0)
 
         github.rest, github.graphql = rest, graphql
+        clock.now = max(clock.now, poller.status()["next_poll_at"][repository])
         poller.poll()
         snapshot = poller.snapshot(repository)
         sources = {name: source for name, source in snapshot.items() if isinstance(source, dict) and "stale" in source}

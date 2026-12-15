@@ -50,7 +50,7 @@ const unitsOf = (lines: string[] = []) => lines.join('\n').split(/\n\s*\n|\n(?=\
   .map((block) => block.replace(/^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/, '')).map(clean).filter(Boolean)
 
 function clean(text: string) {
-  return text.replaceAll('`', '').replace(/~~[\s\S]*?~~/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  return text.replaceAll('`', '').replace(/~{2}[\s\S]*?~{2}/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\((?:seam|evidence)\s*:[^()]*(?:\([^()]*\)[^()]*)*\)/gi, '').replace(/\((?:check|test|tests|evidence)\)/gi, '')
     .replace(/\([^()]*\)/g, (part) => (FILE_PATH.test(part.slice(1, -1)) || /https?:/.test(part) ? '' : part))
     .replace(/https?:\/\/\S+/g, '').replace(/(\*\*|__)(.+?)\1/g, '$2')

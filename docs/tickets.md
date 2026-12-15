@@ -165,7 +165,7 @@ object as `contract` on list and numbered reads:
 | `record` | `task`, `bug`, `feature`, `coordination`, `standalone` or `unclassified` |
 | `type` | GitHub's issue type, or `null` |
 | `status` | `clear`, `review`, `inconclusive`, or `history` for a closed issue |
-| `stale` | Inputs that were stale or unread: `issues`, `issue_details`, `blocked_by`, `parent` or `tiers` |
+| `stale` | Inputs that were stale or unread: `issues`, `issue_details`, `blocked_by`, `parent`, `pulls` or `tiers` |
 | `protected` | Why the record is in use: `lease:<role>`, `round:<state>`, `pull request`, `question` or `hold` |
 | `summary` | The bullets under `Summary:` |
 | `parent` | `issue` as `owner/name#n`, and `status`: `ok`, `none`, `missing`, `closed`, `wrong-type` or `unknown` |
@@ -179,3 +179,7 @@ milestone or labels. Drift on a closed blocker has `history` scope and does not 
 A parent must be a Feature or a coordination record. Its type comes from the issues tracking already holds,
 across every tracked project. A parent outside them is `unknown`, because the audit makes no extra GitHub
 read. `Standalone:` counts only when the issue's author is an owner, member or collaborator.
+
+When tracking's copy of a blocker named only in the body is stale, its drift stays active and inconclusive, and
+`stale` lists `blocked_by`. When a stale pull request sample disagrees with the issue's pull request link, the
+record stays protected and `stale` lists `pulls`.

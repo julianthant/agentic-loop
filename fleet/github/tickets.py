@@ -138,7 +138,10 @@ def ref(text, repo):
     match = REF.fullmatch(text.strip())
     if not match:
         raise TicketRefused(f"not an issue reference: {text.strip()!r}")
-    return match[1] or repo, int(match[2])
+    try:
+        return match[1] or repo, int(match[2])
+    except ValueError as error:
+        raise TicketRefused(f"issue number has too many digits ({len(match[2])})") from error
 
 
 def branch_name(value):

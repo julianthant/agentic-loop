@@ -158,7 +158,7 @@ class Tracking:
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
-        audited = sources if use_poll else {"issues": sample, "issue_details": sample}
+        audited = sources if use_poll else {"issues": sample, "issue_details": sample, "pulls": sources["pulls"]}
         if cached:
             discussion, sample = discussion_sample["data"], with_oldest(sample, discussion_sample)
         elif comments and (use_poll or fresh):

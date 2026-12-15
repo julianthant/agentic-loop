@@ -13,6 +13,7 @@ LISTS = {"Summary": "one to three bullets", "Acceptance": "at least one item"}
 LABEL = re.compile(rf"^({'|'.join((*WORKER, *OPTIONAL, 'Record', 'Standalone'))}):(.*)$")
 APPROVED = re.compile(r"approved\b.*\w", re.IGNORECASE)
 ITEM = re.compile(r"\s*(?:[-*+]|[0-9]{1,9}[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)")
+EMPTY_ITEM = re.compile(r"\[[ xX]\]")
 WORK_RECORDS = ("task", "bug", "standalone")
 
 
@@ -34,6 +35,11 @@ def listed_items(body, heading):
 
 def acceptance_items(body):
     return listed_items(body, "Acceptance:")
+
+
+def authored_items(body, heading):
+    items = listed_items(body, heading)
+    return [item for item in items if not EMPTY_ITEM.fullmatch(item)], len(items)
 
 
 def route_problems(body, tiers):
@@ -92,15 +98,20 @@ class _Audit:
         self.linked = "parent" in row
         if not self.linked:
             self.stale.add("issue_details")
+        links = [link for link in row.get("pull_requests") or () if link["state"] == "OPEN"]
+        self.pull_open = ((row.get("pull_request") or {}).get("state") or "").casefold() == "open"
+        if "pulls" in self.stale and bool(links) == self.pull_open:
+            self.stale.remove("pulls")
+        self.pull_open = self.pull_open or len(links) > 1 or bool(links) and "pulls" in self.stale
         if row.get("blocked_by_stale"):
             self.stale.add("blocked_by")
         if tiers is None and self.record in WORK_RECORDS:
             self.stale.add("tiers")
 
-    def add(self, field, code, message, *inputs, history=False):
+    def add(self, field, code, message, *inputs, history=False, conclusive=True):
         self.findings.append({"field": field, "code": code, "message": message,
                               "scope": "active" if self.open and not history else "history",
-                              "conclusive": self.stale.isdisjoint({"issues", *inputs})})
+                              "conclusive": conclusive and self.stale.isdisjoint({"issues", *inputs})})
 
     def refs(self, label):
         if not any(self.fields.get(label, ())):
@@ -146,9 +157,11 @@ class _Audit:
             elif len(values) > 1:
                 self.add(label, "repeated", f"'{label}:' occurs {len(values)} times")
             elif label in LISTS:
-                count = len(listed_items(self.body, f"{label}:"))
-                if not count or label == "Summary" and count > 3:
-                    self.add(label, "invalid", f"'{label}:' must head {LISTS[label]}, found {count}")
+                items, listed = authored_items(self.body, f"{label}:")
+                count = len(items)
+                if not count or count < listed or label == "Summary" and count > 3:
+                    empty = f" and {listed - count} empty" if count < listed else ""
+                    self.add(label, "invalid", f"'{label}:' must head {LISTS[label]}, found {count}{empty}")
             elif not values[0]:
                 self.add(label, "empty", f"'{label}:' is empty")
         if work:
@@ -213,12 +226,18 @@ class _Audit:
     def check_blockers(self):
         named = self.refs("Blocked by")
         links = {link_ref(link): link["state"].casefold() for link in self.row.get("blocked_by") or ()}
+        unsettled = False
         if self.linked and named is not None:
             for ref in sorted(named ^ links.keys()):
-                state = links.get(ref) or ((self.lookup(ref)[0] or {}).get("state"))
+                held, stale = (None, False) if ref in links else self.lookup(ref)
+                unsettled = unsettled or stale
+                state = links.get(ref) or (held or {}).get("state")
                 message = (f"GitHub links blocker {ref_name(ref)}, which the body does not name" if ref in links
                            else f"the body names blocker {ref_name(ref)}, which GitHub does not link")
-                self.add("Blocked by", "drift", message, "issue_details", "blocked_by", history=state == "closed")
+                self.add("Blocked by", "drift", message, "issue_details", "blocked_by",
+                         history=state == "closed" and not stale, conclusive=not stale)
+        if unsettled:
+            self.stale.add("blocked_by")
         return {"active": [ref_name(ref) for ref, state in sorted(links.items()) if state != "closed"],
                 "closed": [ref_name(ref) for ref, state in sorted(links.items()) if state == "closed"]}
 
@@ -228,7 +247,7 @@ class _Audit:
             return reasons
         if row.get("round"):
             reasons.append(f"round:{row['round']['state']}")
-        if ((row.get("pull_request") or {}).get("state") or "").casefold() == "open":
+        if self.pull_open:
             reasons.append("pull request")
         waiting = row.get("waiting") or {}
         if waiting.get("questions") or waiting.get("question_hold"):
@@ -254,7 +273,7 @@ def audit_ticket(row, repository, lookup, tiers, stale=()):
     parent, blockers = audit.check_parent(), audit.check_blockers()
     return {"record": audit.record, "type": (row.get("type") or {}).get("name"), "status": audit.status(),
             "stale": sorted(audit.stale), "protected": audit.protected(),
-            "summary": listed_items(audit.body, "Summary:"), "parent": parent, "blockers": blockers,
+            "summary": authored_items(audit.body, "Summary:")[0], "parent": parent, "blockers": blockers,
             "findings": audit.findings}
 
 

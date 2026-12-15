@@ -4,7 +4,7 @@ from fleet.ticket_contract import audit_ticket
 
 def contracts(poller, projects, repo, sources, *, whole=False):
     names = {name.casefold(): name for name in projects}
-    stale = {name for name in ("issues", "issue_details") if sources[name].get("stale")}
+    stale = {name for name in ("issues", "issue_details", "pulls") if sources[name].get("stale")}
     found = {}
     try:
         tiers = load_machine()["tiers"]

@@ -137,3 +137,40 @@ class BatchSettleTest(BatchLandingCase):
             self.assertEqual([call.args[2].issue for call in retry.call_args_list], [2])
         self.assertEqual(len(self.member_writes), 4)
         self.assertEqual(self.cli.call_count, 1)
+
+    def test_unproved_member_ancestry_does_not_block_the_other_member(self):
+        batch = self.merge_pair()
+        with patch("fleet.loop.run.batch_settle.contains_member", side_effect=[False, True]), \
+                patch("fleet.finish.owned.remove_one"):
+            held = self.step()
+        self.assertEqual(held["receipts"]["members"], {"17": "quarantined", "16": "done"})
+        self.assertEqual(list(self.store.ticket_rounds(batch["repository"])), [2])
+
+    def test_ready_once_and_wait_for_configured_proof_before_merge(self):
+        self.tested()
+        self.batch_pulls[0]["isDraft"] = True
+        self.step()
+        self.step()
+        self.cli.assert_called_once_with("ready", 40)
+        self.batch_pulls[0]["isDraft"] = False
+        self.step("tested")
+        path = self.project.root / "fleet.toml"
+        path.write_text('landing_batch_extra_workflows = ["package.yml"]\n' + path.read_text())
+        self.assertTrue(self.step()["blockers"])
+        self.cli.assert_called_once_with("ready", 40)
+
+    def test_lost_issue_close_reply_reconciles_without_a_duplicate_close(self):
+        batch = self.merge_pair()
+        write = self.github_rest
+
+        def lose(method, path, fields):
+            response = write(method, path, fields)
+            if path.endswith("/issues/2"):
+                raise GitHubError("reply lost")
+            return response
+
+        with patch("fleet.github.client.GitHub.rest", side_effect=lose), patch("fleet.finish.owned.remove_one"):
+            self.assertTrue(self.step()["blockers"])
+            self.assertEqual(list(self.store.ticket_rounds(batch["repository"])), [2])
+            self.assertIsNone(self.step())
+        self.assertEqual(len(self.member_writes), 4)

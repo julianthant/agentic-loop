@@ -85,7 +85,7 @@ lease. A round parked for an operator decision keeps its existing reason.
 ## Resource custody
 
 Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true`.
+and optionally `quiet_start = true` or `quiet_start = "release"`. Omit the setting or use `false` to allow starts.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
@@ -110,10 +110,16 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
+Both quiet modes hold fresh automatic coder and reviewer
 starts on the resource's host across projects. Other hosts remain eligible.
 Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
+
+With `quiet_start = "release"`, starts wait until release or the grant's
+`max_minutes` budget expires (60 minutes by default), whichever comes first.
+`fleet custody started <resource>` has no effect on this hold. Budget expiry
+allows starts again and leaves the resource in custody until release.
+
+With `quiet_start = true`, when the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
 The command is safe to repeat during the grant. The hold ends at the first of
 that mark, release, or 20 minutes from the grant. Each promotion gets its own
 hold. The grant's time budget continues to run from the grant.

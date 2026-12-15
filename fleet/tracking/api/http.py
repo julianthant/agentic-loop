@@ -10,12 +10,12 @@ from secrets import compare_digest
 from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 
-from fleet.github.cards import CARD_FIELDS, CardWriteError
+from fleet.github.cards import CARD_FIELDS, CardRateLimited, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller import IssueReadTimeout, issue_deadline
 from fleet.tracking.poller.deadline import Deadline, DeadlineReached
-from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
+from fleet.tracking.poller.quota import CARD_ORIGIN, BudgetReached, PollUnavailable
 
 from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
@@ -230,8 +230,14 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
                 raise APIError(400, "Expected a card field and a text value or null")
             field, value, question, owner, release = card_arguments(body)
-            self.send_json(write_field(tracking, repo, number, field, value, question=question, owner=owner,
-                                       release=release))
+            caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "card"
+            reason = "retry" if self.headers.get("X-Fleet-Retry") == "1" else "card_write"
+            token = CARD_ORIGIN.set((caller, reason))
+            try:
+                self.send_json(write_field(tracking, repo, number, field, value, question=question, owner=owner,
+                                           release=release))
+            finally:
+                CARD_ORIGIN.reset(token)
 
         def stream(self):
             self.send_response(200)
@@ -269,6 +275,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": str(error)}, 504, str(error))
             except BudgetReached as error:
                 self.send_json(error.fields(), 503, str(error))
+            except CardRateLimited as error:
+                self.send_json({"error": str(error)}, 429, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 

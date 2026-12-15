@@ -52,10 +52,10 @@ def decision_reason(error, state):
 
 def flags(loop, project, pending, tickets):
     down, now = loop._down(), loop.clock()
-    times, found = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
-    stranded = found[0]["issue"] if found else None
+    times, alerts = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
+    found = {alert["issue"]: alert for alert in alerts}
     for state in pending:
-        if state.state not in LANDING_STATES or not landing_ci_allowed(state) or state.issue == stranded:
+        if state.state not in LANDING_STATES or not landing_ci_allowed(state) or (state.issue in found and times[state.issue] is not None):
             continue
         at = state.updated_at
         if host_unavailable(loop, project, state, down):
@@ -71,8 +71,8 @@ def flags(loop, project, pending, tickets):
             reason = f"push has not advanced for {int((now - at) // 60)} min"
         else:
             continue
-        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": at, "reason": reason})
-    return found
+        found[state.issue] = {"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": at, "reason": reason}
+    return list(found.values())
 
 
 def advance(loop, project, state):

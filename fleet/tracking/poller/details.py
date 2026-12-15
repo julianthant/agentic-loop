@@ -167,9 +167,10 @@ class IssueDetails:
             blockers.append(link)
         return blockers, missing
 
-    def read(self, row, reads):
+    def read(self, row, reads, caller, cold):
         id_ = row["node_id"]
-        source = "issue_on_demand"
+        reason = ("cold_restart" if cold else "poll_miss") if caller in ("issues", "leases") else "fresh_read"
+        source = ("issue_on_demand", caller, reason)
         return self._details(id_, self._batch([id_], source)[0], source) | reads.issue_links(row)
 
     def _request(self, query, variables, source):

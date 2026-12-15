@@ -1,4 +1,4 @@
-from .authors import record_session_base
+from .authors import NOW, record_session_base
 
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
@@ -7,6 +7,12 @@ SLOT_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
         held_at REAL, PRIMARY KEY (repository, issue))""",
+    "CREATE TABLE IF NOT EXISTS landing_clock (released_at REAL NOT NULL)",
+    f"INSERT INTO landing_clock SELECT {NOW} WHERE NOT EXISTS (SELECT 1 FROM landing_clock)",
+    f"""CREATE TRIGGER IF NOT EXISTS landing_released AFTER DELETE ON landing_slot WHEN OLD.held = 1
+    BEGIN UPDATE landing_clock SET released_at = {NOW}; END""",
+    f"""CREATE TRIGGER IF NOT EXISTS landing_restored AFTER UPDATE OF held ON landing_slot
+    WHEN OLD.held = 1 AND NEW.held = 0 BEGIN UPDATE landing_clock SET released_at = {NOW}; END""",
     "CREATE UNIQUE INDEX IF NOT EXISTS landing_slot_holder ON landing_slot (held) WHERE held = 1",
     """CREATE TRIGGER IF NOT EXISTS landing_slot_forget AFTER DELETE ON tickets
     BEGIN DELETE FROM landing_slot WHERE repository = OLD.repository AND issue = OLD.issue; END""",
@@ -39,9 +45,11 @@ class LandingRounds:
         return [(row["repository"], row["issue"], bool(row["held"])) for row in self._connection.execute(
             "SELECT repository, issue, held FROM landing_slot ORDER BY held DESC, ready_at, issue")]
 
-    def landing_times(self, repo):
-        return dict(self._connection.execute(
-            "SELECT issue, held_at FROM landing_slot WHERE repository = ?", (repo,)))
+    def landing_snapshot(self, repo):
+        rows = self._connection.execute(
+            "SELECT issue, held_at, released_at FROM landing_slot CROSS JOIN landing_clock "
+            "WHERE repository = ? ORDER BY held DESC, ready_at, issue", (repo,)).fetchall()
+        return {row["issue"]: row["held_at"] for row in rows}, rows[0]["released_at"] if rows else None
 
     def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):

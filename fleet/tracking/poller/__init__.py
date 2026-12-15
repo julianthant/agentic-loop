@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from concurrent.futures import Future
+from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import replace
 from http.client import HTTPException
@@ -59,7 +60,7 @@ def _fetch_before(fetch, deadline, key):
         except BaseException as error:
             results.put((None, error))
 
-    Thread(target=run, daemon=True).start()
+    Thread(target=copy_context().run, args=(run,), daemon=True).start()
     try:
         data, error = results.get(timeout=max(0, deadline.left()))
     except Empty:
@@ -159,8 +160,10 @@ class Poller:
 
     def issue(self, repository, number, *, caller="issues"):
         project = self._projects[repository]
+        with project.state_lock:
+            cold = project.samples["issues"].last_good_at is None
         row = project.demand.issue(number, caller=caller)
-        return (row, project.details.read(row, project.demand)) if row is not None else None
+        return (row, project.details.read(row, project.demand, caller, cold)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):
         project = self._projects[repository]

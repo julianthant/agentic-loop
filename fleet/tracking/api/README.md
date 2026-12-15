@@ -33,7 +33,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
 | `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, `asking` for an unanswered question, `hold` as `operator`, `question` or `null`, `waits_on` as the `repository` and `number` of each issue the loop reads the reason as waiting on, and `needs_person` for a reason whose wait itself is a person (`Waiting on: operator`, `orchestrator`, `approval`, `ruling`, `permission` or `please decide …` directly after the colon); a person word elsewhere in the reason, such as `Waiting on: issue:2554. Ruling: …`, is not one; the whole field is `null` with no round row), `batch` (for an issue labelled `later`, the batch ticket number the newest trusted `Ruling:` comment or else the body names as `batch #<n>`, `batch (#<n>)`, `batched into #<n>` or `batch ticket #<n>`; otherwise `null`; list rows only, read from cached comments), and `waiting` (unanswered `questions` of live leases as `id` and `text`, and `question_hold` for a question-linked hold; `null` with neither). The page lists no decisions; it uses `waits_on` and `needs_person` to place rounds with no lease in its collapsed **Waiting** section |
-| `/api/issues?repo=…&number=…` | One issue with up to 1,000 comments. Ordinary reads use the poll for up to 30 seconds when the issue has matching details and no pending card change. Identical misses share one live read while it runs against the same issue-list snapshot and pending card revision. Ordinary poll hits include cached comments from the repository feed. A missing or stale feed falls back to conditional REST reads. With `&fresh=1`, concurrent reads share issue details and reuse them for less than three seconds within the same poll observation and card revision. The loop sends `X-Fleet-Caller: loop` to accept a poll only when both the issue list and that issue’s board details are under three seconds old. Each fresh request independently revalidates comments so callers see their own writes |
+| `/api/issues?repo=…&number=…` | One issue with up to 1,000 comments. Ordinary reads use the poll for up to 30 seconds when the issue has matching details. Confirmed card writes overlay the poll until it catches up. An unresolved invalidation still forces a live read. Identical misses share one live read while it runs against the same issue-list snapshot and pending card revision. Ordinary poll hits include cached comments from the repository feed. A missing or stale feed falls back to conditional REST reads. With `&fresh=1`, concurrent reads share issue details and reuse them for less than three seconds within the same poll observation and card revision. The loop sends `X-Fleet-Caller: loop` to accept a poll only when both the issue list and that issue’s board details are under three seconds old. Each fresh request independently revalidates comments so callers see their own writes |
 | `/api/issues?repo=…&number=…&comments=1` | Fresh comment sample only. Verdict stops use this after repeated detail timeouts to check publication and conflicting reviews. |
 | `/api/issue-lookup?repo=…&number=…` | Issue number, title, state and closure timestamp |
 | `/api/issue-lookup?repo=…&title=…` | Same fields for an exact, case-sensitive title |
@@ -58,6 +58,17 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`, plus `restored: true` while a source still holds the restart snapshot.
+The GraphQL budget in `/api/status` reports `demand_points_last_hour` by source, caller and reason.
+For example, `card_field.loop.retry` counts points spent checking fields on retried loop writes.
+`issue_on_demand` distinguishes ordinary misses before the first successful live issue poll
+(`cold_restart`) from later misses (`poll_miss`), explicit reads (`fresh_read`), and card lookups
+(`card_write` or `retry`). The initiating caller gets the full charge for a shared request.
+Loop card jobs and transport replays mark retries. Unmarked card clients appear as `card`.
+The counters restart with tracking and cover field lookups, including no-ops, but exclude mutations.
+
+Card lookups and field checks wait if reserving the request would take GraphQL below the floor.
+Fresh decisions can still use that allowance. A GitHub rate refusal during a card operation
+returns HTTP 429 with the reset time when supplied. Loop card jobs share the cooldown across projects.
 Budget refusals return HTTP 503 with `error`, `budget` and `retry_at` (Unix seconds).
 The HTTP reason also names the budget and retry time for CLI callers. A fresh scheduled
 sample remains available until stale. The retry time accounts for paid calls leaving

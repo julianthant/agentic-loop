@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -192,7 +192,7 @@ class Loop:
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
         decisions = list(model_drift(self._live, now))
-        decisions.extend(restart_mail_flags(self.accounts.path, self._live))
+        decisions.extend([*restart_mail_flags(self.accounts.path, self._live), *worktree_drift.flags(self.accounts.path)])
         self.jobs.join(("mail",), MAIL_JOIN)
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,

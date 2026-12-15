@@ -245,10 +245,10 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, frozen_dispatch=None, resumed=False,
                  before_reserve=None, publish_restart=None, tracking=None):
-    from fleet.loop.run.dispatch import NewWorktree
-    ensure = partial(orca.ensure_worktree, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
-    workspace = NewWorktree(ensure, project.database, info.issue, seat.host) if action.kind == "start" else None
-    path = round_state.worktree if round_state else None if workspace else ensure()
+    from fleet.loop.run import dispatch, worktree_drift
+    ensure = partial(worktree_drift.held_worktree, orca, accounts, project.repository, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
+    workspace = dispatch.NewWorktree(ensure, project.database, info.issue, seat.host) if action.kind == "start" else None
+    path = worktree_drift.checked_round(orca, accounts, project.repository, info, round_state) if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
     describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart",
                        answers=answers, orca=orca if remote else None)

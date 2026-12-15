@@ -131,3 +131,17 @@ class FreshBudgetTest(TestCase):
             self.assertEqual(old.result(timeout=2)[1]["data"]["card"]["stage"]["name"], "Todo")
         self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
+
+    def test_confirmed_card_write_overlays_the_poll_without_an_issue_query(self):
+        self.tracking.poller.poll(self.repo)
+        self.github.graph_calls.clear()
+        path = self.path.split("&fresh")[0]
+        for field, value in (("stage", "Coding"), ("step", "Reading")):
+            self.assertEqual(self.request(path.replace("issues", "cards"), {"field": field, "value": value})[0], 200)
+        row = self.request(path)[1]["data"]
+        self.assertEqual(row["body"], "Open issue")
+        self.assertEqual(row["card"]["stage"], {"name": "Coding"})
+        self.assertEqual(row["card"]["step"], {"text": "Reading"})
+        self.assertEqual(self.github.graph_calls, [])
+        self.assertEqual(self.request(self.path)[1]["data"]["body"], "Updated")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])

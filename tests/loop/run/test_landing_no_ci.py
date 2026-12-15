@@ -161,3 +161,19 @@ class GatedLandingWithoutCITest(LandingCase):
         [flag] = landing.flags(self.loop, self.project, [state])
         self.assertIn("no CI run", flag["reason"])
         self.assertIn(state.head_sha[:10], flag["reason"])
+
+    def test_gate_handback_keeps_its_hold_when_ci_disappears_and_the_base_conflicts(self):
+        head = self.remote_sha()
+        self.runs(run(head, conclusion="success", number=102))
+        with patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [])):
+            for _ in range(4):
+                self.check()
+        [coder] = self.leases()
+        self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+        self.runs()
+        self.reported_conflict("task.txt")
+        state = self.ticket()
+        self.assertEqual(state.state, "landing")
+        self.assertIn("gate pending: copy proof", state.blocked)
+        self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS + 1
+        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])

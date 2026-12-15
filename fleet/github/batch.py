@@ -13,7 +13,7 @@ class Conflict:
     head: str
     against: str
     paths: tuple[str, ...]
-    earlier: str | None = None
+    earlier: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,21 @@ def _preview(checkout, env, left, right):
     raise GitHubError("could not preview the batch merge")
 
 
+def _earlier(checkout, env, base, included, member, paths):
+    found = {}
+    for head in included:
+        tree, _, _ = _preview(checkout, env, base, head)
+        step = _checked(checkout, "-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
+                        "commit-tree", tree, "-p", base, "-p", head, "-m", f"Compare {head}", env=env)
+        _, conflicted, shared = _preview(checkout, env, step, member)
+        if conflicted:
+            found[head] = shared
+    unexplained = tuple(path for path in paths if not any(path in shared for shared in found.values()))
+    if unexplained or not found:
+        found = {head: found.get(head, unexplained) for head in included}
+    return tuple(found.items())
+
+
 def build_batch(root, base, members):
     """Use full local commit IDs, in order. Only the final branch survives."""
     members = tuple(members)
@@ -63,7 +78,6 @@ def build_batch(root, base, members):
         current = base
         included = []
         conflicts = []
-        merged = []
         for member in members:
             tree, conflicted, paths = _preview(checkout, env, base, member)
             if conflicted:
@@ -72,7 +86,7 @@ def build_batch(root, base, members):
             if current != base:
                 tree, conflicted, paths = _preview(checkout, env, current, member)
                 if conflicted:
-                    earlier = next(head for head, step in merged if _preview(checkout, env, step, member)[1])
+                    earlier = _earlier(checkout, env, base, included, member, paths)
                     conflicts.append(Conflict(member, "member", paths, earlier))
                     continue
             date = run("show", "-s", "--format=%cI", member)
@@ -86,7 +100,6 @@ def build_batch(root, base, members):
                 raise GitHubError("batch checkout does not match the merged tree")
             included.append(member)
             current = head
-            merged.append((member, head))
     if not included:
         return Batch(None, None, (), tuple(conflicts))
     branch = f"landing/{current}"

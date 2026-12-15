@@ -32,13 +32,17 @@ def candidates(loop, project, store, base):
     members = []
     for state in ready(store.ticket_rounds(repo).values()):
         try:
-            if (result := inspect(loop, project, store, base, state)) and not deferral(loop, project, store, result[0]):
+            if not (result := inspect(loop, project, store, base, state)):
+                continue
+            if problem := deferral(project, store, base, result[0]):
+                loop.log(f"{repo}#{state.issue} skipped at {state.head_sha}: {problem}")
+            else:
                 members.append(result[0])
         except UNAVAILABLE:
             continue
     for pin in store.batch_pulls(repo):
         try:
-            problem = operator_problem(loop, project, store, base, pin) or deferral(loop, project, store, pin)
+            problem = operator_problem(loop, project, store, base, pin) or deferral(project, store, base, pin)
         except UNAVAILABLE:
             problem = "admission evidence unavailable"
         if problem:
@@ -48,18 +52,18 @@ def candidates(loop, project, store, base):
     return sorted(members, key=lambda member: member["ready_at"])
 
 
-def deferral(loop, project, store, member):
-    for conflict in store.batch_conflicts(project.repository, "member", member["head"]):
-        if awaiting(loop, project, conflict["earlier"]):
-            return "waits for an earlier conflicting member to land"
+def deferral(project, store, base, member):
+    for conflict in store.batch_conflicts(project.repository, member["head"]):
+        for earlier in conflict["earlier"]:
+            if not landed(project, base, earlier):
+                name = f"operator PR #{earlier['pull']}" if earlier["issue"] is None else f"#{earlier['issue']}"
+                return f"waits for {name} at {earlier['head']} to land"
 
 
-def awaiting(loop, project, earlier):
-    repo = project.repository
-    if earlier["issue"] is not None:
-        return landing_tracking.fresh_issue(loop.tracking, repo, earlier["issue"]).get("state") != "closed"
-    pulls = LandingPulls(repo, earlier["branch"], project.base_branch).history()
-    return not any(pull["number"] == earlier["pull"] and pull["state"] in ("CLOSED", "MERGED") for pull in pulls)
+def landed(project, base, earlier):
+    git = LandingGit(None, project.root, earlier["branch"], project.base_branch)
+    return (ensure_commit(project.root, base) and ensure_commit(project.root, earlier["head"])
+            and git.ancestor(earlier["head"], base))
 
 
 def review_ok(store, state, info, git, base, config):

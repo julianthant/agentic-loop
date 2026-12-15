@@ -10,6 +10,20 @@ BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
     snapshot TEXT NOT NULL, progress TEXT NOT NULL)"""
 
+RESOLUTION_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS batch_resolutions (repository TEXT NOT NULL, issue INTEGER NOT NULL,
+        base TEXT NOT NULL, head TEXT NOT NULL, PRIMARY KEY (repository, issue))""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_leave AFTER UPDATE OF state ON tickets
+    WHEN NEW.state NOT IN ('coding', 'landing', 'landing_check', 'landing_retry')
+        OR NEW.state = 'landing_retry' AND OLD.state != 'coding'
+    BEGIN DELETE FROM batch_resolutions WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_replace AFTER INSERT ON tickets
+    WHEN NEW.state NOT IN ('coding', 'landing_check')
+    BEGIN DELETE FROM batch_resolutions WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_forget AFTER DELETE ON tickets
+    BEGIN DELETE FROM batch_resolutions WHERE repository = OLD.repository AND issue = OLD.issue; END""",
+)
+
 ACTIVE = """SELECT b.* FROM landing_batches b JOIN landing_slot s
             ON s.repository = '' AND s.issue = -b.generation AND s.held = 1"""
 FIELDS = {"stage", "attempt", "operation", "branch", "built_head", "pull", "checks",
@@ -174,6 +188,8 @@ class LandingBatches:
             for state in states:
                 if state.issue in notes:
                     self.enter_landing(state, "landing_retry", base=current["base"], notes=notes[state.issue])
+                    self._connection.execute("INSERT INTO batch_resolutions VALUES (?, ?, ?, ?)",
+                                             (*state.key, current["base"], state.head_sha))
             removed = {row["head"] for row in conflicts}
             clean = [member for member in current["members"] if member["head"] not in removed]
             if clean:
@@ -181,15 +197,17 @@ class LandingBatches:
                 self.update_batch(batch, receipts=found)
             return True
 
-    def batch_conflicts(self, repo, against, head):
+    def batch_conflicts(self, repo, head):
         return [json.loads(row[0]) for row in self._connection.execute(
             "SELECT c.value FROM landing_batches b, json_each(b.progress, '$.receipts.conflicts') c "
-            "WHERE json_extract(b.snapshot, '$.repository') = ? AND json_extract(c.value, '$.against') = ? "
-            "AND json_extract(c.value, '$.head') = ? ORDER BY b.generation", (repo, against, head))]
+            "WHERE json_extract(b.snapshot, '$.repository') = ? "
+            "AND json_extract(c.value, '$.against') = 'member' AND json_extract(c.value, '$.head') = ? "
+            "ORDER BY b.generation", (repo, head))]
 
     def batch_returned(self, state):
-        return any(row["base"] == state.landing_base
-                   for row in self.batch_conflicts(state.repository, "base", state.reviewed_sha))
+        return bool(self._connection.execute(
+            "SELECT 1 FROM batch_resolutions WHERE repository = ? AND issue = ? AND base = ? AND head = ?",
+            (*state.key, state.landing_base, state.reviewed_sha)).fetchone())
 
     def finish_batch(self, current):
         with self._transaction(immediate=True):

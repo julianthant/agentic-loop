@@ -232,7 +232,8 @@ landing stays serial even with both batch keys set. Without them it does nothing
   new head. It needs a fresh review unless only `landing_allow_paths` changed.
 - A member that conflicts with an earlier member is deferred. It keeps its round or queue
   place. Fleet leaves that head out of every cut, also after a release or restart, until the
-  earlier ticket or operator PR closes. It then reconsiders the member on the current base.
+  base contains every earlier member it conflicted with. Closing an earlier ticket or PR
+  without landing it does not end the wait. A new head on the deferred member does.
 - The remaining members move to a new generation on the same base, in the same order, and
   are admitted again. If none remain, Fleet frees the slot and publishes nothing.
 - An operator PR that conflicts with the base moves its batch to `operator`. When other

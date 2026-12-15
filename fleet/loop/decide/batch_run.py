@@ -41,8 +41,9 @@ def split_conflicts(batch, conflicts):
 
 
 def conflict_evidence(batch, member, conflict):
-    earlier = next(({key: row[key] for key in ("issue", "pull", "branch", "head")}
-                    for row in batch["members"] if row["head"] == conflict.earlier), None)
+    shared = dict(conflict.earlier)
+    earlier = [dict({key: row[key] for key in ("issue", "pull", "branch", "head")}, paths=list(shared[row["head"]]))
+               for row in batch["members"] if row["head"] in shared]
     return dict(issue=member["issue"], pull=member["pull"], head=conflict.head, base=batch["base"],
                 against=conflict.against, paths=list(conflict.paths), earlier=earlier)
 

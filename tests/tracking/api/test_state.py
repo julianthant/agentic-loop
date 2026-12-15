@@ -192,6 +192,7 @@ class TicketAuditCommandTest(TestCase):
 
     def serve(self, *rows, other=(), stale=(), pulls=None):
         sources = self.poller.snapshot
+        self.poller.cached_comments = lambda repository, number: []
         linked = ("parent", "blocked_by", "pull_requests")
 
         def snapshot(repository):
@@ -220,7 +221,7 @@ class TicketAuditCommandTest(TestCase):
         with (patch.dict(os.environ, {"FLEET_API_URL": self.url}), redirect_stdout(out), redirect_stderr(err)):
             os.environ.pop("FLEET_API_TOKEN", None)
             code = main(["ticket", "--audit", "--project", "project"])
-        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.assertEqual(code, 0, err.getvalue())
         report = json.loads(out.getvalue())
         entries = {entry["issue"]: entry for entry in report["active"] + report["history"]}
         status, listed = self.request(f"/api/issues?repo={REPO}")

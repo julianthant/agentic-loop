@@ -6,13 +6,13 @@ from time import time
 
 from fleet.loop.run.custody import GONE, exited, gone, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import expire_starts, read_record
-from fleet.loop.run.terminal_proof import settle_gone, terminal_listing
+from fleet.loop.run.terminal_proof import STALE_HANDLE, claim_close, recheckable, settle_gone, terminal_listing
 from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import matches_worker, observed_exit
-from fleet.orca.launch import accepted_launch, launched, listed_host, listing_absent, local_execution_host
+from fleet.orca.launch import accepted_launch, launched, listed_host, listing_absent, local_execution_host, pane_verified
 from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, prune_displaced, seats
 from fleet.store.accounts import AccountsStoreError
@@ -38,7 +38,8 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
             moved.pop(dispatch, None)
         if unsettled and settle_gone(orcas, down, accounts, worker, local):
             settled.append(dispatch)
-        if dispatch in held or worker["uncertain"]:
+            continue
+        if dispatch in held or not recheckable(worker):
             continue
         try:
             database, issue, role = json.loads(worker["slot"])
@@ -118,12 +119,7 @@ def observe(orca, worker, *, incumbent=False):
         if not pane or not worktree:
             return "incomplete terminal handle evidence"
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-        matches = [(row.get("handle"), row.get("recordedPaneKey"), row.get("executionHostId"))
-                   for row in listing.get("terminals") or []
-                   if row.get("handle") == terminal or row.get("recordedPaneKey") == pane]
-        if listing.get("truncated") or matches != [(terminal, pane, host)]:
-            return "stale or ambiguous terminal handle"
-        return "live"
+        return "live" if pane_verified(listing, terminal, pane, host) else STALE_HANDLE
     info = orca.worker_state(dispatch, terminal=terminal)
     if not matches_worker(info, dispatch, terminal):
         if incumbent and matches_worker(info, dispatch, terminal, allow_missing=True) and observed_exit(info):
@@ -139,7 +135,7 @@ def fence(orca, accounts, configured, database, lease, request):
     database = str(Path(database).resolve())
     key = accounts.reservations(seats.predecessor, database, lease, request, time())
     worker = next(iter(accounts.reservations(seats.replacements, key)), None)
-    if not worker or worker["uncertain"]:
+    if not worker or not recheckable(worker):
         return False
     if worker["exited_at"] is not None:
         return True
@@ -158,7 +154,7 @@ def fence(orca, accounts, configured, database, lease, request):
         if not allowed:
             return False
         if status != "gone":
-            if not accounts.reservations(seats.flag_replacement, key, "predecessor close unconfirmed"):
+            if not claim_close(accounts, key, worker, "predecessor close unconfirmed"):
                 return False
             if not close_exact(orca, old.dispatch, old.terminal):
                 return False
@@ -189,7 +185,7 @@ def retire_predecessor(orca, accounts, configured, database, lease, request):
 
 def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrouted=None):
     worker = next(iter(accounts.reservations(seats.replacements, key)), None)
-    if not worker or worker["uncertain"]:
+    if not worker or not recheckable(worker):
         return
     if misrouted and any(worker[field] != misrouted[field] for field in ("dispatch", "terminal")):
         return
@@ -216,7 +212,7 @@ def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrout
         if not allowed:
             return
         if status == "live":
-            if not accounts.reservations(seats.flag_replacement, key, "worker close unconfirmed"):
+            if not claim_close(accounts, key, worker, "worker close unconfirmed"):
                 return
             if not close_exact(orca, dispatch, terminal, predecessor=predecessor):
                 return

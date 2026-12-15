@@ -98,8 +98,7 @@ def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner, local_host
             return False
         listing = orca.call("terminal", "list", "--worktree", f"path:{known['worktree']}", "--limit", "1000")
         execution = known["execution_host"] or local_execution_host(host, local_host)
-        if not listing_absent(listing, terminal, known["pane"], execution, dispatch,
-                              require_identity=True, pane_identity=True):
+        if not listing_absent(listing, terminal, known["pane"], execution, dispatch, require_identity=True):
             return False
         return accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
 

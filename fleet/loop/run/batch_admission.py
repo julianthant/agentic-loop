@@ -10,7 +10,7 @@ from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.github.scope import path_problem
 from fleet.github.tickets import owned_pathspecs, task_branch_problem
-from fleet.loop.decide import approval
+from fleet.loop.decide import HOLD_LABELS, approval
 from fleet.loop.decide.batch_admission import eligible_ticket, matches_pull, ready, reviewed
 from fleet.loop.escalation import TRUSTED, trusted
 from fleet.loop.run import landing, landing_tracking, metadata, rounds
@@ -139,7 +139,8 @@ def admit(loop, project, store, batch):
         return
     members = batch["members"]
     operation = batch["operation"]
-    if operation is not None and (not assembling or operation not in [{"disarm": m["issue"]} for m in members if m["issue"] is not None]):
+    tickets = [m["issue"] for m in members if m["issue"] is not None]
+    if operation is not None and (not assembling or operation not in [{"disarm": issue} for issue in tickets]):
         return
 
     def hold(reason):
@@ -149,8 +150,8 @@ def admit(loop, project, store, batch):
     if fresh_head(repo, project.base_branch) != base:
         return hold("Base moved or unavailable. Rebuild before landing.")
     states = store.ticket_rounds(repo)
-    selected = ready(states[m["issue"]] for m in members if m["issue"] in states)
-    if [s.issue for s in selected] != [m["issue"] for m in members if m["issue"] is not None]:
+    selected = ready(states[issue] for issue in tickets if issue in states)
+    if [s.issue for s in selected] != tickets:
         return hold("Reserved rounds changed or are no longer ready.")
     try:
         for member in members:
@@ -195,7 +196,7 @@ def operator_evidence(loop, project, store, base, request):
     repo, branch, head = request["repository"], request["branch"], request["head"]
     config = metadata.configuration(project)
     prefix = config.get("landing_batch_prefix")
-    if (repo != project.repository or config.get("repository") != repo or not prefix
+    if (repo != project.repository or config.get("repository") != repo or not prefix or not request["scope"]
             or config["base_branch"] != project.base_branch or branch.startswith(prefix)
             or task_branch_problem(branch) or branch == project.base_branch or not COMMIT.fullmatch(head)
             or not COMMIT.fullmatch(base or "") or not all(map(is_pathspec, request["scope"]))
@@ -204,7 +205,8 @@ def operator_evidence(loop, project, store, base, request):
     for row in loop.tracking.issues(repo):
         ticket, info = read_ticket(row)
         if ticket.open and (info.branch == branch or ticket.head == head
-                            or (row.get("pull_request") or {}).get("number") == request["pull"]):
+                            or (row.get("pull_request") or {}).get("number") == request["pull"]
+                            or any(ref["number"] == request["pull"] for ref in row.get("pull_requests", []))):
             return
     state = SimpleNamespace(branch=branch, head_sha=head, failure=None)
     pulls = LandingPulls(repo, branch, project.base_branch)
@@ -215,6 +217,9 @@ def operator_evidence(loop, project, store, base, request):
             or pull["closingIssuesReferences"]["totalCount"] != 0 or not pull["title"].strip()
             or not isinstance(pull["body"], str) or fresh_head(repo, branch) != head):
         return
+    labels = pull["labels"]
+    if labels["pageInfo"]["hasNextPage"] is not False or any(r["name"] in HOLD_LABELS for r in labels["nodes"]):
+        return
     reviews = pull["latestOpinionatedReviews"]
     approved = [r["id"] for r in reviews["nodes"] if r["state"] == "APPROVED" and r["authorAssociation"] in TRUSTED
                 and r["commit"]["oid"] == head and r["id"]]
@@ -222,7 +227,8 @@ def operator_evidence(loop, project, store, base, request):
             or any(r["state"] == "CHANGES_REQUESTED" for r in reviews["nodes"])):
         return
     sample = task_proof(loop, project, state, config, pulls, pull)
-    if not sample or not ensure_commit(project.root, base) or not ensure_commit(project.root, head):
+    if (not sample or any(type(sample[key]) is not int or sample[key] <= 0 for key in ("id", "run_attempt"))
+            or not ensure_commit(project.root, base) or not ensure_commit(project.root, head)):
         return
     git = LandingGit(None, project.root, branch, project.base_branch)
     text = pull["title"] + "\0" + pull["body"]
@@ -262,3 +268,11 @@ def add_pull(loop, project, store, repo, pull, branch, head, scope):
     except UNAVAILABLE as error:
         raise ValueError(f"operator PR #{pull} admission evidence unavailable") from error
     raise ValueError(f"operator PR #{pull} is ineligible, changed or auto-merge is not confirmed off")
+
+
+def operator_failure(store, batch, head, reason):
+    """Hold a builder conflict or isolated check failure for the operator who supplied this head."""
+    for member in batch["members"]:
+        if member["issue"] is None and member["head"] == head:
+            blocker = f"operator PR #{member['pull']} at {head}: {reason}"
+            return store.update_batch(batch, stage="operator", blockers=[blocker])

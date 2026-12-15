@@ -33,6 +33,7 @@ class BatchAddTest(LandingCase):
         self.draft("CLEAN")
         self.review = dict(id="R1", state="APPROVED", authorAssociation="MEMBER", commit={"oid": self.head})
         self.pr.update(state="OPEN", headRefName=self.branch, headRefOid=self.head, isDraft=False,
+                       labels={"nodes": [], "pageInfo": {"hasNextPage": False}},
                        authorAssociation="MEMBER", reviewDecision="APPROVED", mergeable="MERGEABLE",
                        closingIssuesReferences={"totalCount": 0}, latestOpinionatedReviews={
                            "nodes": [self.review], "pageInfo": {"hasNextPage": False}})

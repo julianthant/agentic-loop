@@ -231,6 +231,7 @@ class LandingPulls:
     def operator_pull(self):
         query = FIND_PULL.replace(PULL_FIELDS, PULL_FIELDS + """
             authorAssociation reviewDecision closingIssuesReferences(first: 1) { totalCount }
+            labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
             latestOpinionatedReviews(first: 100) {
                 nodes { id state authorAssociation commit { oid } }
                 pageInfo { hasNextPage }

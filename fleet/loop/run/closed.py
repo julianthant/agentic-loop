@@ -140,9 +140,12 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             forget_coder_sessions(store, [number])
             if not round_state and (registered or retry):
                 store.attempt_cleanup(number, ticket.tier, now)
-        # A retired task PR must never be replaced by a linked batch as deletion proof.
         use_link = round_state or not (registered or retry)
         pulls = receipt_candidates(tracking, repo, registered, linked if use_link else None)
+        missing = registered - {str(item["number"]) for item in pulls}
+        pulls.extend(ref for ref in row.get("pull_requests") or ()
+                     if str(ref["number"]) in missing and ref.get("state") == "CLOSED"
+                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold())
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
         if leases and action != "settle":
             try:

@@ -5,7 +5,7 @@ from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
 
-from .support import REPO, LoopCase, row
+from .support import MACHINE, REPO, LoopCase, quiet_pull, row
 
 
 class ClosedOwnedTest(LoopCase):
@@ -338,3 +338,27 @@ class ClosedOwnedTest(LoopCase):
         self.assertEqual(self.kinds(), ["local_branch"])
         self.assertIn("local_branch task/a: git rev-parse timed out", decision.subject)
         self.assertEqual(sum("forgot terminal" in line for line in self.logs), 1)
+
+    def test_restart_preserves_cleanup_decision_until_the_next_probe(self):
+        self.ticket["pull_request"] = None
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        before = self.decision_after_retries()
+        self.loop = type(self.loop)(
+            [self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
+            clock=self.clock, jobs=self.jobs, log=self.logs.append, read_usage=self.read_usage, pull=quiet_pull,
+        )
+        self.clock.now -= 899
+        self.check()
+        decisions = DecisionsStore(self.accounts.path)
+        self.assertEqual(decisions.list_decisions(), [before])
+        self.assertEqual(self.issue_reads(), (4, 4))
+
+        self.ticket["state_reason"] = "not_planned"
+        self.clock.now += 899
+        with patch("fleet.finish.owned.git", return_value=(0, "2")):
+            self.check()
+            self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+        self.assertEqual(self.kinds(), ["remote_branch"])

@@ -276,3 +276,24 @@ class ClosedOwnedTest(LoopCase):
         [after] = decisions.list_decisions()
         self.assertNotIn("pr 2", after.subject)
         self.assertIn("remote_branch task/a: no matching merge proof", after.subject)
+
+    def decision_after_retries(self):
+        for _ in range(4):
+            self.check()
+            self.clock.now += 900
+        [decision] = DecisionsStore(self.accounts.path).list_decisions()
+        return decision
+
+    def test_hostless_advisor_checkout_is_probed_on_the_loop_host(self):
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        checkout = self.dir / "advisor"
+        checkout.mkdir()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "advisor", "", str(self.dir / "missing"))
+            store.record_owned(1, "advisor", "", str(checkout))
+        decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["advisor"])
+        self.assertEqual(sum("forgot advisor" in line for line in self.logs), 1)
+        self.assertIn("advisor on loop host: checkout still exists", decision.subject)
+        self.assertNotIn("unavailable", decision.subject)
+        self.assertTrue(checkout.is_dir())

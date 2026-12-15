@@ -8,6 +8,7 @@ from fleet.cli import main
 from fleet.github.client import GitHubError
 from fleet.loop.run.batch_admission import admit, candidates, operator_failure
 from fleet.store import open_project
+from fleet.store.landing_batch import landing_status
 
 from .support import REPO
 from .test_landing import LandingCase
@@ -89,6 +90,7 @@ class BatchAddTest(LandingCase):
         self.pr["autoMergeRequest"] = {"enabledAt": "today"}
         with patch("fleet.github.landing.LandingPulls.cli", side_effect=GitHubError("lost")) as cli:
             self.assertEqual(self.add(), 1)
+            self.pr["title"] = "Change evidence during uncertain disarm"
             self.assertEqual(self.add(), 1)
             self.assertEqual(self.members(), [])
             self.pr["autoMergeRequest"] = None
@@ -129,6 +131,49 @@ class BatchAddTest(LandingCase):
         self.assertEqual([replace(lease, age_seconds=0) for lease in self.leases()], leases)
         self.assertEqual(self.writes, [])
         self.assertEqual(self.store.ticket_rounds(REPO), {})
+        self.head = self.commit_file("extra.txt", "corrected\n")
+        self.command("push", "origin", self.branch)
+        self.pr.update(headRefOid=self.head)
+        self.review.update(id="R2", commit={"oid": self.head})
+        self.runs(run(self.head, self.branch, "success", event="push"))
+        self.assertEqual(self.add(), 1)
+        self.assertEqual(self.store.landing_batch(), batch)
         self.assertTrue(self.store.finish_batch(batch))
         self.assertEqual(self.members(), [])
+        self.assertEqual(self.add(), 0)
+        [corrected] = self.members()
+        self.assertEqual(corrected["head"], self.head)
         self.assertIsNone(self.store.start_batch(REPO, self.base, [pin], "replay"))
+        self.assertIsNotNone(self.store.start_batch(REPO, self.base, [corrected], "fixed"))
+        self.assertEqual(self.store.landing_batch(batch["generation"]), batch)
+
+    def test_release_after_base_move_rebuilds_with_the_same_operator_pin(self):
+        self.assertEqual(self.add(), 0)
+        [pin] = self.members()
+        batch = self.store.start_batch(REPO, self.base, [pin], "cut")
+        self.command("switch", "main")
+        self.base = self.commit_file("next.txt", "next\n")
+        self.command("push", "origin", "main")
+        self.assertIsNone(admit(self.loop, self.project, self.store, batch))
+        self.assertFalse(self.store.finish_batch(batch))
+        self.assertTrue(self.store.finish_batch(self.store.landing_batch()))
+        self.assertEqual(self.members(), [pin])
+        rebuilt = self.store.start_batch(REPO, self.base, [pin], "rebuild")
+        self.assertGreater(rebuilt["generation"], batch["generation"])
+        self.assertEqual(admit(self.loop, self.project, self.store, rebuilt)["stage"], "admitted")
+
+    def test_ci_rerun_before_cut_needs_explicit_refresh(self):
+        self.assertEqual(self.add(), 0)
+        [before] = self.members()
+        self.runs(run(self.head, self.branch, "success", event="push", run_attempt=2))
+        self.assertEqual(self.members(), [])
+        self.assertIn("operator PR #16", self.logs[-1])
+        self.assertIn("attempt", self.logs[-1])
+        self.assertEqual(landing_status(self.project.database)["queued"], [before])
+        self.assertEqual(self.add(), 0)
+        [after] = self.members()
+        self.assertEqual(after["attempt"], 2)
+        self.assertEqual(self.add(), 0)
+        self.assertEqual(self.members(), [after])
+        self.assertIsNone(self.store.start_batch(REPO, self.base, [before], "stale"))
+        self.assertIsNotNone(self.store.start_batch(REPO, self.base, [after], "current"))

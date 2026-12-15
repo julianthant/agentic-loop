@@ -223,7 +223,10 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     repo, head = batch["repository"], batch["built_head"]
     pending, rows = pulls.required_checks(pull)
     contexts = pulls.required_contexts(pull)
-    runs = {run["id"]: run for run in loop.tracking.fresh_runs(repo, head).values()}
+    try:
+        runs = {run["id"]: run for run in loop.tracking.fresh_runs(repo, head).values()}
+    except UNAVAILABLE:
+        return store.update_batch(batch, stage="tested", blockers=["Final batch proof unavailable."])
     sample = select_run(runs.values(), batch, project.base_branch)
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
@@ -233,7 +236,7 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     if kind in ("dispatch", "pin"):
         return store.update_batch(batch, stage="checking", blockers=[])
     if kind != "passed":
-        return block(store, batch, *(reason or ["An extra proof is still running."]))
+        return store.update_batch(batch, stage="tested", blockers=reason or ["An extra proof is still running."])
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
     if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows, selected):
         return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])

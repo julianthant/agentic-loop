@@ -17,6 +17,7 @@ class RestartResidueTest(ControlsCase):
         self.orca.stop_worker(old.session.dispatch, terminal=old.session.terminal)
         self.orca.harness[old.session.dispatch] = {
             "terminalResource": {"terminalHandle": old.session.terminal},
+            "terminal": {"connected": False},
             "projection": {"liveness": {"verdict": "exited"}},
         }
         request = f"fleet:{REPO}#7:coder:handoff:{old.session.dispatch}"

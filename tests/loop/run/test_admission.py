@@ -242,7 +242,7 @@ class SeatRaceTest(LoopCase):
             return transfer(store, *args, **kwargs)
 
         with ThreadPoolExecutor() as pool, patch.object(store_type, "restart_session", pause_transfer):
-            replacement = pool.submit(restart, self.orcas["mac"], None, self.accounts, self.project, info,
+            replacement = pool.submit(restart, self.orcas["mac"], self.orcas["mac"], self.accounts, self.project, info,
                                       Seat("mac", "acct-mac", ROUTE, "normal"), action, predecessor,
                                       tracking=self.tracking, run="run_fleet", machine=machine)
             at_transfer.wait(5)

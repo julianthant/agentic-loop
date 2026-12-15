@@ -21,7 +21,7 @@ class UnreachableHostTest(TestCase):
     def read(self, host):
         self.calls.append(host)
         if not self.up:
-            raise TimeoutError("chatgpt.com unreachable")
+            raise ConnectionError("chatgpt.com unreachable")
         return {("codex", "example"): UsageReading(self.now, (UsageWindow("session", 10, None),))}
 
     def check(self, now):

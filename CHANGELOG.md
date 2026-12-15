@@ -18,6 +18,7 @@
 - Fleet reads Orca's account usage at every seat choice and loop check; the 5-minute checker, `fleet accounts check`, the Refresh button and `/api/accounts/check` are gone.
 - The loop restarts a live coder whose account is at its limit on a free account, before it starts new tickets.
 - When `fleet handoff` or `fleet restart` stops the incumbent and the successor does not start, the error says so, the coder's exit is recorded at once and the loop is asked to restart the ticket. If the start is unconfirmed, the error says a retry joins it.
+- The loop recognises Codex's folder-trust screen as a startup prompt, so it holds the account and moves the ticket. A Claude or Codex coder with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) on any other screen raises one `no first turn` decision with the account and the last lines of its screen.
 
 ## 0.1.0
 

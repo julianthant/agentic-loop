@@ -354,6 +354,9 @@ class LandingPulls:
             self.cli("ready", number)
         self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
 
+    def close(self, resource, number):
+        return self.github.rest("PATCH", f"repos/{self.repo}/{resource}/{number}", {"state": "closed"})
+
     def rewrite(self, number, title, body):
         return self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})
 

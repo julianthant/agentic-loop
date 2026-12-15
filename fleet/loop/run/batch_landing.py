@@ -6,7 +6,7 @@ from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
 from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, proofs_pass, pull_problem,
                                          select_run)
-from fleet.loop.run import metadata
+from fleet.loop.run import batch_settle, metadata
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
@@ -193,4 +193,4 @@ def merge(loop, project, store, batch, config):
 
 
 STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
-         "tested": merge, "merge_ready": merge}
+         "tested": merge, "merge_ready": merge, "merging": batch_settle.confirm, "merged": batch_settle.reconcile}

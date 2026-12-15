@@ -10,6 +10,7 @@ from fleet.tracking.poller.quota import BudgetReached, Quota
 
 from .test_poller import PROJECT, Clock, FakeGitHub
 
+
 def unsent():
     return (
         URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),

@@ -18,18 +18,27 @@ from fleet.store import Decision, DecisionsStore, lease_activity, open_project
 from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
 LIMIT_LINES = 15
+FIRST_SCREEN_LINES = 60
+NO_FIRST_TURN = "no first turn"
 QUOTA_HOLD = 60 * 60
 BLOCKED_HOLD = 12 * 60 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 _OPTION_PREFIX = re.compile(r"^(?:[›❯>] *)?(?:\d+\. *)?")
 _PROMPTS = {
-    "codex": (
+    "codex": ((
         r"Hooks need review:? \d+ hooks? (?:is|are) new or changed\.?"
         r"(?: Hooks can run outside the sandbox after you trust them\.?)?",
         ("Review hooks", "Trust all and continue", r"Continue without trusting \(hooks won't run\)"),
         r"Press enter to confirm or esc to go back",
-    ),
-    "claude": (
+    ), (
+        r"Folder access [/~…].*?"
+        r"(?: Note: You['’]re in a subdirectory of a Git project\."
+        r" Trusting will apply to the repository root: [/~…].*?)?"
+        r" Trust this folder\? Codex can read, edit, and run files here, subject to your permission settings\.",
+        ("Trust and continue", "Back to Agent Command Center"),
+        r"enter continue · esc back · ⌃c quit",
+    )),
+    "claude": ((
         r"(?:Quick safety check: Is this a project you created or one you trust\?"
         r"|Do you trust the files in this folder\?)"
         r"(?: \(Like your own code, a well-known open source project, or work from your team\)\."
@@ -37,7 +46,7 @@ _PROMPTS = {
         r"(?: Claude Code'll be able to read, edit, and execute files here\.)?(?: Security guide)?",
         (r"Yes, I trust this folder(?: and its repository)?", r"No, exit(?: Claude Code)?"),
         r"Enter(?: (?:to )?confirm)?(?: [·•])? Esc(?: (?:to )?cancel)?",
-    ),
+    ),),
 }
 HUNG_PROMPT = ("Your last tool call ran past its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
@@ -173,18 +182,39 @@ def first_screen_stop(orca, lease, accounts, clock, recheck, first):
     if at - first["checked_at"] < first_turn_seconds():
         return None
     try:
-        tail = orca.read_tail(session.terminal, lines=LIMIT_LINES)
+        tail = orca.read_tail(session.terminal, lines=FIRST_SCREEN_LINES)
     except Exception:
         return None
     prompt = prompt_text(account_key(session).agent, tail)
-    if not prompt:
-        return None
     current = recheck(lease)
     if current is None or current.session != session or (current.harness or {}).get("turn") is not None:
+        return None
+    if not prompt:
+        flag_no_first_turn(accounts, lease, tail, at, at - first["checked_at"])
         return None
     intent = accounts.record_check(kind, {"checked_at": nextafter(first["checked_at"], inf),
                                          "at": at, "prompt": prompt, "until": at + BLOCKED_HOLD})["result"]
     return finish_blocked_hold(accounts, lease, kind, intent) if "prompt" in intent else BLOCKED_AT_PROMPT
+
+
+def flag_no_first_turn(accounts, lease, tail, at, waited):
+    session = lease.session
+    kind = f"no_first_turn:{session.dispatch}"
+    if accounts.check_state(kind)["result"] is not None:
+        return
+    screen = "\n".join([line.rstrip() for line in tail if line.strip()][-LIMIT_LINES:]) or "(blank screen)"
+    key = account_key(session)
+    DecisionsStore(accounts.path).add(Decision(
+        first_screen_decision(lease), NO_FIRST_TURN, lease.repository,
+        f"#{lease.issue} {session.account} has had no first turn for {int(waited // 60)} min",
+        f"{key.agent} on {key.host} account {session.account} shows:\n{screen}\n"
+        "Fleet did not recognise this screen, so it held no account and moved no ticket. "
+        "Check the session by hand.", at))
+    accounts.record_check(kind, {"checked_at": at})
+
+
+def first_screen_decision(lease):
+    return f"{lease.repository}#{lease.issue}:blocked:{lease.session.dispatch}"
 
 
 def finish_blocked_hold(accounts, lease, kind, intent):
@@ -194,19 +224,23 @@ def finish_blocked_hold(accounts, lease, kind, intent):
     if not accounts.record_blocked_hold(key, at=at, until=until):
         return None
     DecisionsStore(accounts.path).add(Decision(
-        f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
+        first_screen_decision(lease), "blocked", lease.repository,
         f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
         f"{key.agent} on {key.host} account {session.account} shows:\n{intent['prompt']}\n"
-        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
+        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at),
+        replaces=NO_FIRST_TURN)
     accounts.record_check(kind, {"checked_at": at, "until": until})
     return BLOCKED_AT_PROMPT
 
 
 def prompt_text(agent, tail):
-    title, options, hint = _PROMPTS[agent]
     lines = [line for raw in tail if (line := " ".join(raw.strip(" \t│╭╮╰╯─").split()))]
+    return next((text for prompt in _PROMPTS[agent] if (text := _dialog(lines, *prompt))), None)
+
+
+def _dialog(lines, title, options, hint):
     if lines and re.fullmatch(hint, lines[-1], re.IGNORECASE):
-        lines.pop()
+        lines = lines[:-1]
     menu = lines[-len(options):]
     if len(menu) != len(options) or not all(
         re.fullmatch(option, _OPTION_PREFIX.sub("", line), re.IGNORECASE) for option, line in zip(options, menu)

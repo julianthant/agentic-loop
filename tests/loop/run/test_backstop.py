@@ -78,6 +78,9 @@ class BackstopTest(LoopCase):
     def flags(self):
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(1, "coder", dispatch=self.session.dispatch, terminal=self.session.terminal)
+            [lease] = [current for current in store.list_leases() if (current.issue, current.role) == (1, "coder")]
+            store.record_harness(lease, {"observed_at": self.clock.now,
+                                         "turn": {"at": self.clock.now, "phase": "generating", "tools": {}}})
         self.check()
         return [flag["reason"] for flag in self.check()["decisions"]]
 

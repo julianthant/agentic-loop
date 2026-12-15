@@ -60,8 +60,9 @@ class DecisionsStore:
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
 
-    def add(self, decision):
+    def add(self, decision, *, replaces=None):
         with self._connect() as connection:
+            connection.execute("DELETE FROM decisions WHERE message_id = ? AND kind = ?", (decision.message_id, replaces))
             return connection.execute(
                 "INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(asdict(decision).values()),

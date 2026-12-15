@@ -1,5 +1,4 @@
 import json
-from dataclasses import dataclass
 
 from .authors import write_head_author
 from .columns import known
@@ -9,6 +8,7 @@ from .lease_rows import LeaseNotFound, LeaseSession, SessionMismatch
 from .owned import OwnedResources
 from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
 from .review_attempts import ReviewAttempts, migrate_attempts
+from .ticket_row import TicketRound
 from .verdicts import VERDICT_STAGE, Verdicts, migrate_verdicts, publication_hold
 
 TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
@@ -23,6 +23,8 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
+
+
 def migrate_tickets(connection):
     columns = [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]
     if columns and "landing_base" not in columns:
@@ -44,39 +46,14 @@ def migrate_tickets(connection):
     migrate_verdicts(connection)
     migrate_attempts(connection)
 
-@dataclass(frozen=True)
-class TicketRound:
-    repository: str
-    issue: int
-    state: str
-    head_sha: str | None
-    branch: str
-    worktree: str
-    ci_rounds: int
-    tier: str
-    updated_at: float
-    host: str
-    dispatch: str
-    terminal: str
-    blocked: str | None
-    notes: str | None
-    fix_rounds: int = 0
-    coder_route: str | None = None
-    source: str | None = None
-    reviewed_sha: str | None = None
-    landing_base: str | None = None
-    failure: str | None = None
-    resume_rounds: int = 0
-
-    @property
-    def key(self):
-        return self.repository, self.issue
 
 class RoundConflict(StoreError):
     pass
 
+
 SETTLING = ("ci_green", "reviewing")
 PUBLISHING = ("ci_pending", *SETTLING)
+
 
 class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, ParkedCoders):
     def ticket_round(self, repo, issue):
@@ -388,11 +365,14 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND owner = 'loop' AND NOT EXISTS "
                                      "(SELECT 1 FROM tickets WHERE repository = ? AND issue = ?)", (issue, repo, issue))
 
+
 def agrees(verdict, legacy):
     return all((found, findings) == (verdict.verdict, verdict.findings.strip()) for found, findings, _ in legacy)
 
+
 def disagreement(sha):
     return f"Trusted comments disagree on the verdict for {sha[:7]}: choose one."
+
 
 def moved(current, head):
     return (f"{current.branch} moved from the handed-off {current.head_sha[:7]} to {head[:7]}. "

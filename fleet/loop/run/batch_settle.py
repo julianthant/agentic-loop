@@ -141,4 +141,4 @@ def reconcile(loop, project, store, batch, config):
     if blockers:
         store.update_batch(batch, blockers=blockers)
     else:
-        store.finish_batch(batch)
+        store.finish_batch(batch, record_cleanup=True)

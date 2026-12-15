@@ -26,10 +26,9 @@ class BatchProofSettleTest(BatchProofCase):
             with self.subTest(number=number):
                 self.runs(self.pr_run, self.extra, self.manual(self.batch, number))
                 held = self.step()
-                self.assertEqual(held["stage"], "merge_ready")
-                self.assertIn("More than one", held["blockers"][0])
+                self.assertEqual(held["stage"], "tested")
+                self.assertEqual(held["blockers"], ["More than one package.yml run exists on the batch head."])
                 self.cli.assert_not_called()
-                self.assertEqual(self.step()["stage"], "tested")
         self.runs(self.pr_run, self.extra)
         self.assertEqual(self.step()["stage"], "merging")
         self.cli.assert_called_once_with("merge", 40, "--merge", "--match-head-commit", self.batch["built_head"])
@@ -44,6 +43,9 @@ class BatchProofSettleTest(BatchProofCase):
 
     def test_unavailable_fresh_runs_hold_the_merge(self):
         with patch.object(self.tracking, "fresh_runs", side_effect=TrackingError("stale"), create=True):
-            held = self.step()
-        self.assertEqual((held["stage"], held["blockers"]), ("merge_ready", ["Final batch proof unavailable."]))
+            for _ in range(2):
+                held = self.step()
+                self.assertEqual((held["stage"], held["blockers"]), ("tested", ["Final batch proof unavailable."]))
         self.cli.assert_not_called()
+        self.assertEqual(self.step()["stage"], "merging")
+        self.cli.assert_called_once_with("merge", 40, "--merge", "--match-head-commit", self.batch["built_head"])

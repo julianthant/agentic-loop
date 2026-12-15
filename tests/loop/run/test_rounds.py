@@ -70,7 +70,7 @@ class RoundPoller(FakePoller):
     def issue(self, repository, number, *, caller="issues"):
         return row(number, status="In Progress", body=f"Branch: `{self.branch}`"), {"cards": []}
 
-    def commit_runs(self, repository, sha, deadline, *, refresh=False):
+    def commit_runs(self, repository, sha, deadline, *, resume=False, refresh=False):
         return {"data": {101: run(sha)}, "stale": False, "error": None}
 
 

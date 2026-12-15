@@ -222,7 +222,7 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 1)
         self.assertEqual(self.leases()[0].session, lease.session)
         self.assertEqual(self.tracking.rows[0]["card"], {
-            "status": {"name": "In Progress"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
+            "status": {"name": "Active"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
         })
 
     def test_closed_ticket_discards_its_unleased_round(self):

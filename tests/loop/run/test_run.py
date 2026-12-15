@@ -61,7 +61,7 @@ class StartTest(LoopCase):
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
-        self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+        self.assertEqual(self.tracking.cards[-1], (1, "status", "Active"))
 
     def test_start_stops_a_misrouted_worker_then_reselects_the_leased_account(self):
         orca = self.orcas["mac"]

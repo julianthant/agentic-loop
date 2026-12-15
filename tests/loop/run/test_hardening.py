@@ -24,7 +24,7 @@ class CardTest(LoopCase):
         self.open_lease(age=60)
         self.check()
         self.assertIn((1, "agent", ROUTE), self.tracking.cards)
-        self.assertIn((1, "status", "In Progress"), self.tracking.cards)
+        self.assertIn((1, "status", "Active"), self.tracking.cards)
         self.assertEqual(self.orcas["mac"].workers, [])
 
 

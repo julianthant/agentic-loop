@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from pathlib import Path
 
 from fleet.loop.decide.batch_run import label, select_run
@@ -6,6 +7,7 @@ from fleet.loop.decide.ci_steps import before_check
 from fleet.loop.escalation import RED
 
 INFRASTRUCTURE = re.compile(r"Set up job|Run actions/(?:checkout|setup-node|setup-python)@[\w./-]+")
+JOB_LINK = re.compile(r"/actions/runs/[0-9]+/job/([0-9]+)(?:[/?#]|$)")
 PASSED = frozenset({"success", "neutral", "skipped"})
 
 
@@ -67,10 +69,24 @@ def red_runs(batch, base_branch, runs, rows):
     return list(found.values()), unresolved
 
 
+def linked_job(row):
+    found = JOB_LINK.search(row.get("link") or "")
+    return int(found[1]) if found else None
+
+
 def unproven(rows, jobs):
+    """Each failed row needs the one current job its link names. A shared or repeated job proves neither row."""
     expected = {"fail": RED, "cancel": {"cancelled"}}
-    return [row for row in rows if row["bucket"] in expected and row["id"] in jobs and not any(
-        job["name"] == row["name"] and job["conclusion"] in expected[row["bucket"]] for job in jobs[row["id"]])]
+    failed = [row for row in rows if row["bucket"] in expected and row["id"] in jobs]
+    links = Counter((row["id"], linked_job(row)) for row in failed)
+
+    def proven(row):
+        number = linked_job(row)
+        matches = [job for job in jobs[row["id"]] if number is not None and job.get("id") == number]
+        return (len(matches) == links[row["id"], number] == 1 and matches[0]["name"] == row["name"]
+                and matches[0]["conclusion"] in expected[row["bucket"]])
+
+    return [row for row in failed if not proven(row)]
 
 
 def halves(members):

@@ -263,7 +263,7 @@ A failed required check from another pull request workflow follows the same rule
 even while GitHub reports the PR as blocked.
 
 Fleet acts only when no required check is still running and every failed or cancelled one
-matches a current, completed red run with a matching job. Every failed job in those runs
+matches a current, completed red run and its own linked job there. Every failed job in those runs
 needs named, completed failed steps or a proven timeout. One gap holds the whole batch: no
 split, return, repair record or rerun.
 

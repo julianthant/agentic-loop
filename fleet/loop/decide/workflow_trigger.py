@@ -2,6 +2,7 @@ import re
 
 INPUT = "fleet_batch"
 KEY = re.compile(r"(?P<indent> *)(?P<quote>[\"']?)(?P<key>[A-Za-z0-9_-]+)(?P=quote):(?: (?P<rest>.*))?")
+EXPRESSION = re.compile(r"\$\{\{\s*inputs\.fleet_batch\s*\}\}")
 COMMENT = re.compile(r"(?:^|\s)#.*")
 
 
@@ -13,10 +14,20 @@ def dispatchable(found, name):
 
 def dispatch_ready(text):
     top = _mapping(_lines(text))
-    if not top or "on" not in top or "run-name" not in top or f"inputs.{INPUT}" not in top["run-name"][0]:
+    if not top or "on" not in top or "run-name" not in top or not EXPRESSION.search(top["run-name"][0]):
         return False
     inputs = _child(_child(_child(top, "on"), "workflow_dispatch"), "inputs")
-    return bool(inputs) and INPUT in inputs
+    if not inputs or INPUT not in inputs:
+        return False
+    for name in inputs:
+        spec = _child(inputs, name)
+        if spec is None:
+            return False
+        if name == INPUT and spec.get("type", ("string",))[0] != "string":
+            return False
+        if name != INPUT and spec.get("required", ("false",))[0] != "false" and "default" not in spec:
+            return False
+    return True
 
 
 def _lines(text):

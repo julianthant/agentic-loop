@@ -261,10 +261,13 @@ starts a new generation with the same members and no inherited results.
 
 `landing_batch_extra_workflows` maps extra workflow files to path globs. At `checking`, Fleet
 selects each workflow whose globs match the complete diff from the pinned base to the batch
-head, counting both sides of a rename and every deleted path. An unreadable or empty diff
+head, counting both sides of a rename, every deleted path and every changed submodule
+commit, whatever the repository's `diff.ignoreSubmodules` says. An unreadable or empty diff
 holds the batch. Before dispatch, tracking reads the workflow and its file on the default
 branch. The workflow must be active. Its top-level `on` mapping must list `workflow_dispatch` with a
-`fleet_batch` input, and its top-level `run-name` must include `${{ inputs.fleet_batch }}`.
+`fleet_batch` string input, and its top-level `run-name` must contain the expression
+`${{ inputs.fleet_batch }}` itself. Every other input must be optional or have a default, because
+Fleet sends only `fleet_batch`.
 Comments and other mentions do not count. Tabs, anchors, flow mappings and duplicate keys
 make the file uncertain and hold the batch without reserving a dispatch:
 

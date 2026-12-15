@@ -186,7 +186,7 @@ def contains_member(root, head, sha):
 
 def proof_paths(root, base, head, extras):
     def changed(*specs):
-        output = _checked(root, "diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base, head, "--", *specs)
+        output = _checked(root, "diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", base, head, "--", *specs)
         if output and not output.endswith("\0"):
             raise GitHubError("incomplete batch path list")
         return output.split("\0")[:-1]

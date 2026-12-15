@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { isMerged, isOpen, type Row } from '../lib/model.ts'
+import { headlineOf, type Note } from '../lib/attention.ts'
+import { isOpen, type Row } from '../lib/model.ts'
 import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
@@ -22,13 +23,14 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
     <ol className="inline-flex items-start" aria-label="Stage">
       {STAGES.map((label, i) => {
         const state = track[i]
-        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped' : state}`
+        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped' : state === 'waiting' ? 'waiting for an answer' : state}`
         return (
           <li key={label} className="flex items-start">
             {i > 0 && <span aria-hidden className={cn('mt-[7px] h-px', compact ? 'w-2' : 'w-3', track[i - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
             <div className={cn('grid justify-items-center gap-1', compact ? 'w-12' : 'w-14')}>
               <span role="img" aria-label={name} className={cn('grid size-3.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
                 state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run ring-3 ring-run-bg',
+                state === 'waiting' && 'border-you bg-you-bg',
                 state === 'failed' && 'border-blk bg-blk ring-3 ring-blk-bg')}>
                 {state === 'done' && <Check aria-hidden className="size-2.5" strokeWidth={3} />}
                 {state === 'failed' && <X aria-hidden className="size-2.5" strokeWidth={3} />}
@@ -44,39 +46,48 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
   )
 }
 
-export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) {
-  const { counters, blocked, step, signal } = status
-  return (
-    <>
-      {signal && <p className="text-xs font-medium text-you [overflow-wrap:anywhere]">{signal}</p>}
-      {counters && <p className="text-xs whitespace-nowrap text-muted-foreground">{counters}</p>}
-      {blocked && <p className="text-xs text-blk [overflow-wrap:anywhere]">{blocked}</p>}
-      {step && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step}</p>}
-    </>
+const TONE: Record<Note['tone'], string> = { you: 'text-foreground', blk: 'text-blk', muted: 'text-muted-foreground' }
+
+export function Notes({ notes, compact }: { notes: Note[]; compact?: boolean }) {
+  return notes.map((note, i) => (
+    <div key={i} className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+      <p className={cn(compact ? 'line-clamp-3 text-xs' : 'text-sm leading-snug', TONE[note.tone], !compact && i === 0 && 'font-medium')}>
+        {note.label && <span className="font-medium">{note.label}: </span>}{note.lead}
+      </p>
+      {!compact && note.full && (
+        <details className="min-w-0 text-xs">
+          <summary className="w-fit cursor-pointer rounded-md py-1 font-medium text-muted-foreground hover:text-foreground">Full message</summary>
+          <p className="mt-1 rounded-md bg-muted p-3 leading-relaxed whitespace-pre-wrap select-text">{note.full}</p>
+        </details>
+      )}
+    </div>
+  ))
+}
+
+export function Warnings({ warnings, compact }: { warnings: string[]; compact?: boolean }) {
+  if (!warnings.length) return null
+  const list = (
+    <ul aria-label="Fleet warnings" className="grid min-w-0 gap-1 text-xs text-you [overflow-wrap:anywhere]">
+      {warnings.map((warning, i) => <li key={i} className={compact ? 'line-clamp-2' : 'whitespace-pre-wrap'}>{warning}</li>)}
+    </ul>
   )
+  return compact ? list : <Section title="Fleet warnings">{list}</Section>
 }
 
 export function Who({ row }: { row: Row }) {
-  if (!row.leases.length) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
+  if (!row.leases.length) return <span className="text-xs text-muted-foreground">{(kindOf(row) !== 'wait' && waitOf(row)) || 'No lease'}</span>
   return (
-    <ul className="grid min-w-44 gap-1.5 text-xs leading-snug">
+    <ul className="grid min-w-0 gap-1.5 text-xs leading-snug [overflow-wrap:anywhere] md:min-w-44">
       {whoOf(row, nowSeconds()).map((w, k) => (
         <li key={k} title={w.route}>
-          <span className="block whitespace-nowrap text-foreground">{w.top}</span>
-          <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
-            {w.items.map((item, i) => (
-              <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
-            ))}
+          <span className="block text-foreground">{w.top}</span>
+          <span className="flex flex-wrap gap-x-3 text-muted-foreground">
+            {w.items.map((item, i) => <span key={i} className={cn(item.warn && 'font-medium text-you')}>{item.text}</span>)}
           </span>
         </li>
       ))}
     </ul>
   )
-}
-
-export function Halt({ m, row }: { m: Model; row: Row }) {
-  const halt = m.haltOf(row)
-  return halt ? <p className="text-xs font-medium text-you">{halt}</p> : null
 }
 
 function MiniRow({ row, status }: { row: Row; status?: boolean }) {
@@ -96,27 +107,26 @@ function List({ rows, max = 6, status }: { rows: Row[]; max?: number; status?: b
 
 export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
   const fs = isFeature(row) ? slice ?? m.featureState(row) : null
-  const kind = fs ? fs.kind : isOpen(row) ? kindOf(row) : 'done'
   const parent = m.find(row.parent)
   const waits = fs ? fs.waits : m.blockers(row)
   const frees = fs ? fs.frees : m.unblocks.get(row.number) ?? []
-  const status = statusOf(row)
+  const head = fs ? null : headlineOf(row, m.haltOf(row))
   const tickets = fs ? [...fs.tickets].sort((a, b) => +isOpen(b) - +isOpen(a) || a.number - b.number) : []
   return (
     <>
       <div className="grid gap-1">
-        <IssueLink row={row} className="font-semibold leading-snug">{row.title}</IssueLink>
+        <IssueLink row={row} className="font-semibold leading-snug [overflow-wrap:anywhere]">{row.title}</IssueLink>
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge kind={kind} />
+        {fs ? <StatusBadge kind={fs.kind} /> : head && <StatusBadge kind={head.kind} label={head.label} />}
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && (row.round || row.card?.stage?.name || isMerged(row) || (kind === 'held' && row.batch)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
+        {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
-      {!fs && <RoundNotes status={status} />}
-      {!fs && <Halt m={m} row={row} />}
+      {head && <Notes notes={head.notes} />}
+      {head && <Warnings warnings={head.warnings} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
-      {!fs && row.leases.length > 0 && <Who row={row} />}
+      {!fs && (row.leases.length > 0 || trackOf(row)) && <Who row={row} />}
       <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} status /></Section>
       <Section title={frees.length ? `Blocks ${frees.length}` : 'Blocks nothing directly'}><List rows={frees} status /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
@@ -140,18 +150,26 @@ export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   )
 }
 
-export function TicketButton({ m, row, note, label }: { m: Model; row: Row; note: string; label?: string }) {
+export function TicketButton({ m, row, note, lead }: { m: Model; row: Row; note: string; lead?: string }) {
   const kind = kindOf(row)
-  const status = row.round && isOpen(row) ? statusOf(row) : null
-  const round = [status?.counters, status?.blocked].filter(Boolean).join(', ')
+  const head = headlineOf(row)
+  const block = !lead && head.notes.find((n) => n.tone === 'blk')
+  const second = lead ?? (block ? block.lead : null)
+  const warned = head.warnings.length ? `${head.warnings.length} Fleet warning${head.warnings.length === 1 ? '' : 's'}` : null
   return (
     <li>
       <Pop side="left" trigger={
-        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, round].filter(Boolean).join(', ')} className={rowButton}>
+        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, second, head.counters, warned].filter(Boolean).join(', ')} className={rowButton}>
           <Mark kind={kind} />
-          <span className="truncate text-[13px] font-medium">{label ?? row.title}</span>
+          <span className="truncate text-[13px] font-medium">{row.title}</span>
           <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
-          {status && <span className="col-start-2 col-end-[-1] grid text-left"><RoundNotes status={{ ...status, step: null }} /></span>}
+          {(second || head.counters || warned) && (
+            <span className="col-start-2 col-end-[-1] grid min-w-0 gap-0.5 text-left text-xs [overflow-wrap:anywhere]">
+              {second && <span className={cn('line-clamp-2', block && 'text-blk')}>{second}</span>}
+              {head.counters && <span className="text-muted-foreground">{head.counters}</span>}
+              {head.warnings.map((warning, i) => <span key={i} className="line-clamp-2 text-you">{warning}</span>)}
+            </span>
+          )}
         </button>
       }><Details m={m} row={row} /></Pop>
     </li>

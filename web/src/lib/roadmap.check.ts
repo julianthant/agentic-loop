@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { awaitsOperator, isOpen, openingProject, type Milestone, type Ref, type Round, type Row } from './model.ts'
-import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, waitOf, whoOf, whoParts, type LiveLease } from './roadmap.ts'
+import { build, workerState, projectTotals, kindOf, statusOf, tally, trackOf, waitOf, whoOf, whoParts, type LiveLease } from './roadmap.ts'
 
 const REPO = 'o/p'
 const ref = (number: number, state = 'OPEN', repo = REPO): Ref => ({ number, state, repository: { nameWithOwner: repo } })
@@ -26,7 +26,7 @@ assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')
 assert.equal(trackOf(T(1)), null)
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Coding' } } })), ['active', 'pending', 'pending', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'CI running' } } })), ['done', 'active', 'pending', 'pending'])
-assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Needs you' } }, leases: [lease('Reviewing')] })), ['done', 'done', 'failed', 'pending'])
+assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Needs you' } }, leases: [lease('Reviewing')] })), ['done', 'done', 'waiting', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Merging' } } })), ['done', 'done', 'done', 'active'])
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9 } })), ['done', 'active', 'pending', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
@@ -46,7 +46,7 @@ for (const [states, track] of [
 assert.deepEqual(trackOf(at('reviewing', {}, { pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
 assert.deepEqual(trackOf(at('ci_green', {}, { card: null, leases: [] })), ['done', 'done', 'active', 'pending'])
 assert.deepEqual(trackOf(at('landing', { blocked: 'moved' })), ['done', 'done', 'done', 'failed'])
-assert.deepEqual(trackOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' } } })), ['done', 'done', 'failed', 'pending'])
+assert.deepEqual(trackOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' } } })), ['done', 'done', 'waiting', 'pending'])
 
 const stale = { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator' } }
 assert.deepEqual(statusOf(at('ci_pending', { ci_rounds: 1, fix_rounds: 2 }, { card: stale })),
@@ -56,9 +56,9 @@ assert.equal(statusOf(at('coding', {}, { card: live })).step, 'Writing tests')
 const held = { stage: { name: 'Needs you' }, step: { text: 'Pick one' } }
 for (const card of [stale, { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator — Mac2 offline' } }]) {
   const leased = { card, leases: [lease('Coding')] }
-  for (const row of [T(1, leased), at('coding', { asking: false }, { card }), at('coding', { asking: true }, { card })]) {
+  for (const [row, label] of [[T(1, leased), 'Needs you'], [at('coding', { asking: false }, { card }), 'Needs you'], [at('coding', { asking: true }, { card }), 'Worker question']] as const) {
     assert.equal(awaitsOperator(row), true)
-    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', 'Needs you', card.step.text])
+    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', label, card.step.text])
   }
 }
 for (const [card, hold] of [[held, 'question']] as const) {
@@ -272,8 +272,7 @@ assert.equal(byNum(10).parked, 'Queued for timing-window, #3')
 assert.equal(kindOf(byNum(11)), 'blk')
 assert.equal(statusOf(byNum(11)).label, 'Blocked')
 assert.equal(kindOf(byNum(12)), 'blk')
-assert.deepEqual(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).items, ['queued for timing-window, #2'])
-assert.equal(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).stale, false)
+assert.deepEqual(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).items, [{ text: 'Queued for timing-window, #2', warn: false }])
 for (const [state, text] of [['ci_pending', 'Waiting on task CI'], ['ci_retry', 'Waiting on task CI'], ['ci_green', 'Waiting on review'], ['reviewing', 'Waiting on review'], ['coding', null], ['landing', null]] as const)
   assert.equal(waitOf(T(1, { round: round(state) })), text, state)
 assert.equal(waitOf(T(1, { round: round('ci_pending'), leases: [lease('Coding')] })), null, 'a lease shows its own route')
@@ -283,24 +282,25 @@ assert.equal(waitOf(T(1)), null)
 console.log('roadmap ok')
 
 const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acct-a', host: 'mac' }
+const texts = (who: ReturnType<typeof whoParts>) => who.items.map((item) => item.text)
 const w = whoParts({ ...lease('Coding', 40), restarts: 1, session }, 100)
 assert.equal(w.top, 'Coder · Sonnet 5.5 medium')
-assert.deepEqual(w.items, ['acct-a', 'mac', '60s ago', '1 restart'])
-assert.deepEqual(whoParts({ ...lease('Coding', 40), session: { ...session, account: '' } }, 100).items,
-  ['mac', '60s ago'])
-assert.equal(w.stale, false)
-assert.deepEqual(whoParts({ ...lease('Coding', 40), restarts: 2 }, 100).items, ['60s ago', '2 restarts'])
-assert.deepEqual(whoParts(lease('Advising', 40), 100, { ...lease('Coding', 30), restarts: 2, escalations: 1 }).items,
-  ['60s ago', '2 restarts', '1 escalation'])
-assert.equal(whoParts(lease('Coding', 1), 1000).stale, true)
+assert.deepEqual(texts(w), ['acct-a', 'mac', 'Last lease update 60s ago', '1 restart'])
+assert.deepEqual(texts(whoParts({ ...lease('Coding', 40), session: { ...session, account: '' } }, 100)),
+  ['mac', 'Last lease update 60s ago'])
+assert.ok(w.items.every((item) => !item.warn))
+assert.deepEqual(texts(whoParts({ ...lease('Coding', 40), restarts: 2 }, 100)), ['Last lease update 60s ago', '2 restarts'])
+assert.deepEqual(texts(whoParts(lease('Advising', 40), 100, { ...lease('Coding', 30), restarts: 2, escalations: 1 })),
+  ['Last lease update 60s ago', '2 restarts', '1 escalation'])
+assert.deepEqual(whoParts(lease('Coding', 1), 1000).items, [{ text: 'Last lease update 17m ago', warn: true }])
 
-assert.equal(harnessText(null, 100), undefined)
-assert.equal(harnessText({ liveness: 'live', activity: 'working', output_at: 80, progress_at: 40 }, 100), 'working, active 20s ago')
-assert.equal(harnessText({ liveness: 'live', activity: 'idle', waiting: true }, 100), 'waiting')
-assert.equal(harnessText({ liveness: 'exited', activity: 'idle', output_at: 30 }, 100), 'exited, active 70s ago')
-assert.equal(harnessText({ liveness: 'live', activity: 'working', turn: { phase: 'idle', at: 99, tools: {} } }, 100), 'idle, active 1s ago')
-assert.equal(harnessText({ liveness: 'live', turn: { phase: 'generating', at: 80, tools: { call: 100 } } }, 100), 'tool overdue, active 20s ago')
-assert.deepEqual(whoParts({ ...lease('Coding', 40), harness: { liveness: 'live', activity: 'idle' } }, 100).items, ['60s ago', 'idle'])
+assert.equal(workerState(null, 100), undefined)
+assert.deepEqual(workerState({ liveness: 'live', activity: 'working', output_at: 80, progress_at: 40 }, 100), { state: 'working', at: 80 })
+assert.deepEqual(workerState({ liveness: 'live', activity: 'idle', waiting: true }, 100), { state: 'waiting', at: null })
+assert.deepEqual(workerState({ liveness: 'exited', activity: 'idle', output_at: 30 }, 100), { state: 'exited', at: 30 })
+assert.deepEqual(workerState({ liveness: 'live', activity: 'working', turn: { phase: 'idle', at: 99, tools: {} } }, 100), { state: 'idle', at: 99 })
+assert.deepEqual(workerState({ liveness: 'live', turn: { phase: 'generating', at: 80, tools: { call: 100 } } }, 100), { state: 'tool call overdue', at: 80 })
+assert.deepEqual(whoParts({ ...lease('Coding', 40), harness: { liveness: 'live', activity: 'idle' } }, 100).items.map((item) => item.text), ['Idle', 'Last lease update 60s ago'])
 
 const queuedBatch = T(2874, { labels: [{ name: 'later' }], batch: 3078, card: { ...todo, stage: { name: 'Queued' } } })
 assert.equal(kindOf(queuedBatch), 'held')
@@ -372,9 +372,9 @@ const coding: LiveLease = { ...lease('Coding', 9_000), started_at: 2_800, sessio
 const reviewing: LiveLease = { ...lease('Reviewing', 9_960), role: 'reviewer', started_at: 9_940 }
 const who = whoOf(T(1, { leases: [coding, reviewing] }), 10_000)
 assert.deepEqual(who.map((w) => w.top), ['Reviewer', 'Coder · Sonnet 5.5 medium'], 'every lease on the ticket is shown')
-assert.deepEqual(who[0].items, ['60s on ticket', '40s ago'])
-assert.deepEqual(who[1].items, ['mac', '2h on ticket', '17m ago'])
-assert.equal(who[1].items[who[1].ageIndex], '17m ago')
+assert.deepEqual(texts(who[0]), ['Assigned 60s ago', 'Last lease update 40s ago'])
+assert.deepEqual(texts(who[1]), ['mac', 'Assigned 2h ago', 'Last lease update 17m ago'])
+assert.deepEqual(who[1].items.filter((item) => item.warn).map((item) => item.text), ['Last lease update 17m ago'])
 
 const loopResult = { checked_at: 1, next_check_at: 2, actions: [], hosts_down: ['mac'] }
 const onHosts = build([T(1, { leases: [{ ...lease('Coding'), session: { host: 'mac' } }] }), T(2, { leases: [{ ...lease('Coding'), session: { host: 'pc' } }] })],

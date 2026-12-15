@@ -1,10 +1,8 @@
 import { isOpen, type Ref, type Row } from './model.ts'
-import type { LoopState } from './panels.ts'
 
 const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
 const byNumber = (a: Row, b: Row) => a.number - b.number
 const TICKET_TYPES = ['Task', 'Bug']
-const SEAT_SHORT = /no free sessions|no configured account|quota|account unavailable/i
 type Waiting = { row: Row; reason: string }
 const ceilingOf = (row: Row) => (row as Row & { ceiling_files?: string[] }).ceiling_files ?? []
 const refName = (ref: Ref, repo: string) => {
@@ -41,11 +39,4 @@ export function nextUp(rows: Row[], repo = '') {
     for (const file of ceilingOf(row)) busy.set(file, row.number)
   }
   return { next, waiting }
-}
-
-export function nextUpNote(next: Row[], loop: LoopState | null, repo: string) {
-  if (loop?.result?.paused) return 'The loop is paused, so it starts nothing.'
-  if (!next.length) return 'Nothing is ready to start.'
-  const seatless = loop?.result?.actions.some((a) => a.repository === repo && a.kind === 'start' && SEAT_SHORT.test(a.state))
-  return seatless ? 'No free seat: these start when one frees.' : null
 }

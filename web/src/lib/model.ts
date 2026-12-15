@@ -67,7 +67,7 @@ export const awaitsOperator = (row: Row) => {
   const card = row.card?.stage?.name === 'Needs you'
   const step = personWait(row.card?.step?.text)
   const round = row.round
-  if (!round) return card || step
+  if (!round) return card || step || !!row.waiting?.questions.length
   return !!round.asking || (card && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
     (round.state === 'coding' && !round.blocked && step && row.leases.some((lease) => lease.role === 'coder'))
 }

@@ -1,13 +1,13 @@
-import { ago, parkedReason, refState, span, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
+import { ago, parkedReason, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { awaitsOperator, isMerged, isOpen, personWait, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
-export const KIND_LABEL: Record<Kind, string> = { you: 'Needs you', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' }
+export const KIND_LABEL: Record<Kind, string> = { you: 'Needs attention', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' }
 const RANK: Record<Kind, number> = { you: 0, run: 1, ready: 2, blk: 3, wait: 4, held: 5 }
 export const STAGES = ['Code', 'Task CI', 'Review', 'Merge'] as const
-export type Checkpoint = 'pending' | 'active' | 'done' | 'failed'
+export type Checkpoint = 'pending' | 'active' | 'done' | 'failed' | 'waiting'
 
 const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
 export const isFeature = (row: Row) => row.type?.name === 'Feature' || row.sub_issues.length > 0
@@ -27,7 +27,7 @@ const shortModel = (model: string, agent: string) =>
 
 export const STALE_LEASE = 600
 
-export function harnessText(h: Harness | null | undefined, now: number) {
+export function workerState(h: Harness | null | undefined, now: number) {
   if (!h) return undefined
   const turn = h.turn
   const deadlines = Object.values(turn?.tools ?? {})
@@ -35,30 +35,42 @@ export function harnessText(h: Harness | null | undefined, now: number) {
     (['dead', 'exited'].includes(h.liveness ?? '') || ['exited', 'released'].includes(h.terminal_state ?? ''))
   let state = h.liveness === 'live' ? h.activity ?? 'live' : h.liveness ?? 'unknown'
   if (exited) state = 'exited'
-  else if (deadlines.length) state = deadlines.some((deadline) => now >= deadline) ? 'tool overdue' : 'in tool call'
+  else if (deadlines.length) state = deadlines.some((deadline) => now >= deadline) ? 'tool call overdue' : 'in tool call'
   else if (turn) state = turn.phase
   else if (h.waiting) state = 'waiting'
-  const last = turn?.at ?? Math.max(h.output_at ?? 0, h.progress_at ?? 0)
-  return last ? `${state}, active ${ago(last, now)}` : state
+  return { state, at: (turn?.at ?? Math.max(h.output_at ?? 0, h.progress_at ?? 0)) || null }
 }
 
-export function whoParts(l: LiveLease, now: number, coder = l, queued?: string | null) {
+const RESTING = ['idle', 'waiting', 'live']
+const WORKER_STATE: Record<string, string> = { exited: 'Worker exited', dead: 'Worker exited', unknown: 'Worker state unknown', live: 'Worker live' }
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+export function whoParts(l: LiveLease, now: number, coder = l, queued?: string | null, waiting = !!queued) {
   const [agent = '', model, effort] = (l.session?.route ?? '').split('/')
-  const role = l.role[0].toUpperCase() + l.role.slice(1)
-  const top = [role, [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
-  const age = queued ? queued.charAt(0).toLowerCase() + queued.slice(1) : ago(l.updated_at, now)
+  const top = [capital(l.role), [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
+  const worker = workerState(l.harness, now)
+  const resting = waiting && !!worker && RESTING.includes(worker.state)
+  const updated = ago(l.updated_at, now)
+  const active = worker?.at ? ago(worker.at, now) : null
+  const item = (text: string | false | null | undefined, warn = false) => (text ? [{ text, warn }] : [])
   const items = [
-    l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host,
-    l.started_at != null && `${span(now - l.started_at)} on ticket`, age, harnessText(l.harness, now),
-    l.same_model_fallback && 'Same-model fallback',
-    coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
-    !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
-  ].filter((x): x is string => !!x)
-  return { top, items, ageIndex: items.indexOf(age), stale: !queued && now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
+    ...item(l.session?.account?.replace(new RegExp(`^${agent}-`), '')), ...item(l.session?.host),
+    ...item(l.started_at != null && `Assigned ${ago(l.started_at, now)}`),
+    ...item(queued),
+    ...item(worker && (resting ? 'Waiting' : WORKER_STATE[worker.state] ?? capital(worker.state)), !!worker && ['exited', 'dead', 'tool call overdue'].includes(worker.state)),
+    ...item(!queued && `Last lease update ${active === updated ? 'and activity ' : ''}${updated}`, !resting && now - l.updated_at > STALE_LEASE),
+    ...item(active && (queued || active !== updated) && `Last activity ${active}`),
+    ...item(l.same_model_fallback && 'Same-model fallback'),
+    ...item(coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`),
+    ...item(!!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`),
+  ]
+  return { top, items, route: l.session?.route ?? undefined }
 }
 
-export const whoOf = (row: Row, now: number) =>
-  byUpdate(row).map((l) => whoParts(l, now, row.leases.find((c) => c.role === 'coder'), row.parked))
+export const whoOf = (row: Row, now: number) => {
+  const waiting = ['you', 'wait'].includes(kindOf(row))
+  return byUpdate(row).map((l) => whoParts(l, now, row.leases.find((c) => c.role === 'coder'), row.parked, waiting))
+}
 
 const inBatch = (row: Row) => !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
 const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
@@ -94,7 +106,7 @@ function stateOf(row: Row, ref: IssueRef) {
 
 const ended = (row: Row, refs: IssueRef[]) => refs.length > 0 && refs.every((ref) => stateOf(row, ref) === 'closed')
 const endedText = (row: Row, text: string | null | undefined) => ended(row, dependencyRefs(text))
-const liveBlock = (row: Row) => {
+export const liveBlock = (row: Row) => {
   const round = row.round
   return round?.blocked && !ended(row, dependencyRefs(round.blocked, round.waits_on)) ? round.blocked : null
 }
@@ -159,13 +171,20 @@ export function statusOf(row: Row): Status {
   return row.signals?.length ? { ...status, signal: row.signals.join(' · ') } : status
 }
 
+function attentionLabel(row: Row) {
+  if (row.card?.stage?.name === 'Needs you' || row.round?.hold === 'operator') return 'Needs you'
+  if (row.round?.asking || row.waiting?.questions.length) return 'Worker question'
+  const reason = personWait(row.round?.blocked) ? row.round?.blocked : stepText(row)
+  return /^waiting on:\s*orchestrator\b/i.test(reason?.replaceAll('`', '').trim() ?? '') ? 'Waiting on orchestrator' : 'Needs you'
+}
+
 function baseStatus(row: Row): Status {
   const round = row.round
   const card = row.card?.stage?.name
   const step = row.card?.step?.text ?? null
   const counters = round ? `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}` : null
   if (isMerged(row)) return { label: 'Merged', step: null, counters, blocked: null }
-  if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: questionOf(row) ?? (round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step), counters, blocked: null }
+  if (awaitsOperator(row)) return { label: attentionLabel(row), step: questionOf(row) ?? (round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step), counters, blocked: null }
   const kind = kindOf(row)
   if (kind === 'wait') return { label: KIND_LABEL.wait, step: waitingReason(row), counters, blocked: null }
   if (kind === 'held') return { label: heldLabel(row), step: null, counters, blocked: null }
@@ -192,8 +211,8 @@ export function trackOf(row: Row): Checkpoint[] | null {
   const stage = card && card !== 'Needs you' ? card : lease?.stage ?? null
   const at = (round && ROUND_STAGES[round.state]?.[0]) ?? (stage ? stepOf(stage) : pull ? 1 : 0)
   const kind = kindOf(row)
-  const failed = kind === 'you' || kind === 'blk' || round?.state === 'ci_failed'
-  return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' || kind === 'held' ? 'pending' : failed ? 'failed' : 'active'))
+  const current = kind === 'blk' || round?.state === 'ci_failed' ? 'failed' : kind === 'you' ? 'waiting' : 'active'
+  return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' || kind === 'held' ? 'pending' : current))
 }
 
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>
@@ -339,7 +358,6 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const down = [...new Set(row.leases.map((l) => l.session?.host).filter((h): h is string => !!h && !!result?.hosts_down.includes(h)))]
     return [result?.paused && 'Loop paused', down.length > 0 && `Host ${down.join(', ')} ${down.length === 1 ? 'is' : 'are'} down`].filter(Boolean).join(' · ') || null
   }
-  const queue = nextUp(rows, repo)
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)
 
@@ -351,7 +369,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
     held: of('held').sort(byNumber),
     you: of('you').length,
-    next: queue.next, nextWaiting: queue.waiting.filter((w) => !now.includes(w.row)),
+    next: nextUp(rows, repo).next,
   }
 }
 export type Model = ReturnType<typeof build>

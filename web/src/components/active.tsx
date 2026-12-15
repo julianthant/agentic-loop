@@ -1,16 +1,19 @@
 import { useState } from 'react'
 import { BUCKETS, type ActiveView, type Bucket, type Entry } from '../lib/active.ts'
+import { headlineOf } from '../lib/attention.ts'
 import type { Kind, Model } from '../lib/roadmap.ts'
 import { TicketButton } from './details.tsx'
 import { Empty, Mark, Panel, cn } from './ui.tsx'
 
 const MARK: Record<Bucket, Kind> = { Todo: 'ready', Blocked: 'blk', Waiting: 'wait', Held: 'held' }
 
-function Entries({ m, entries, label }: { m: Model; entries: Entry[]; label: string }) {
+function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; label: string; detailed?: boolean }) {
   if (!entries.length) return <Empty>No {label} tickets.</Empty>
   return (
     <ul aria-label={label} className="-mx-1.5 grid">
-      {entries.map((e) => <TicketButton key={e.row.number} m={m} row={e.row} note={e.reason} />)}
+      {entries.map((e) => detailed
+        ? <TicketButton key={e.row.number} m={m} row={e.row} note={headlineOf(e.row).label} lead={e.reason} />
+        : <TicketButton key={e.row.number} m={m} row={e.row} note={e.reason} />)}
     </ul>
   )
 }
@@ -46,8 +49,8 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel id="h-you" title="Needs you" meta="Tickets waiting on the operator and open decisions">
-      <Entries m={m} entries={view.needsYou} label="Needs you" />
+    <Panel id="h-you" title="Needs attention" meta="Open worker questions and tickets waiting on the operator">
+      <Entries m={m} entries={view.needsYou} label="Needs attention" detailed />
     </Panel>
   )
 }

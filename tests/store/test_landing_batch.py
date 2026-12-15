@@ -55,6 +55,16 @@ class LandingBatchTest(unittest.TestCase):
             self.assertTrue(store.finish_batch(saved))
             self.assertEqual(store.landing_batch(saved["generation"]), saved)
 
+    def test_rebuild_records_cleanup_for_numeric_pull(self):
+        with open_project(self.path) as store:
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut")
+            saved = store.update_batch(batch, stage="checking", branch="batch/1", built_head="b" * 40,
+                                       pull=42, receipts={"push": "b" * 40})
+            store.rebuild_batch(saved, "c" * 40, "next")
+            retired = store.landing_batch(saved["generation"])
+            self.assertEqual(retired["receipts"]["cleanup"], {"branch": "batch/1", "head": "b" * 40, "pull": 42})
+            self.assertEqual(store.landing_batch()["base"], "c" * 40)
+
     def test_the_cut_pins_its_workflow(self):
         with open_project(self.path) as store:
             batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut", workflow="batch.yml")

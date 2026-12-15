@@ -200,6 +200,14 @@ class BatchTest(TestCase):
         self.assertEqual(contributors(("a", "b", "c", "d"), conflicts), {"a": ("x",), "b": ("x",), "c": ("x",)})
         self.assertEqual(len(checks), len(set(checks)))
 
+    def test_contributor_behind_an_unmergeable_group_is_still_named(self):
+        def conflicts(heads):
+            if set(heads) == {"a", "c"}:
+                return False
+            return ("x",) if "a" in heads or "b" in heads else None
+
+        self.assertEqual(contributors(("a", "b", "c"), conflicts), {"a": ("x",), "b": ("x",)})
+
     def test_checkout_normalization_preserves_the_committed_crlf_blob(self):
         (self.root / "legacy").write_bytes(b"original\r\n")
         self.git("add", "legacy")

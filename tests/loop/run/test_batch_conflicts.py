@@ -233,6 +233,9 @@ class BatchConflictTest(BatchConflictCase):
             self.assertEqual(self.store.ticket_round(REPO, issue).state, "landing_retry")
             self.assertEqual(self.store.landing_batch(batch["generation"])["receipts"]["conflicts"],
                              [self.evidence(issue, pull, self.reviewed, "base", "task.txt")])
+            with open_project(self.project.database) as reopened:
+                self.assertIsNone(reopened.landing_batch())
+                self.assertEqual(reopened.ticket_round(REPO, 1).state, "push" if issue == 2 else "landing_retry")
         for _ in range(2):
             self.assertIsNone(self.step())
         self.assertEqual((self.ticket().ci_rounds, self.second().ci_rounds), (1, 1))
@@ -264,6 +267,32 @@ class BatchConflictTest(BatchConflictCase):
                 self.assertEqual((held["generation"], held["stage"]), (batch["generation"], "admitted"))
                 self.assertEqual(held["blockers"], ["Evidence for the admitted batch is unavailable."])
         self.assertEqual((self.ticket(), self.leases()), (before, []))
+
+    def test_git_failure_while_naming_contributors_keeps_the_generation(self):
+        self.add_second_member("task.txt")
+        batch = self.reach("admitted")
+        before = self.ticket(), self.second()
+
+        def broken(path, *args, **kwargs):
+            if any(str(arg).startswith("Compare ") for arg in args):
+                return 128, "failed"
+            return git(path, *args, **kwargs)
+
+        with patch("fleet.github.batch.git", broken):
+            held = self.step()
+        self.assertEqual((held["generation"], held["stage"], held["receipts"]), (batch["generation"], "admitted", {}))
+        self.assertEqual(held["blockers"], ["Evidence for the admitted batch is unavailable."])
+        self.assertEqual((self.ticket(), self.second()), before)
+        self.assertEqual([member["issue"] for member in self.step("reserved")["members"]], [2])
+
+    def test_deferral_binds_only_the_pull_it_was_recorded_for(self):
+        self.add_second_member("task.txt")
+        self.reach("admitted")
+        self.assertTrue(self.store.finish_batch(self.step("reserved")))
+        deferred = {"pull": 16, "head": self.reviewed}
+        with open_project(self.project.database) as reopened:
+            self.assertEqual(len(reopened.batch_conflicts(REPO, deferred)), 2)
+            self.assertEqual(reopened.batch_conflicts(REPO, deferred | {"pull": 99}), [])
 
     def test_moved_member_head_or_base_holds_the_conflict(self):
         self.clash()

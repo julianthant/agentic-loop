@@ -90,7 +90,8 @@ def reconcile(loop, project, rows, tickets, states, leases, delegated):
         if row.get("card") is None:
             continue
         status, add, remove = changes(tickets[issue], row, states.get(issue), issue in live, hosts, loop.machine["tiers"])
-        if issue in delegated:
+        if issue in delegated or (status == "Active" and tickets[issue].card == "In Progress"
+                                  and loop.tracking.active_status.get(repo) == "In Progress"):
             status = None
         if status or add or remove:
             work = partial(apply_changes, loop.tracking, repo, issue, status, add, remove)

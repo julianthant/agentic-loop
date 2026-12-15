@@ -1,8 +1,10 @@
 """Shared hourly budgets for all configured projects."""
 
 from collections import Counter, deque
+from contextvars import ContextVar
 from threading import Lock
 
+CARD_ORIGIN = ContextVar("card_origin", default=("card", "card_write"))
 DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
 RESERVES = {"rest": 1, "graphql": 10}
 
@@ -42,10 +44,10 @@ class Quota:
         self._retry_at = 0
         self._lock = Lock()
 
-    def _budget(self, name, now):
+    def _budget(self, name, now, *, card=False):
         calls, counts, sources = self._calls[name], self._counts[name], self._sources[name]
         while calls and calls[0][0] <= now - 3600:
-            _, cost, source, issue = calls.popleft()
+            _, cost, source, issue, _ = calls.popleft()
             if issue is not None:
                 self._issue_reads[issue] -= 1
                 if not self._issue_reads[issue]:
@@ -63,11 +65,11 @@ class Quota:
         if reset_at is not None and reset_at <= now:
             remaining = reset_at = None
         available = self._limits[name] - points
-        reserve = RESERVES[name]
+        reserve = RESERVES[name] + (self._floor if card else 0)
         retry_at = self._retry_at if self._retry_at > now else 0
         if available < reserve:
             needed = reserve - available
-            for at, cost, _, _ in calls:
+            for at, cost, _, _, _ in calls:
                 needed -= cost
                 if needed <= 0:
                     retry_at = max(retry_at, at + 3600)
@@ -100,13 +102,27 @@ class Quota:
                 callers[caller] += count
                 issues[issue] += count
             budgets["rest"]["issue_reads_last_hour"] = {"by_caller": dict(callers), "by_issue": dict(issues)}
+            demand = {}
+            for _, cost, source, _, origin in self._calls["graphql"]:
+                if origin:
+                    caller, reason = origin
+                    reasons = demand.setdefault(source, {}).setdefault(caller, {})
+                    reasons[reason] = reasons.get(reason, 0) + cost
+            budgets["graphql"]["demand_points_last_hour"] = demand
             return budgets
 
     def request(self, name, source, read, *, issue=None):
+        origin = None
+        if isinstance(source, tuple):
+            source, caller, reason = source
+            origin = caller, reason
+        card = source == "card_field" or origin is not None and origin[0] == "card"
+        if card:
+            origin = CARD_ORIGIN.get()
         reserve = RESERVES[name]
         with self._lock:
             now = self._clock()
-            budget = self._budget(name, now)
+            budget = self._budget(name, now, card=card)
             if budget["retry_at"] is not None or budget["available"] < reserve:
                 raise BudgetReached(name, budget["retry_at"])
             self._in_flight[name] += reserve
@@ -119,7 +135,7 @@ class Quota:
                 self._in_flight[name] -= reserve
                 now = self._clock()
                 cost = self._record(name, result, now) if result is not None else reserve
-                self._calls[name].append((now, cost, source, issue))
+                self._calls[name].append((now, cost, source, issue, origin))
                 if issue is not None:
                     self._issue_reads[issue] += 1
                 self._counts[name][cost] += 1

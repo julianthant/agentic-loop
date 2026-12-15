@@ -20,6 +20,14 @@ class Cards:
             pending[field] = (card, value, revision)
         return card | {field: value}
 
+    def usable(self, repo, number, sample, details, revision, fresh):
+        if details is None or sample["stale"] and not sample.get("restored"):
+            return False
+        if not revision or fresh:
+            return not revision
+        with self._lock:
+            return any(needed == revision for _, _, needed in self._pending.get((repo, number), {}).values())
+
     def read(self, repo, number, card, revision, *, tracked):
         with self._lock:
             key = repo, number

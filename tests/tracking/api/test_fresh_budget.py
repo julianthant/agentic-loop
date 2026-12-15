@@ -131,3 +131,102 @@ class FreshBudgetTest(TestCase):
             self.assertEqual(old.result(timeout=2)[1]["data"]["card"]["stage"]["name"], "Todo")
         self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
+
+    def test_confirmed_card_write_overlays_the_poll_without_an_issue_query(self):
+        self.tracking.poller.poll(self.repo)
+        self.github.graph_calls.clear()
+        path = self.path.split("&fresh")[0]
+        for field, value in (("stage", "Coding"), ("step", "Reading")):
+            self.assertEqual(self.request(path.replace("issues", "cards"), {"field": field, "value": value})[0], 200)
+        row = self.request(path)[1]["data"]
+        self.assertEqual(row["body"], "Open issue")
+        self.assertEqual(row["card"]["stage"], {"name": "Coding"})
+        self.assertEqual(row["card"]["step"], {"text": "Reading"})
+        self.assertEqual(self.github.graph_calls, [])
+        self.assertEqual(self.request(self.path)[1]["data"]["body"], "Updated")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
+
+    def test_card_work_waits_at_the_floor_but_fresh_decisions_still_read(self):
+        from fleet.github.cards import CardWriter
+        from fleet.tracking.poller import Poller
+
+        projects = [{"repository": repo, "board": 1} for repo in self.tracking.projects]
+        poller = Poller(projects, self.github, clock=lambda: self.now, hourly_limits={"graphql": 30}, floor=20)
+        self.tracking.poller = poller
+        self.tracking.card_writer = CardWriter(poller.card_field, self.github.graphql)
+        poller.poll(self.repo)
+        self.github.graph_calls.clear()
+        for issue in (7, 9):
+            path = f"/api/cards?repo={self.repo}&number={issue}"
+            status, body = self.request(path, {"field": "stage", "value": "Coding"})
+            self.assertEqual((status, body["budget"], body["retry_at"]), (503, "graphql", 3700))
+        self.assertEqual(self.github.graph_calls, [])
+        self.assertEqual(self.request(self.path)[0], 200)
+        self.assertEqual(decision_issue(TrackingClient(self.url), self.repo, 9)["body"], "Old issue")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}, {"ids": ["old"]}])
+        self.now += 3600
+        self.assertEqual(poller.card_field("card", "Agent state").status, 200)
+
+    def test_remote_graphql_floor_defers_cards_until_github_reset(self):
+        from fleet.tracking.poller.quota import BudgetReached, Quota
+
+        quota = Quota(lambda: self.now, None, 250)
+        reply = Response(200, {"x-ratelimit-remaining": "200", "x-ratelimit-reset": "500"},
+                         {"data": {"rateLimit": {"cost": 1}}})
+        quota.request("graphql", "issue_details", lambda: reply)
+        with self.assertRaises(BudgetReached) as caught:
+            quota.request("graphql", "card_field", lambda: self.fail("card spent the reserve"))
+        self.assertEqual(caught.exception.retry_at, 500)
+        self.assertIs(quota.request("graphql", "issue_on_demand", lambda: reply), reply)
+        self.now = 500
+        self.assertIs(quota.request("graphql", "card_field", lambda: reply), reply)
+
+    def test_rolling_points_distinguish_cold_fresh_card_and_retry_callers(self):
+        from urllib.request import urlopen
+
+        from fleet.github.cards import CardWriter
+
+        poller = self.tracking.poller
+        self.tracking.card_writer = CardWriter(poller.card_field, self.github.graphql)
+        self.assertEqual(self.request(self.path.split("&fresh")[0])[0], 200)
+        client = TrackingClient(self.url)
+        decision_issue(client, self.repo, 7)
+        client.write_card(self.repo, 7, "stage", "Coding")
+        attempts = []
+
+        def lose_first_reply(request, timeout):
+            attempts.append(request.full_url)
+            if len(attempts) == 1:
+                raise TimeoutError("lost reply")
+            return urlopen(request, timeout=timeout)
+
+        with patch("fleet.loop.run.inputs.sleep"):
+            TrackingClient(self.url, opener=lose_first_reply).write_card(self.repo, 7, "stage", "Coding")
+
+        def points():
+            return self.request("/api/status")[1]["graphql"]["demand_points_last_hour"]
+
+        self.assertEqual(points(), {
+            "issue_on_demand": {"issues": {"cold_restart": 2}, "loop": {"fresh_read": 2, "card_write": 2, "retry": 2}},
+            "card_field": {"loop": {"card_write": 1, "retry": 1}},
+        })
+        self.now += 3600
+        self.assertEqual(points(), {})
+
+    def test_rate_limited_mutation_reports_reset_without_replaying_the_write(self):
+        from fleet.github.cards import CardWriter
+        from fleet.loop.run.inputs import TrackingError
+
+        attempts = []
+
+        def limited(query, variables):
+            attempts.append(variables)
+            return Response(200, {"x-ratelimit-reset": "1800000000"},
+                            {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})
+
+        poller = self.tracking.poller
+        poller.poll(self.repo)
+        self.tracking.card_writer = CardWriter(poller.card_field, limited)
+        with self.assertRaisesRegex(TrackingError, "rate limit.*retry_at=1800000000"):
+            TrackingClient(self.url).write_card(self.repo, 7, "stage", "Coding")
+        self.assertEqual(len(attempts), 1)

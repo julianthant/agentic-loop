@@ -168,11 +168,7 @@ def stopped(orca, worktree, handle, pane, host, *, accounts=None, dispatch=None,
     if not pane:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-    rows = [row for row in listing.get("terminals") or []
-            if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
-    if rows:
-        return False
-    return covered(listing, host)
+    return bool(host) and listing_absent(listing, handle, pane, host, None)
 
 
 def absent(orca, worktree, handle, pane, host, *, dispatch=None):
@@ -183,42 +179,83 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     return listing_absent(listing, handle, pane, host, dispatch if legacy else None, require_identity=legacy)
 
 
+def row_pane(row):
+    tab, leaf = row.get("tabId"), row.get("leafId")
+    if all(isinstance(part, str) and part.strip() and ":" not in part for part in (tab, leaf)):
+        return f"{tab}:{leaf}"
+    return None
+
+
+def row_identified(row, pane, *, require_dispatch=False):
+    handle, key = row.get("handle"), row.get("recordedPaneKey")
+    if not isinstance(handle, str) or not handle.strip():
+        return False
+    if key is not None and (not isinstance(key, str) or not key.strip()):
+        return False
+    if row.get("tabId") is not None or row.get("leafId") is not None:
+        return row_pane(row) is not None
+    return key is not None or require_dispatch or not pane or ":" not in pane
+
+
+def names_pane(row, handle, pane):
+    if row.get("handle") == handle:
+        return True
+    tab, leaf = row.get("tabId"), row.get("leafId")
+    shown = f"{tab}:{leaf}" if isinstance(tab, str) and isinstance(leaf, str) else None
+    return bool(pane) and pane in (row.get("recordedPaneKey"), shown)
+
+
+def scope_covers(listing, host):
+    scope = listing.get("hostScope")
+    if not isinstance(scope, dict):
+        return False
+    hosts, omitted = scope.get("hostIds"), scope.get("omittedHostIds", [])
+    for ids in (hosts, omitted):
+        if not isinstance(ids, list) or not all(isinstance(value, str) and value.strip() for value in ids):
+            return False
+    if host:
+        return host in hosts and host not in omitted
+    return bool(hosts) and not omitted and not scope.get("omittedHostSelectors")
+
+
+def pane_verified(listing, handle, pane, host):
+    if not (isinstance(listing, dict) and handle and pane and host):
+        return False
+    rows = listing.get("terminals")
+    if not isinstance(rows, list) or listing.get("truncated", False) is not False:
+        return False
+    if not all(isinstance(row, dict) and row_identified(row, pane) for row in rows):
+        return False
+    matches = [row for row in rows if names_pane(row, handle, pane)]
+    if len(matches) != 1 or (matches[0].get("handle"), matches[0].get("executionHostId")) != (handle, host):
+        return False
+    row = matches[0]
+    shown = row_pane(row)
+    if shown is not None and shown != pane:
+        return False
+    if row.get("recordedPaneKey") is not None:
+        return row["recordedPaneKey"] == pane and ("hostScope" not in listing or scope_covers(listing, host))
+    return shown is not None and scope_covers(listing, host)
+
+
 def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False, pane_identity=False):
     if not isinstance(listing, dict):
         return False
     rows = listing.get("terminals")
-    scope = listing.get("hostScope")
-    hosts = scope.get("hostIds") if isinstance(scope, dict) else None
-    if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) and h for h in hosts):
-        return False
-    if not isinstance(rows, list) or listing.get("truncated"):
-        return False
-    omitted = scope.get("omittedHostIds", [])
-    if not isinstance(omitted, list) or (host and (host not in hosts or host in omitted)):
-        return False
-    if not host and (omitted or scope.get("omittedHostSelectors")):
+    if not isinstance(rows, list) or listing.get("truncated", False) is not False or not scope_covers(listing, host):
         return False
     for row in rows:
-        if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
+        if not isinstance(row, dict) or not row_identified(row, pane, require_dispatch=require_identity):
+            return False
+        if names_pane(row, handle, pane):
             return False
         identity = row.get("dispatchId")
         if dispatch and identity == dispatch:
             return False
-        if dispatch and (not isinstance(row.get("handle"), str) or not row["handle"].strip()):
-            return False
-        if pane_identity and pane:
-            tab, leaf = row.get("tabId"), row.get("leafId")
-            if all(isinstance(part, str) and part.strip() and ":" not in part for part in (tab, leaf)):
-                if f"{tab}:{leaf}" == pane:
-                    return False
-                if identity is None:
-                    continue
+        if pane_identity and pane and identity is None and row_pane(row):
+            continue
         if require_identity:
             if (not isinstance(identity, str)
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):
                 return False
     return True
-
-
-def covered(listing, host):
-    return bool(host) and not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())

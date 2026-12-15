@@ -137,7 +137,7 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         flights = self.poller.issue_flights
-        use_poll = tracked and details is not None and not pending and (not sample["stale"] or sample.get("restored"))
+        use_poll = tracked and self.cards.usable(repo, number, sample, details, pending, fresh)
         if fresh:
             started = (details or {}).get("detail_poll_start")
             use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL

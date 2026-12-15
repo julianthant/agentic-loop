@@ -1,7 +1,8 @@
 # Closed ticket retries
 
 When a ticket lands in a batch, its own pull request can close without merging.
-After the round and leases end, Fleet checks the recorded pull request. It logs
+After the round and leases end, Fleet checks all remaining ownership records,
+even when the issue is outside the sample or has no recorded PR. It logs
 and forgets a closed PR, a branch absent from the remote heads list, a worktree
 Orca reports missing and a terminal Orca reports gone. These checks only change
 the ownership ledger. A linked batch alone never authorizes deletion of task work.

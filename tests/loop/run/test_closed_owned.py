@@ -24,7 +24,7 @@ class ClosedOwnedTest(LoopCase):
         with open_project(self.project.database) as store:
             return [item.kind for item in store.owned(1)]
 
-    def reads(self):
+    def issue_reads(self):
         return self.tracking.issue.call_count, self.tracking.fresh_issue.call_count
 
     def test_absent_resources_are_logged_once_and_leave_no_numbered_reads(self):
@@ -36,10 +36,10 @@ class ClosedOwnedTest(LoopCase):
         orca.call = Mock(side_effect=OrcaError("missing", "selector_not_found"))
         self.check()
         self.assertEqual(self.kinds(), [])
-        self.assertEqual(self.reads(), (1, 1))
+        self.assertEqual(self.issue_reads(), (1, 1))
         self.clock.now += 3600
         self.check()
-        self.assertEqual(self.reads(), (1, 1))
+        self.assertEqual(self.issue_reads(), (1, 1))
         for kind in ("worktree", "terminal", "pr", "remote_branch"):
             self.assertEqual(sum(f"forgot {kind} " in line for line in self.logs), 1)
         orca.call.assert_called_once_with("worktree", "show", "--worktree", "path:/gone")
@@ -47,7 +47,7 @@ class ClosedOwnedTest(LoopCase):
     def test_idle_check_does_not_read_a_closed_ticket(self):
         self.tracking.rows = [self.ticket]
         self.check()
-        self.assertEqual(self.reads(), (0, 0))
+        self.assertEqual(self.issue_reads(), (0, 0))
 
     def test_surviving_branch_backs_off_and_raises_one_decision_until_gone(self):
         self.record()
@@ -58,7 +58,7 @@ class ClosedOwnedTest(LoopCase):
         for attempt in (1, 2, 3, 4):
             self.clock.now += 899
             self.check()
-            self.assertEqual(self.reads(), (attempt, attempt))
+            self.assertEqual(self.issue_reads(), (attempt, attempt))
             if attempt < 3:
                 self.assertEqual(decisions.list_decisions(), [])
             else:
@@ -74,7 +74,7 @@ class ClosedOwnedTest(LoopCase):
         self.assertEqual(self.kinds(), [])
         self.check()
         self.assertEqual(decisions.list_decisions(), [])
-        self.assertEqual(self.reads(), (5, 5))
+        self.assertEqual(self.issue_reads(), (5, 5))
 
     def test_missing_pull_and_unreachable_host_are_not_absence_proof(self):
         self.record()
@@ -84,7 +84,7 @@ class ClosedOwnedTest(LoopCase):
         self.check()
         self.clock.now += 300
         self.check()
-        self.assertEqual(self.reads(), (1, 1))
+        self.assertEqual(self.issue_reads(), (1, 1))
         self.assertEqual(self.kinds(), ["pr", "worktree"])
         self.tracking.pull_requests["2"] = {"number": 2, "state": "closed"}
         self.clock.now += 600
@@ -103,6 +103,6 @@ class ClosedOwnedTest(LoopCase):
             self.check()
             self.assertEqual(self.kinds(), ["terminal", "worktree"])
             self.clock.now += 900
-        self.assertEqual(self.reads(), (2, 2))
+        self.assertEqual(self.issue_reads(), (2, 2))
         self.assertEqual([call.args[:2] for call in orca.call.call_args_list], [("worktree", "show")] * 2)
         self.assertNotIn("close_terminal", [name for name, _ in orca.calls])

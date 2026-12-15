@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
 from fleet.loop.escalation import trusted
+from fleet.ticket_contract import acceptance_items
 
 EVIDENCE = re.compile(r"\(evidence:\s*([a-z0-9][a-z0-9-]*)\)")
 POSTED = re.compile(r"Evidence:\s*([a-z0-9][a-z0-9-]*)")
@@ -44,25 +45,8 @@ def tree_of(worktree, commit):
 
 MAP_HEADING = re.compile(r"#+\s*ruling map\s*", re.IGNORECASE)
 MAP_ENTRY = re.compile(r"\s*[-*]?\s*(Acceptance|Ruling)\s+(\d+)\s*:(.*)", re.IGNORECASE)
-ITEM = re.compile(r"\s*(?:[-*+]|[0-9]{1,9}[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)")
 LINK = re.compile(r"https?://\S+")
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
-
-
-def acceptance_items(body):
-    items, inside = [], False
-    for line in (body or "").splitlines():
-        if not inside:
-            inside = line.strip() == "Acceptance:"
-        elif not line.strip():
-            continue
-        elif match := ITEM.match(line):
-            items.append(match[1].strip())
-        elif items and line[:1].isspace():
-            items[-1] += " " + line.strip()
-        else:
-            break
-    return items
 
 
 def rulings(issue):

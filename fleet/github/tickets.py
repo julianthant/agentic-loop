@@ -102,11 +102,16 @@ def tier_kind_lines(body):
     return found, unread
 
 
-def ticket_lines(body):
+def ticket_fields(body, label=LABEL):
     found = {}
-    for line in body.splitlines():
-        if match := LABEL.match(line.strip()):
+    for line in (body or "").splitlines():
+        if match := label.match(line.strip()):
             found.setdefault(match[1], []).append(match[2].strip())
+    return found
+
+
+def ticket_lines(body):
+    found = ticket_fields(body)
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")

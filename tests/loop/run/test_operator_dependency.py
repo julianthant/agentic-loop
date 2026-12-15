@@ -127,7 +127,10 @@ class OperatorDependencyTest(RoundCase):
         with open_project(self.project.database) as store:
             store.drop_question("q")
             store.begin_release(1, "release", "requeue", [], None)
-        self.refused()
+        self.assertEqual(self.redirect()[0], 1)
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.ticket_round(REPO, 1))
+            self.assertEqual(store.release_operation(1)["id"], "release")
 
     def exercise_resume(self):
         before = self.ticket()

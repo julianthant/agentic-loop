@@ -1,0 +1,95 @@
+"""Build a local landing branch without moving any input ref."""
+
+from dataclasses import dataclass
+from tempfile import TemporaryDirectory
+
+from fleet.github.checkout import PINNED, git
+from fleet.github.client import GitHubError
+from fleet.store.authors import COMMIT
+
+
+@dataclass(frozen=True)
+class Conflict:
+    head: str
+    against: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Batch:
+    head: str | None
+    branch: str | None
+    included: tuple[str, ...]
+    conflicts: tuple[Conflict, ...]
+
+
+def _checked(root, *args, env=None):
+    code, output = git(root, *PINNED, *args, git_env=env or {})
+    if code:
+        raise GitHubError(f"git {args[0]} failed: {output}")
+    return output
+
+
+def _preview(checkout, env, left, right):
+    code, output = git(checkout, *PINNED, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                       "-z", left, right, git_env=env)
+    tree, *paths = output.removesuffix("\0").split("\0")
+    if COMMIT.fullmatch(tree) and output.endswith("\0"):
+        if code == 0 and not paths:
+            return tree, False, ()
+        if code == 1 and all(paths):
+            return tree, True, tuple(dict.fromkeys(paths))
+    raise GitHubError("could not preview the batch merge")
+
+
+def build_batch(root, base, members):
+    """Use full local commit IDs, in order. Only the final branch survives."""
+    members = tuple(members)
+    if not members:
+        return Batch(None, None, (), ())
+    objects = _checked(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    with TemporaryDirectory() as checkout:
+        _checked(checkout, "init", "--quiet")
+        env = {"GIT_OBJECT_DIRECTORY": objects}
+
+        def run(*args):
+            return _checked(checkout, *args, env=env)
+
+        for pin in (base, *members):
+            if not isinstance(pin, str) or not COMMIT.fullmatch(pin) or run("cat-file", "-t", pin) != "commit":
+                raise GitHubError("batch requires exact commit IDs")
+        run("checkout", "--detach", base)
+        current = base
+        included = []
+        conflicts = []
+        for member in members:
+            tree, conflicted, paths = _preview(checkout, env, base, member)
+            if conflicted:
+                conflicts.append(Conflict(member, "base", paths))
+                continue
+            if current != base:
+                tree, conflicted, paths = _preview(checkout, env, current, member)
+                if conflicted:
+                    conflicts.append(Conflict(member, "member", paths))
+                    continue
+            date = run("show", "-s", "--format=%cI", member)
+            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+            head = run("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
+                       "commit-tree", tree, "-p", current, "-p", member, "-m", f"Merge {member}")
+            if not COMMIT.fullmatch(head) or run("show", "-s", "--format=%T %P", head) != f"{tree} {current} {member}":
+                raise GitHubError("batch merge does not match the previewed tree or parents")
+            run("checkout", "--detach", head)
+            if run("write-tree") != tree:
+                raise GitHubError("batch checkout does not match the merged tree")
+            included.append(member)
+            current = head
+    if not included:
+        return Batch(None, None, (), tuple(conflicts))
+    branch = f"landing/{current}"
+    ref = f"refs/heads/{branch}"
+    existing = _checked(root, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+    if existing != f"{ref} {current}":
+        _checked(root, "update-ref", "--no-deref", ref, current, "0" * 40)
+    if _checked(root, "rev-parse", "--verify", ref) != current:
+        raise GitHubError("landing branch moved during the batch build")
+    return Batch(current, branch, tuple(included), tuple(conflicts))

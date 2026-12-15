@@ -10,22 +10,24 @@ def ready(states):
 
 
 def eligible_ticket(state, row, ticket, info):
+    lines = row["body"].splitlines()
+    for label in ("Branch", "Gate", "Kind", "Owned paths"):
+        fields = [line.partition(":")[2].strip() for line in lines if line.lower().startswith(label.lower() + ":")]
+        if len(fields) != 1 or not fields[0].strip("` "):
+            return False
     return (ticket.issue == state.issue and ticket.open and ticket.card and not held_or_nonwork(ticket)
             and isinstance(row.get("labels"), list) and isinstance(row.get("comments"), list)
             and isinstance(row.get("blocked_by"), list) and not row.get("blocked_by_stale")
             and all(link.get("state") == "CLOSED" for link in row["blocked_by"])
-            and info.branch == state.branch and info.kind in ("backend", "ui"))
+            and ticket.tier == state.tier and info.branch == state.branch and info.kind in ("backend", "ui"))
 
 
-def owns_pull(state, pull, resources):
+def matches_pull(state, pull):
     if not pull or not pull.get("id") or type(pull.get("number")) is not int or pull["number"] <= 0:
         return False
-    for kind, name in (("pr", str(pull["number"])), ("remote_branch", state.branch)):
-        owners = {item.issue for item in resources if item.kind == kind and item.identity == name}
-        if owners != {state.issue}:
-            return False
     return (pull.get("state") == "OPEN" and pull.get("headRefName") == state.branch
-            and pull.get("headRefOid") == state.head_sha and "autoMergeRequest" in pull)
+            and pull.get("headRefOid") == state.head_sha and "autoMergeRequest" in pull
+            and (pull["autoMergeRequest"] is None or isinstance(pull["autoMergeRequest"], dict)))
 
 
 def reviewed(verdict, kind, head):

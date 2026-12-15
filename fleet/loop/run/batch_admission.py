@@ -7,7 +7,7 @@ from fleet.github.landing import LandingGit, LandingPulls
 from fleet.github.scope import path_problem
 from fleet.github.tickets import owned_pathspecs
 from fleet.loop.decide import approval
-from fleet.loop.decide.batch_admission import eligible_ticket, owns_pull, ready, reviewed
+from fleet.loop.decide.batch_admission import eligible_ticket, matches_pull, ready, reviewed
 from fleet.loop.escalation import trusted
 from fleet.loop.run import landing, landing_tracking, metadata, rounds
 from fleet.loop.run.gates import gate_pending
@@ -62,7 +62,7 @@ def scope_ok(git, base, head, owned, config, body):
 
 def inspect(loop, project, store, base, state):
     repo, issue = state.key
-    if not store.match_unleased_round(state) or store.review_attempt(issue) or store.release_operation(issue):
+    if not store.match_unleased_round(state):
         return
     row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(row, loop.machine["tiers"])
@@ -70,7 +70,8 @@ def inspect(loop, project, store, base, state):
         return
     pulls = LandingPulls(repo, state.branch, project.base_branch)
     pull = pulls.find()
-    if not owns_pull(state, pull, store.owned()) or fresh_head(repo, state.branch) != state.head_sha:
+    if (not matches_pull(state, pull) or not store.owns_member(state, pull["number"])
+            or fresh_head(repo, state.branch) != state.head_sha):
         return
     title, body = landing.landing_metadata(loop, project, state, None)
     if (pull.get("title"), pull.get("body")) != (title, body):
@@ -79,10 +80,23 @@ def inspect(loop, project, store, base, state):
     if config.get("repository") != repo or config.get("base_branch") != project.base_branch:
         return
     workflow = loop.tracking.task_workflow(repo)
-    sample = landing_tracking.latest_landing_run(loop.tracking, state, workflow)
+    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
+    sample = rounds.latest_run(runs, state, workflow)
     if (not sample or workflow != config.get("task_ci_workflow") or sample.get("status") != "completed"
-            or sample.get("conclusion") != "success" or rounds.stale_run(state, sample)):
+            or sample.get("event") not in ("push", "pull_request") or not sample.get("id")
+            or not sample.get("run_attempt") or sample.get("conclusion") != "success" or rounds.stale_run(state, sample)):
         return
+    if sample["event"] == "pull_request" and not any(
+            pr.get("number") == pull["number"] and pr["base"]["ref"] == project.base_branch
+            for pr in sample.get("pull_requests", [])):
+        return
+    if pulls.requires_check(rounds.METADATA_CHECK, pull):
+        _, checks = pulls.required_checks(pull)
+        rows = [check for check in checks if check["name"] == rounds.METADATA_CHECK]
+        passed = {run["id"] for run in runs if run.get("head_sha") == state.head_sha and run.get("status") == "completed"}
+        if (not rows or metadata.pending(state.head_sha, runs, rows)
+                or any(check["bucket"] != "pass" or metadata.run_id(check) not in passed for check in rows)):
+            return
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
     git.fetch_base(base)
     if (not scope_ok(git, base, state.head_sha, owned_pathspecs(row["body"]), config, body)
@@ -91,8 +105,12 @@ def inspect(loop, project, store, base, state):
                                 config.get("operator_approval_paths", []), approval.approvals(info.comments))):
         return
     pin = dict(issue=issue, head=state.head_sha, branch=state.branch, pull=pull["number"], node=pull["id"],
-               ready_at=state.updated_at, metadata=sha256(f"{title}\0{body}".encode()).hexdigest())
-    return pin, pulls, pull
+               base_branch=project.base_branch, kind=info.kind, gate=info.gate, ready_at=state.updated_at,
+               metadata=sha256(f"{title}\0{body}".encode()).hexdigest())
+    current = pulls.find()
+    if current and all(current[key] == pull[key] for key in (
+            "number", "id", "state", "headRefName", "headRefOid", "baseRefName", "title", "body", "autoMergeRequest")):
+        return pin, pulls, current
 
 
 def admit(loop, project, store, batch):
@@ -124,7 +142,7 @@ def admit(loop, project, store, batch):
                 return hold(f"#{state.issue} no longer matches its reservation or lacks evidence.")
             _, pulls, pull = result
             if pull["autoMergeRequest"] is not None:
-                if not assembling or operation is not None or not isinstance(pull["autoMergeRequest"], dict):
+                if not assembling or operation is not None:
                     return hold(f"#{state.issue} auto-merge is not confirmed off.")
                 batch = store.guard_batch(batch, selected, operation={"disarm": state.issue})
                 if not batch:

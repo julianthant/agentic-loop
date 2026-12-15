@@ -119,3 +119,45 @@ class CleanLandingPreviewTest(LandingCase):
         self.runs(run(self.head, conclusion="cancelled"))
         self.check()
         self.assertEqual(self.ticket().blocked, "Landing CI ended with cancelled.")
+
+
+class GatedLandingWithoutCITest(LandingCase):
+    def setUp(self):
+        super().setUp()
+        self.tracking.rows[0]["body"] += "\nGate: `copy proof`\n"
+        self.approve()
+        self.runs()
+        self.assertIn("gate pending: copy proof", self.ticket().blocked)
+
+    def reported_conflict(self, path):
+        self.command("switch", "main")
+        base = self.commit_file(path, "later change\n")
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
+        self.pr.update(mergeable="CONFLICTING")
+        self.check()
+        return base
+
+    def test_conflict_starts_a_resolution_coder_before_the_gate(self):
+        base = self.reported_conflict("task.txt")
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.blocked, ticket.landing_base), ("landing_retry", None, base))
+        self.assertIn(base, ticket.notes)
+        self.assertIn("task.txt", ticket.notes.splitlines())
+        self.check()
+        [coder] = self.coders()
+        self.assertIn("task.txt", coder["brief"])
+        self.assertEqual(self.ticket().source, "landing")
+
+    def test_clean_preview_releases_the_pending_gate_for_push(self):
+        self.reported_conflict("later.txt")
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.blocked, self.coders()), ("push", None, []))
+
+    def test_missing_ci_is_reported_before_the_gate_can_start(self):
+        state = self.ticket()
+        self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS + 1
+        self.check()
+        [flag] = landing.flags(self.loop, self.project, [state])
+        self.assertIn("no CI run", flag["reason"])
+        self.assertIn(state.head_sha[:10], flag["reason"])

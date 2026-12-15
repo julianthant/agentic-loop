@@ -19,7 +19,7 @@ from fleet.store.releases import release_fence
 
 def closed_flags(project, rows, states, opened, store, jobs, reasons):
     sampled = {row["number"]: row for row in rows}
-    flags = cleanup_flags(store, project.repository, states, sampled, jobs, reasons)
+    flags, unprobed = cleanup_flags(store, project.repository, states, sampled, jobs, reasons)
     for number, state in states.items():
         row = sampled.get(number)
         if row and row.get("state") != "closed":
@@ -35,7 +35,7 @@ def closed_flags(project, rows, states, opened, store, jobs, reasons):
             continue
         flags.append({"repository": state.repository, "issue": number, "tier": state.tier, "at": state.updated_at,
                       "condition": "landing", "reason": reason})
-    return flags
+    return flags, unprobed
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, opened, log, *, reasons, accounts, rounds,

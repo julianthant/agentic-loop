@@ -222,7 +222,7 @@ class Loop:
         try:
             with open_project(project.database, accounts=self.machine["accounts"]) as store:
                 states, parked = store.ticket_rounds(project.repository), store.parked_coders()
-                closing = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs, self._cleanup_reasons)
+                closing, unprobed = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs, self._cleanup_reasons)
         except StoreError as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
@@ -252,7 +252,7 @@ class Loop:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
                                    snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags
-            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases))
+            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases), unprobed=unprobed)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = round_flags

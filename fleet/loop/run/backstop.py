@@ -47,7 +47,7 @@ def round_waits(rows, states, leases):
     return waits
 
 
-def publish_backstop(accounts, repository, flags, now=None, waits=None):
+def publish_backstop(accounts, repository, flags, now=None, waits=None, *, unprobed=()):
     DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
@@ -56,7 +56,8 @@ def publish_backstop(accounts, repository, flags, now=None, waits=None):
         )
         for row in flags
     ], items={decision_id(repository, row): (settle_key(repository, row), row["issue"]) for row in flags},
-        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
+        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS,
+        retain={settle_key(repository, row) for row in unprobed})
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

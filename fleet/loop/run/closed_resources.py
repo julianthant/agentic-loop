@@ -81,17 +81,20 @@ def forget_absent(store, project, ticket, pulls, tracking, orcas, down, log, kep
 
 
 def cleanup_flags(store, repo, states, sampled, jobs, reasons):
-    flags = []
+    flags, unprobed = [], []
     for number, retry in store.cleanup_retries().items():
         if (retry["attempts"] < DECISION_AFTER or number in states
                 or sampled.get(number, {}).get("state") == "open"):
             continue
+        flag = {"repository": repo, "issue": number, "tier": retry["tier"],
+                "condition": "cleanup", "at": retry["started"]}
+        kept = reasons.get((repo, number))
+        if kept is None:
+            unprobed.append(flag)
+            continue
         if retry["attempts"] == DECISION_AFTER and jobs.state((repo, "closed", number)) == "running":
             continue
-        kept = reasons.get((repo, number), {})
         names = ", ".join(f"{label(item)}: {kept[item]}" for item in store.owned(number) if kept.get(item))
         if names:
-            flags.append({"repository": repo, "issue": number, "tier": retry["tier"],
-                          "condition": "cleanup", "at": retry["started"],
-                          "reason": f"Closed ticket cleanup is waiting on {names}"})
-    return flags
+            flags.append({**flag, "reason": f"Closed ticket cleanup is waiting on {names}"})
+    return flags, unprobed

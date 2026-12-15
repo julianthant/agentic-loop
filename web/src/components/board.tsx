@@ -227,7 +227,7 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
     <Pop trigger={
       <button type="button" aria-label={`${f.title}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
         <Mark kind={s.kind} />
-        <span className="truncate text-[13px] font-semibold">{f.title}</span>
+        <span className="line-clamp-2 text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
         {total > 0 ? (
           <span className="flex items-center gap-2">
             <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * s.done) / total}%` }} /></span>
@@ -277,8 +277,8 @@ export function Milestones({ m }: { m: Model }) {
     <ol className="grid grid-cols-3 gap-4 max-xl:grid-cols-2 max-md:grid-cols-1">
       {m.milestones.map((v) => (
         <li key={v.milestone.number} aria-label={v.milestone.title} className="grid min-w-0 content-start gap-4 rounded-xl border bg-card p-5">
-          <div className="flex items-baseline gap-2">
-            <h3 className="min-w-0 text-[15px] font-bold">{v.milestone.title}</h3>
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h3 className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{v.milestone.title}</h3>
             <span className="ml-auto text-right text-[13px] whitespace-nowrap text-muted-foreground">
               <b className="text-xl font-bold text-foreground">{v.total ? Math.round((100 * v.closed) / v.total) : 0}%</b> · {v.closed}/{v.total} closed
             </span>

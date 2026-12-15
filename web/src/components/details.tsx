@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { headlineOf, type Note } from '../lib/attention.ts'
 import { isOpen, type Row } from '../lib/model.ts'
 import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
+import { Mark, Pop, Section, StatusBadge, cn } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
 const nowSeconds = () => Date.now() / 1000
@@ -64,14 +64,22 @@ export function Notes({ notes, compact }: { notes: Note[]; compact?: boolean }) 
   ))
 }
 
+const moreWarnings = (warnings: string[]) => (warnings.length > 1 ? ` · ${warnings.length - 1} more in details` : '')
+
 export function Warnings({ warnings, compact }: { warnings: string[]; compact?: boolean }) {
   if (!warnings.length) return null
-  const list = (
-    <ul aria-label="Fleet warnings" className="grid min-w-0 gap-1 text-xs text-you [overflow-wrap:anywhere]">
-      {warnings.map((warning, i) => <li key={i} className={compact ? 'line-clamp-2' : 'whitespace-pre-wrap'}>{warning}</li>)}
-    </ul>
+  if (compact) return (
+    <p className="line-clamp-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      <span className="font-medium text-you">Fleet warning: </span>{warnings[0]}{moreWarnings(warnings)}
+    </p>
   )
-  return compact ? list : <Section title="Fleet warnings">{list}</Section>
+  return (
+    <Section title="Fleet warnings">
+      <ul aria-label="Fleet warnings" className="grid min-w-0 gap-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        {warnings.map((warning, i) => <li key={i} className="whitespace-pre-wrap">{warning}</li>)}
+      </ul>
+    </Section>
+  )
 }
 
 export function Who({ row }: { row: Row }) {
@@ -92,10 +100,10 @@ export function Who({ row }: { row: Row }) {
 
 function MiniRow({ row, status }: { row: Row; status?: boolean }) {
   return (
-    <li className="flex items-start gap-2 py-0.5">
+    <li className="flex flex-wrap items-start gap-x-2 py-0.5">
       <Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="mt-0.5" />
-      <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
-      {status && isOpen(row) && <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">{statusOf(row).label}</span>}
+      <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere]"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
+      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{statusOf(row).label}</span>}
     </li>
   )
 }
@@ -123,6 +131,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
+      {head?.question && <h4 className="-mb-2 text-xs font-medium text-you">Worker asks</h4>}
       {head && <Notes notes={head.notes} />}
       {head && <Warnings warnings={head.warnings} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
@@ -131,7 +140,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <Section title={frees.length ? `Blocks ${frees.length}` : 'Blocks nothing directly'}><List rows={frees} status /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
       <div className="flex flex-wrap gap-4">
-        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
         {row.pull_request && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">PR #{row.pull_request.number}<ArrowUpRight aria-hidden className="size-3.5" /></a>}
       </div>
     </>
@@ -155,19 +164,21 @@ export function TicketButton({ m, row, note, lead }: { m: Model; row: Row; note:
   const head = headlineOf(row)
   const block = !lead && head.notes.find((n) => n.tone === 'blk')
   const second = lead ?? (block ? block.lead : null)
+  const asks = !!lead && head.question
   const warned = head.warnings.length ? `${head.warnings.length} Fleet warning${head.warnings.length === 1 ? '' : 's'}` : null
   return (
     <li>
-      <Pop side="left" trigger={
-        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, second, head.counters, warned].filter(Boolean).join(', ')} className={rowButton}>
-          <Mark kind={kind} />
-          <span className="truncate text-[13px] font-medium">{row.title}</span>
-          <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
+      <Pop trigger={
+        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, second && `${asks ? 'Worker asks: ' : ''}${second}`, head.counters, warned].filter(Boolean).join(', ')}
+          className="grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md px-1.5 py-1.5 text-left hover:bg-accent/70 data-[state=open]:bg-accent sm:grid-cols-[16px_minmax(0,1fr)_auto] sm:items-center">
+          <Mark kind={kind} className="max-sm:mt-0.5" />
+          <span className="line-clamp-2 text-[13px] font-medium [overflow-wrap:anywhere] sm:truncate"><span className="font-normal text-muted-foreground">#{row.number}</span> {row.title}</span>
+          {note && <span className="col-start-2 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:col-start-auto sm:max-w-[min(40vw,11rem)] sm:truncate">{note}</span>}
           {(second || head.counters || warned) && (
             <span className="col-start-2 col-end-[-1] grid min-w-0 gap-0.5 text-left text-xs [overflow-wrap:anywhere]">
-              {second && <span className={cn('line-clamp-2', block && 'text-blk')}>{second}</span>}
+              {second && <span className={cn('line-clamp-2', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker asks: </span>}{second}</span>}
               {head.counters && <span className="text-muted-foreground">{head.counters}</span>}
-              {head.warnings.map((warning, i) => <span key={i} className="line-clamp-2 text-you">{warning}</span>)}
+              {head.warnings.length > 0 && <span className="line-clamp-1 text-muted-foreground"><span className="font-medium text-you">Fleet warning: </span>{head.warnings[0]}{moreWarnings(head.warnings)}</span>}
             </span>
           )}
         </button>

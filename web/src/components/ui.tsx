@@ -107,14 +107,17 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-1.5 text-[13px] text-muted-foreground">{children}</p>
 }
 
-export function Pop({ trigger, children, side }: { trigger: ReactNode; children: ReactNode; side?: 'left' | 'bottom' }) {
+export function Pop({ trigger, children }: { trigger: ReactNode; children: ReactNode }) {
   return (
     <P.Root>
       <P.Trigger asChild>{trigger}</P.Trigger>
       <P.Portal>
-        <P.Content side={side ?? 'bottom'} align="start" sideOffset={6} collisionPadding={12}
-          className="pop z-50 grid max-h-(--radix-popover-content-available-height) w-[min(420px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
-          {children}
+        <P.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+          className="pop relative z-50 flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[min(440px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
+          <P.Close aria-label="Close details" className="absolute top-2 right-2 z-10 grid size-8 place-items-center rounded-md bg-popover text-muted-foreground hover:bg-accent hover:text-foreground">
+            <X aria-hidden className="size-4" />
+          </P.Close>
+          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain p-4 pr-12">{children}</div>
         </P.Content>
       </P.Portal>
     </P.Root>

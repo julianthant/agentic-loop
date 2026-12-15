@@ -5,6 +5,7 @@ import type { Kind, Model } from '../lib/roadmap.ts'
 import { TicketButton } from './details.tsx'
 import { Empty, Mark, Panel, cn } from './ui.tsx'
 
+const attentionNote = (label: string) => (label === 'Needs you' ? '' : label)
 const MARK: Record<Bucket, Kind> = { Todo: 'ready', Blocked: 'blk', Waiting: 'wait', Held: 'held' }
 
 function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; label: string; detailed?: boolean }) {
@@ -12,7 +13,7 @@ function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; 
   return (
     <ul aria-label={label} className="-mx-1.5 grid">
       {entries.map((e) => detailed
-        ? <TicketButton key={e.row.number} m={m} row={e.row} note={headlineOf(e.row).label} lead={e.reason} />
+        ? <TicketButton key={e.row.number} m={m} row={e.row} note={attentionNote(headlineOf(e.row).label)} lead={e.reason} />
         : <TicketButton key={e.row.number} m={m} row={e.row} note={e.reason} />)}
     </ul>
   )

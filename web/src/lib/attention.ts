@@ -13,7 +13,7 @@ const SENTENCE_END = /(?<=[.!?][)"'`*_\]]*)(?<!\b(?:e\.g|i\.e|vs|cf|no|approx)\.
 
 export type Lead = { lead: string; full: string | null }
 export type Note = Lead & { label: string | null; tone: 'you' | 'blk' | 'muted' }
-export type Headline = { label: string; kind: Kind | 'done'; notes: Note[]; counters: string | null; warnings: string[] }
+export type Headline = { label: string; kind: Kind | 'done'; notes: Note[]; counters: string | null; warnings: string[]; question: boolean }
 
 function blocksOf(text: string) {
   const prose = text.replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\s*\1[^\n]*|$)/gm, '\n\n').replace(/^\s*>.*$/gm, '\n')
@@ -57,7 +57,7 @@ export function headlineOf(row: Row, halt?: string | null): Headline {
   const status = statusOf(row)
   const signals = row.signals ?? []
   const halted = halt ? [halt] : []
-  if (!isOpen(row) && !isMerged(row)) return { label: 'Closed', kind, notes: [], counters: null, warnings: [...signals, ...halted] }
+  if (!isOpen(row) && !isMerged(row)) return { label: 'Closed', kind, notes: [], counters: null, warnings: [...signals, ...halted], question: false }
 
   const notes: Note[] = []
   const asked = kind === 'you' ? questionsOf(row) : []
@@ -70,7 +70,7 @@ export function headlineOf(row: Row, halt?: string | null): Headline {
 
   const shown = [status.step, block].filter((text): text is string => !!text?.trim())
   return {
-    label: status.label, kind, notes, counters: status.counters,
+    label: status.label, kind, notes, counters: status.counters, question: asked.length > 0,
     warnings: [...asked.flatMap((q) => q.warning ?? []), ...signals.filter((signal) => !shown.some((text) => signal.endsWith(`: ${text.trim()}`))), ...halted],
   }
 }

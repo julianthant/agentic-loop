@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import landing_tracking, metadata, parking, rounds
+from fleet.loop.run import landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -50,22 +50,27 @@ def decision_reason(error, state):
     return f"landing could not advance from {state} ({kind})"
 
 
-def flags(loop, project, pending):
+def flags(loop, project, pending, tickets):
     down, now = loop._down(), loop.clock()
-    found = []
+    times, alerts = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
+    found = {alert["issue"]: alert for alert in alerts}
     for state in pending:
-        if state.state not in LANDING_STATES or state.blocked:
+        if state.state not in LANDING_STATES or state.blocked or (state.issue in found and times[state.issue] is not None):
             continue
+        at = state.updated_at
         if host_unavailable(loop, project, state, down):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
             reason = decision_reason(error, state.state)
-        elif state.state == "push" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS:
-            reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
+        elif state.state == "push" and (taken := times.get(state.issue, at)) is not None:
+            at = max(at, taken)
+            if now - at < rounds.IDLE_ROUND_SECONDS:
+                continue
+            reason = f"push has not advanced for {int((now - at) // 60)} min"
         else:
             continue
-        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": state.updated_at, "reason": reason})
-    return found
+        found[state.issue] = {"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": at, "reason": reason}
+    return list(found.values())
 
 
 def advance(loop, project, state):

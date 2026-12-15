@@ -3,9 +3,11 @@ from time import time
 
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
-from fleet.orca.launch import listing_absent, local_execution_host
+from fleet.orca.launch import launched, listing_absent, local_execution_host
 from fleet.store import StoreError, seats
 from fleet.store.accounts import AccountsStoreError
+
+STALE_HANDLE = "stale or ambiguous terminal handle"
 
 
 class Verdict(Enum):
@@ -29,7 +31,7 @@ def has_scope(worker, execution):
 
 
 def scoped_absent(listing, worker, execution):
-    return listing_absent(listing, worker["terminal"], worker["pane"], execution, None, pane_identity=True)
+    return listing_absent(listing, worker["terminal"], worker["pane"], execution, None)
 
 
 def launch_gone(orca, worker):
@@ -78,3 +80,12 @@ def settle_gone(orcas, down, accounts, worker, local_host):
     except (OSError, StoreError, AccountsStoreError):
         return False
     return True
+
+
+def recheckable(worker):
+    return worker["uncertain"] is None or worker["uncertain"] == STALE_HANDLE and launched(worker["dispatch"])
+
+
+def claim_close(accounts, key, worker, reason):
+    return accounts.reservations(seats.blocked_attempt, key, worker["dispatch"], worker["host"], worker["terminal"],
+                                 worker["uncertain"], reason)

@@ -7,23 +7,26 @@ from urllib.error import URLError
 
 from fleet.tracking.poller import GitHubTransport, Poller, Response
 from fleet.tracking.poller.quota import BudgetReached, Quota
+from fleet.tracking.poller.transport import ATTEMPT
 
 from .test_poller import PROJECT, Clock, FakeGitHub
 
 
-def connecting(error):
-    (error.reason if isinstance(error, URLError) else error).unsent = True
-    return error
+def refused(error):
+    def read():
+        ATTEMPT.get().failed(error.reason if isinstance(error, URLError) else error)
+        raise error
+    return read
 
 
 def unsent():
-    return tuple(map(connecting, (
+    return (
         URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
         URLError(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")),
         URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
         URLError(OSError(errno.EHOSTUNREACH, "No route to host")),
         ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
-    )))
+    )
 
 
 SENT = (
@@ -31,7 +34,6 @@ SENT = (
     URLError(TimeoutError("timed out")),
     ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"),
     URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
-    connecting(URLError(TimeoutError("timed out"))),
 )
 
 
@@ -49,7 +51,7 @@ class QuotaFailureTest(unittest.TestCase):
     def test_reads_that_never_connect_add_no_points_and_return_their_reserve(self):
         for error in unsent() * 3:
             with self.subTest(error=repr(error)), self.assertRaises(type(error)):
-                self.quota.request("rest", "issues", failing(error))
+                self.quota.request("rest", "issues", refused(error))
         rest = self.quota.status()["rest"]
         self.assertEqual((rest["points_last_hour"], rest["counted_last_hour"]), (0, 0))
         self.assertEqual(rest["available"], 2)
@@ -65,6 +67,10 @@ class QuotaFailureTest(unittest.TestCase):
                     quota.request("rest", "issues", failing(error))
                 self.assertEqual(quota.status()["rest"]["points_last_hour"], 1)
                 self.assertEqual(quota.status()["rest"]["available"], 4)
+        quota = Quota(self.clock, {"rest": 5}, 0)
+        with self.assertRaises(URLError):
+            quota.request("rest", "issues", refused(URLError(TimeoutError("timed out"))))
+        self.assertEqual(quota.status()["rest"]["points_last_hour"], 1)
         quota = Quota(self.clock, {"graphql": 20}, 0)
         with self.assertRaises(TimeoutError):
             quota.request("graphql", "issues", failing(TimeoutError()))
@@ -137,7 +143,7 @@ class QuotaFailureTest(unittest.TestCase):
     def test_a_refused_numbered_issue_read_counts_once_without_points_for_an_hour(self):
         issue = ("loop", "team/project#7")
         with self.assertRaises(URLError):
-            self.quota.request("rest", "issue", failing(unsent()[0]), issue=issue)
+            self.quota.request("rest", "issue", refused(unsent()[0]), issue=issue)
         rest = self.quota.status()["rest"]
         self.assertEqual(rest["issue_reads_last_hour"], {"by_caller": {"loop": 1}, "by_issue": {"team/project#7": 1}})
         self.assertEqual((rest["points_last_hour"], rest["not_modified_last_hour"]), (0, 0))
@@ -151,7 +157,7 @@ class QuotaFailureTest(unittest.TestCase):
         for _ in range(2):
             self.quota.request("rest", "issues", lambda: Response(200, {}, []))
         with self.assertRaises(BudgetReached):
-            self.quota.request("rest", "issues", failing(unsent()[0]))
+            self.quota.request("rest", "issues", refused(unsent()[0]))
 
 
 class OutageRecoveryTest(unittest.TestCase):
@@ -160,17 +166,16 @@ class OutageRecoveryTest(unittest.TestCase):
         limit = 20
         poller = Poller([PROJECT], github, clock=clock, hourly_limits={"rest": limit, "graphql": 200}, floor=0)
         repository = PROJECT["repository"]
-        refused = connecting(URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")))
         attempts = []
         rest, graphql = github.rest, github.graphql
 
         def offline_rest(path, etag, deadline=None):
             attempts.append(path)
-            raise refused
+            refused(URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")))()
 
         def offline_graphql(query, variables):
             attempts.append(query)
-            raise refused
+            refused(URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")))()
 
         github.rest, github.graphql = offline_rest, offline_graphql
         for _ in range(50):

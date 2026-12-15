@@ -36,9 +36,9 @@ def _preview(checkout, env, left, right):
     tree, *paths = output.removesuffix("\0").split("\0")
     if COMMIT.fullmatch(tree) and output.endswith("\0"):
         if code == 0 and not paths:
-            return tree, ()
-        if code == 1 and paths and all(paths):
-            return tree, tuple(dict.fromkeys(paths))
+            return tree, False, ()
+        if code == 1 and all(paths):
+            return tree, True, tuple(dict.fromkeys(paths))
     raise GitHubError("could not preview the batch merge")
 
 
@@ -63,16 +63,15 @@ def build_batch(root, base, members):
         included = []
         conflicts = []
         for member in members:
-            tree, paths = _preview(checkout, env, base, member)
-            if paths:
+            tree, conflicted, paths = _preview(checkout, env, base, member)
+            if conflicted:
                 conflicts.append(Conflict(member, "base", paths))
                 continue
             if current != base:
-                tree, paths = _preview(checkout, env, current, member)
-                if paths:
+                tree, conflicted, paths = _preview(checkout, env, current, member)
+                if conflicted:
                     conflicts.append(Conflict(member, "member", paths))
                     continue
-            # Pin both timestamps so retries yield the same commit even across processes.
             date = run("show", "-s", "--format=%cI", member)
             env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
             head = run("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",

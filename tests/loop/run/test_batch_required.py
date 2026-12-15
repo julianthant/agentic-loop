@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+from fleet.loop.run import landing_tracking
+
 from .support import REPO
 from .test_batch_red import NO_RUNNER, SETUP, BatchRedCase
 
@@ -104,6 +106,63 @@ class BatchRequiredTest(BatchRedCase):
         batch, held = self.hold_unlinked(*NO_RUNNER)
         self.assertEqual((held["generation"], held["receipts"]["rerun"]["run"]), (batch["generation"], 202))
         self.reruns.assert_called_once_with(REPO, 202)
+
+    def replace_batch_run(self, *steps):
+        self.add_members(2)
+        batch = self.green_batch()
+        row = self.fail_required(batch, 202, *steps)
+        self.tracking.workflow_runs.pop("201")
+        self.assert_untouched(batch, self.step_required(row))
+        self.tracking.workflow_runs["200"] = self.batch_run(batch, 200)
+        self.assert_untouched(batch, self.step_required(row))
+        self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=2, conclusion="cancelled")
+        found = self.step_required(row)
+        self.assertEqual((found["stage"], found["run"]["attempt"], found["receipts"]), ("checking", 2, batch["receipts"]))
+        held = self.step_required(row)
+        self.assert_untouched(batch, held, stage="checking")
+        self.assertEqual(held["blockers"], ["Batch run 201 attempt 2 ended with cancelled."])
+        self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=3)
+        self.assertEqual(self.step_required(row)["run"]["attempt"], 3)
+        self.assertEqual(self.step_required(row)["stage"], "tested")
+        return batch, self.step_required(row)
+
+    def test_confirmed_required_check_waits_for_the_current_batch_run(self):
+        batch, split = self.replace_batch_run()
+        self.assertGreater(split["generation"], batch["generation"])
+        self.assertEqual((self.issues(split), self.pending(split)), ([2], [[1]]))
+
+    def test_required_setup_failure_waits_for_the_current_batch_run(self):
+        _, held = self.replace_batch_run(*NO_RUNNER)
+        self.assertEqual(held["receipts"]["rerun"]["run"], 202)
+        self.reruns.assert_called_once_with(REPO, 202)
+
+    def assert_green_rerun_keeps_the_ticket(self, batch):
+        held = self.redden(batch, 201)
+        self.assert_untouched(batch, held, stage="checking")
+        self.assertEqual(self.coders(), [])
+        self.step("checking")
+        self.assertEqual(self.step("tested")["run"]["attempt"], 2)
+
+    def test_rerun_that_turns_green_while_logs_are_read_returns_no_ticket(self):
+        batch, report = self.publish(), self.tracking.ci_errors
+
+        def errors(*args):
+            self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=2)
+            return report(*args)
+
+        self.tracking.ci_errors = errors
+        self.assert_green_rerun_keeps_the_ticket(batch)
+
+    def test_rerun_that_turns_green_during_the_parking_read_returns_no_ticket(self):
+        batch, park = self.publish(), landing_tracking.park
+
+        def parking(*args, **compared):
+            self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=2)
+            return park(*args, **compared)
+
+        with patch("fleet.loop.run.landing_tracking.park", side_effect=parking) as reads:
+            self.assert_green_rerun_keeps_the_ticket(batch)
+        reads.assert_called_once()
 
     def test_red_batch_run_waits_for_other_required_checks(self):
         batch = self.publish()

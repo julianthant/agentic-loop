@@ -60,6 +60,9 @@ def flags(loop, project, pending):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
             reason = decision_reason(error, state.state)
+        elif (state.state == "landing" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS
+              and loop.missing_landing_ci.get(state.key) == state.head_sha):
+            reason = f"no CI run on landing head {state.head_sha[:10]} after {int((now - state.updated_at) // 60)} min"
         elif state.state == "push" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS:
             reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
         else:
@@ -184,6 +187,7 @@ def base_head(project):
 
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
+    loop.missing_landing_ci.pop(state.key, None)
     pull = pulls.find()
     if prepared := metadata.correction(state):
         if (not pull or pull["number"] not in prepared["pulls"] or pull["baseRefName"] != prepared["base"]
@@ -231,14 +235,10 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if changed or observed != state.head_sha:
         return
     number = pull["number"]
-    workflow = loop.tracking.task_workflow(repo)
-    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
-    sample = rounds.latest_run(runs, state, workflow)
+    workflow, runs, sample = landing_tracking.landing_runs(loop, state)
     if not state.blocked and conflicting(pull) and (not sample or sample.get("status") == "completed"):
         pulls.draft(pull)
-        base, notes = conflicts.preview(project, state, git)
-        if notes:
-            store.enter_landing(state, "landing_retry", base=base, notes=notes)
+        conflicts.retry_landing(project, state, store, git)
         return
     if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):
         pulls.draft(pull)

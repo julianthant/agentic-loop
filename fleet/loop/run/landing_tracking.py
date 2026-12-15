@@ -4,7 +4,7 @@ from threading import Lock
 
 from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import file_evidence
+from fleet.loop.run import file_evidence, metadata, rounds
 from fleet.loop.run.inputs import TrackingError
 from fleet.store import open_project
 
@@ -40,6 +40,16 @@ def retry_tracking(work, state, no_base):
             return
         raise
     _REPEATS.pop(key, None)
+
+
+def landing_runs(loop, state):
+    repo = state.repository
+    workflow = loop.tracking.task_workflow(repo)
+    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
+    sample = rounds.latest_run(runs, state, workflow)
+    if not sample and not metadata.carried_ci(state):
+        loop.missing_landing_ci[state.key] = state.head_sha
+    return workflow, runs, sample
 
 
 def snapshot(tracking, repo, branch, sha, *, base, run=None, jobs=None):

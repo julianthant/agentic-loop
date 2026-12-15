@@ -1,6 +1,8 @@
 """Read-only probes for a closed ticket without a merge receipt."""
 
-from fleet.finish.owned import branch_head, not_planned, unlanded
+from pathlib import Path
+
+from fleet.finish.owned import HOSTLESS, branch_head, not_planned, unlanded
 from fleet.github.client import GitHubError
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
@@ -29,7 +31,14 @@ def forget_absent(store, project, ticket, pulls, tracking, orcas, down, log, kep
             if item.kind == "pr":
                 reason = "pull request closure unconfirmed"
                 gone = item.identity in closed
-            elif item.kind != "remote_branch" and (item.host in down or item.host not in orcas):
+            elif item.kind == "advisor":
+                reason = "checkout still exists without matching merge proof"
+                try:
+                    Path(item.identity).lstat()
+                    gone = False
+                except FileNotFoundError:
+                    gone = True
+            elif item.kind not in HOSTLESS and (item.host in down or item.host not in orcas):
                 gone = False
                 reason = f"host {item.host} is unavailable"
             elif item.kind in ("worktree", "local_branch", "remote_branch"):

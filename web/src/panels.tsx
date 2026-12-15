@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Heading, Pop, cn } from './components/ui.tsx'
 import { liveLabel, loopTrouble, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
 import type { UpdateNotice } from './lib/updates.ts'
+import { RETURN_FOCUS_ID } from './components/toast.tsx'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -31,7 +32,7 @@ export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | nu
           {trouble.map((note) => <span key={note}>{note}</span>)}
         </span>
       )}
-      <button type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
+      <button id={RETURN_FOCUS_ID} type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
         <RefreshCw aria-hidden className={cn('size-3.5', loop?.pending && 'animate-spin')} />{loop?.pending ? 'Checking…' : 'Check loop'}
       </button>
     </span>

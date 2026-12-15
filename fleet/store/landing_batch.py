@@ -26,6 +26,12 @@ def encode(value):
     return json.dumps(value, allow_nan=False, sort_keys=True)
 
 
+def saved_pulls(db, generation, repo=None):
+    return [dict(json.loads(pin), ready_at=at) for pin, at in db.execute(
+        "SELECT pin, ready_at FROM batch_pulls WHERE generation IS ? AND (? IS NULL OR repository = ?) "
+        "AND ready_at IS NOT NULL ORDER BY ready_at, rowid", (generation, repo, repo))]
+
+
 class LandingBatches:
     def landing_batch(self, generation=None):
         if generation is None:
@@ -47,21 +53,20 @@ class LandingBatches:
         with self._transaction(immediate=True):
             if self.landing_batch() or not self.unowned_pull(pin):
                 return False
-            row = db.execute("SELECT pin, generation FROM batch_pulls WHERE repository = ? AND pull = ?", key).fetchone()
-            if row:
-                if disarm or row[0] != encode(pin) or row[1] is not None:
-                    return False
-            else:
-                db.execute("INSERT INTO batch_pulls(repository, pull, pin) VALUES (?, ?, ?)", (*key, encode(pin)))
-            if not disarm:
-                db.execute("UPDATE batch_pulls SET ready_at = ? WHERE repository = ? AND pull = ? AND ready_at IS NULL",
-                           (self._clock(), *key))
+            row = db.execute("SELECT pin, ready_at, generation FROM batch_pulls "
+                             "WHERE repository = ? AND pull = ?", key).fetchone()
+            if row and row[1] is None and disarm and json.loads(row[0])["head"] == pin["head"]:
+                return False
+            if row and not disarm and row[0] == encode(pin) and row[1] is not None and row[2] is None:
+                return True
+            db.execute("INSERT INTO batch_pulls(repository, pull, pin, ready_at) VALUES (?, ?, ?, ?) "
+                       "ON CONFLICT(repository, pull) DO UPDATE SET pin = excluded.pin, "
+                       "ready_at = excluded.ready_at, generation = NULL",
+                       (*key, encode(pin), None if disarm else self._clock()))
             return True
 
     def batch_pulls(self, repo, generation=None):
-        return [dict(json.loads(pin), ready_at=at) for pin, at in self._connection.execute(
-            "SELECT pin, ready_at FROM batch_pulls WHERE repository = ? AND generation IS ? "
-            "AND ready_at IS NOT NULL ORDER BY ready_at, rowid", (repo, generation))]
+        return saved_pulls(self._connection, generation, repo)
 
     def start_batch(self, repository, base, members, request):
         if (not isinstance(repository, str) or not repository.strip() or not isinstance(request, str)
@@ -153,6 +158,12 @@ class LandingBatches:
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:
                 return False
+            if current["stage"] != "merged":
+                failed = current["receipts"].get("operator_failures", {})
+                self._connection.executemany(
+                    "UPDATE batch_pulls SET generation = NULL WHERE generation = ? AND pull = ?",
+                    [(current["generation"], m["pull"]) for m in current["members"]
+                     if m["issue"] is None and failed.get(str(m["pull"])) != m["head"]])
             self._connection.execute("DELETE FROM landing_slot WHERE repository = '' AND issue = ?",
                                      (-current["generation"],))
             return True
@@ -168,6 +179,10 @@ def landing_status(path):
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "landing_slot" not in tables:
                 return view
+            if "batch_pulls" in tables:
+                queued = saved_pulls(db, None)
+                if queued:
+                    view["queued"] = queued
             owner = db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1").fetchone()
             if owner is None:
                 return view
@@ -177,7 +192,7 @@ def landing_status(path):
             if "landing_batches" in tables:
                 batch = unpack(db.execute(ACTIVE).fetchone())
                 if batch:
-                    return batch
+                    return view | batch
             return dict(view, stage="interrupted", generation=-issue, blockers=["missing batch record"])
     except (sqlite3.Error, ValueError, OSError) as error:
         raise StoreError(f"Cannot read landing status: {error}") from error

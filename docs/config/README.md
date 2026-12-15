@@ -194,9 +194,17 @@ A ticket claim, hold, closing reference or change requiring separate ticket
 approval prevents adoption. No issue or coder is created.
 
 Fleet disables auto-merge and confirms it before queueing the PR. Repeat the
-same command after a lost reply. A retry cannot replace the saved head or
-repeat an uncertain write. An active batch refuses additions. Queueing does
-not start a batch or change the project's landing mode.
+same command after a lost reply. Fleet requires confirmation before proceeding
+and will not repeat an uncertain disable on the same head. Identical requests
+keep their queue position. An active batch refuses all additions and changes.
+
+A release for a base rebuild returns eligible PRs to the queue in their original
+order. Merged members and heads returned to the operator stay out of automatic
+retries. Once the slot is free, rerun `fleet batch add-pr` with the current SHA
+after a correction, CI rerun, review or metadata change. Fleet checks the fresh
+evidence before replacing the saved entry. Use `fleet landing status` to see
+queued pins and the loop log to see why selection skipped one. Queueing leaves
+the project's landing mode unchanged.
 
 An operator member has a PR number and a null issue. The batch caller passes
 its pinned head and the conflict or isolated failure reason to

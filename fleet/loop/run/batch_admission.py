@@ -38,10 +38,13 @@ def candidates(loop, project, store, base):
             continue
     for pin in store.batch_pulls(repo):
         try:
-            if operator_matches(loop, project, store, base, pin):
-                members.append(pin)
+            problem = operator_problem(loop, project, store, base, pin)
         except UNAVAILABLE:
-            continue
+            problem = "admission evidence unavailable"
+        if problem:
+            loop.log(f"{repo} operator PR #{pin['pull']} skipped at {pin['head']}: {problem}")
+        else:
+            members.append(pin)
     return sorted(members, key=lambda member: member["ready_at"])
 
 
@@ -157,8 +160,8 @@ def admit(loop, project, store, batch):
         for member in members:
             if member["issue"] is None:
                 label = f"operator PR #{member['pull']}"
-                if not operator_matches(loop, project, store, base, member):
-                    return hold(f"{label} changed, conflicts or lacks evidence.")
+                if problem := operator_problem(loop, project, store, base, member):
+                    return hold(f"{label}: {problem}")
                 continue
             state = states[member["issue"]]
             label = f"#{state.issue}"
@@ -245,10 +248,17 @@ def operator_evidence(loop, project, store, base, request):
     return pin, pulls, pull["autoMergeRequest"]
 
 
-def operator_matches(loop, project, store, base, member):
+def operator_problem(loop, project, store, base, member):
     request = {key: member[key] for key in ("repository", "pull", "branch", "head", "scope")}
     result = operator_evidence(loop, project, store, base, request)
-    return result and result[2] is None and dict(result[0], ready_at=member["ready_at"]) == member
+    if not result:
+        return "head changed, conflicts or lacks admission evidence"
+    if result[2] is not None:
+        return "auto-merge is enabled"
+    current = dict(result[0], ready_at=member["ready_at"])
+    if current != member:
+        changed = sorted(key for key in current.keys() | member.keys() if current.get(key) != member.get(key))
+        return f"changed {', '.join(changed)}. Refresh with fleet batch add-pr"
 
 
 def add_pull(loop, project, store, repo, pull, branch, head, scope):
@@ -275,4 +285,6 @@ def operator_failure(store, batch, head, reason):
     for member in batch["members"]:
         if member["issue"] is None and member["head"] == head:
             blocker = f"operator PR #{member['pull']} at {head}: {reason}"
-            return store.update_batch(batch, stage="operator", blockers=[blocker])
+            failed = batch["receipts"].get("operator_failures", {})
+            receipts = batch["receipts"] | {"operator_failures": failed | {str(member["pull"]): head}}
+            return store.update_batch(batch, stage="operator", blockers=[blocker], receipts=receipts)

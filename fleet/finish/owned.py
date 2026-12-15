@@ -149,9 +149,7 @@ def remove_one(project, orca, row, branch, sha):
     elif row.kind == "advisor":
         remove_checkout(Path(row.identity))
     elif row.kind == "remote_branch":
-        if row.identity != branch:
-            raise GitHubError("the owned branch does not match the merged pull")
-        delete_remote(project.root, branch, sha)
+        delete_remote(project.root, row.identity, branch, sha)
 
 
 def remove_worktree(orca, repo, row, branch, sha):
@@ -220,13 +218,15 @@ def delete_local(project, orca, row, branch, sha):
         raise GitHubError(f"local branch cleanup failed: {output}")
 
 
-def delete_remote(root, branch, sha):
+def delete_remote(root, branch, merged_branch, sha):
     ref = f"refs/heads/{branch}"
     code, output = cleanup_git(root, "ls-remote", "--refs", "origin", ref, authenticated=True)
     if code:
         raise GitHubError(f"remote branch proof failed: {output}")
     if not output:
         return
+    if branch != merged_branch:
+        raise GitHubError("the owned branch does not match the merged pull")
     if output.split() != [sha, ref]:
         raise GitHubError("remote branch moved after merge")
     code, output = cleanup_git(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:{sha}",

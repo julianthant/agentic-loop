@@ -230,3 +230,24 @@ class ClosedOwnedTest(LoopCase):
         self.assertIn("terminal on mac: worker identity has a competing claim", decision.subject)
         self.assertIn("worktree on mac: terminal cleanup refused", decision.subject)
         self.assertNotIn("unavailable", decision.subject)
+
+    def test_not_planned_unlanded_work_does_not_page_but_a_failed_probe_does(self):
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        with open_project(self.project.database) as store:
+            store.own_worktree(1, "mac", "/task", "task/a")
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.tracking.branch_heads["task/a"] = "b" * 40
+        self.orcas["mac"].call = Mock(return_value={"worktree": {"branch": "task/a", "head": "b" * 40}})
+        decisions = DecisionsStore(self.accounts.path)
+        with patch("fleet.finish.owned.git", side_effect=lambda *args: (0, "2" if "rev-list" in args else "b" * 40)):
+            for _ in range(5):
+                self.check()
+                self.clock.now += 900
+                self.assertEqual(decisions.list_decisions(), [])
+            self.assertEqual(self.kinds(), ["worktree", "local_branch", "remote_branch"])
+            self.orcas["mac"].call.side_effect = OrcaError("worktree listing failed")
+            self.check()
+            self.check()
+        [decision] = decisions.list_decisions()
+        self.assertIn("worktree listing failed", decision.subject)
+        self.assertNotIn("local_branch", decision.subject)

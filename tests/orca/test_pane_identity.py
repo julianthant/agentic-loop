@@ -56,6 +56,24 @@ class PaneVerifiedTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.verified(value))
 
+    def test_malformed_metadata_cannot_verify_a_match_or_prove_an_exit(self):
+        worker = {"dispatch": "launch-a", "host": "mac", "terminal": "term_a", "pane": PANE, "worktree": "/w",
+                  "execution_host": "host-a"}
+        orca = Mock()
+        orca.show_terminal.side_effect = OrcaError("stale", "terminal_handle_stale")
+        for change in (
+            {"hostScope": {"hostIds": ["host-a", None]}},
+            {"hostScope": {"hostIds": ["host-a"], "omittedHostIds": [None]}},
+            {"hostScope": {"hostIds": ["host-a", " "]}},
+            {"hostScope": {"hostIds": ["host-a"], "omittedHostIds": [""]}},
+            {"truncated": []}, {"truncated": 0}, {"truncated": None},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(self.verified(listing(ROW, **change)))
+                self.assertFalse(self.verified(listing(ROW | {"recordedPaneKey": PANE}, **change)))
+                orca.call.return_value = listing(**change)
+                self.assertIs(worker_verdict(orca, worker), Verdict.UNKNOWN)
+
     def test_missing_recorded_identity_never_verifies(self):
         for field in ("handle", "pane", "host"):
             with self.subTest(field):

@@ -191,3 +191,11 @@ class BatchAdmissionTest(LandingCase):
             db.execute("UPDATE tickets SET branch = 'other/a' WHERE issue = 1")
         self.row["body"] = self.row["body"].replace("task/a", "other/a")
         self.assertEqual(self.members(), [])
+
+    def test_pending_operator_hold_blocks_even_before_card_update(self):
+        batch = self.reserve()
+        operation = self.store.begin_operator_hold(1)
+        self.assertEqual(self.members(), [])
+        self.assertIsNone(self.check_batch(batch))
+        self.store.settle_hold(1, operation, True)
+        self.assertIsNone(self.check_batch(self.store.landing_batch()))

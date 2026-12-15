@@ -265,7 +265,9 @@ run and every failed run. It reads the checks and runs from GitHub again and com
 the latest repository poll. Anything moved, newer or unavailable holds the batch, and so does a failed
 poll or a passing required check whose run started again.
 A red batch run follows these rules whatever state its extra proofs are in, and Fleet dispatches no
-proof for it. A red extra proof alone holds the batch.
+proof for it. It also dispatches none while the saved attempt is missing, older or reads differently
+after it finished, or while a new pull request run is due for PR metadata. A red extra proof alone
+holds the batch.
 A failed required check from another pull request workflow follows the same rules at `tested`,
 even while GitHub reports the PR as blocked.
 

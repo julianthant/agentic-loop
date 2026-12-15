@@ -184,18 +184,20 @@ def watch(loop, project, store, batch, config):
     read = loop.tracking.fresh_runs if batch["checks"] else loop.tracking.commit_runs
     runs = read(batch["repository"], batch["built_head"]).values()
     sample = select_run(runs, batch, project.base_branch)
+    recorded = batch["run"]
+    if recorded and (not sample or order(sample) < order(recorded) or recorded["status"] == "completed"
+                     and order(sample) == order(recorded) and sample != recorded):
+        return block(store, batch, "Tracking does not show the recorded batch run attempt.")
     red = sample and sample["status"] == "completed" and sample["conclusion"] != "success"
-    proofs = "waiting" if red else batch_proofs.step(loop, project, store, batch, config, runs, guard)
+    repair = sample and sample["id"] in batch["receipts"].get("metadata_runs", [])
+    proofs = "waiting" if red or repair else batch_proofs.step(loop, project, store, batch, config, runs, guard)
     if proofs == "acted":
         return
-    recorded = batch["run"]
-    if recorded and (not sample or order(sample) < order(recorded)):
-        block(store, batch, "Tracking does not show the recorded batch run attempt.")
-    elif sample != recorded:
+    if sample != recorded:
         store.update_batch(batch, run=sample, blockers=[])
     elif not sample or sample["status"] != "completed":
         block(store, batch)
-    elif sample["id"] in batch["receipts"].get("metadata_runs", []):
+    elif repair:
         block(store, batch, METADATA_WAIT)
     elif sample["conclusion"] == "success" and proofs == "passed":
         store.update_batch(batch, stage="tested", blockers=[])

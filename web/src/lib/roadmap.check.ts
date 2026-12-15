@@ -372,8 +372,8 @@ const coding: LiveLease = { ...lease('Coding', 9_000), started_at: 2_800, sessio
 const reviewing: LiveLease = { ...lease('Reviewing', 9_960), role: 'reviewer', started_at: 9_940 }
 const who = whoOf(T(1, { leases: [coding, reviewing] }), 10_000)
 assert.deepEqual(who.map((w) => w.top), ['Reviewer', 'Coder · Sonnet 5.5 medium'], 'every lease on the ticket is shown')
-assert.deepEqual(texts(who[0]), ['Assigned 60s ago', 'Last lease update 40s ago'])
-assert.deepEqual(texts(who[1]), ['mac', 'Assigned 2h ago', 'Last lease update 17m ago'])
+assert.deepEqual(texts(who[0]), ['On ticket 60s', 'Last lease update 40s ago', 'Last activity unknown'])
+assert.deepEqual(texts(who[1]), ['mac', 'On ticket 2h', 'Last lease update 17m ago', 'Last activity unknown'])
 assert.deepEqual(who[1].items.filter((item) => item.warn).map((item) => item.text), ['Last lease update 17m ago'])
 
 const loopResult = { checked_at: 1, next_check_at: 2, actions: [], hosts_down: ['mac'] }

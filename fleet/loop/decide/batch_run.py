@@ -46,19 +46,19 @@ def pull_problem(pulls, batch, base_branch):
     return None
 
 
-def select_run(runs, batch, base_branch):
-    workflow = batch["workflow"]
+def select_run(runs, batch, base_branch, *, workflow=None, event="pull_request"):
+    workflow = workflow or batch["workflow"]
 
     def repository(run, key):
         return ((run.get(key) or {}).get("full_name") or "").casefold() == batch["repository"].casefold()
 
     def intended(run):
         return (run.get("head_sha") == batch["built_head"] and run.get("head_branch") == batch["branch"]
-                and run.get("event") == "pull_request" and Path(run.get("path") or "").name == workflow
+                and run.get("event") == event and Path(run.get("path") or "").name == workflow
                 and all(type(run.get(key)) is int for key in ("id", "run_number", "run_attempt"))
                 and repository(run, "repository") and repository(run, "head_repository")
-                and any(pull.get("number") == batch["pull"]["number"]
-                        and (pull.get("base") or {}).get("ref") == base_branch for pull in run.get("pull_requests") or []))
+                and (event == "workflow_dispatch" or any(pull.get("number") == batch["pull"]["number"]
+                        and (pull.get("base") or {}).get("ref") == base_branch for pull in run.get("pull_requests") or [])))
 
     found = [dict(id=run["id"], number=run["run_number"], attempt=run["run_attempt"], workflow=workflow,
                   event=run["event"], head=run["head_sha"], status=run.get("status"), conclusion=run.get("conclusion"))
@@ -68,3 +68,28 @@ def select_run(runs, batch, base_branch):
 
 def order(run):
     return run["number"], run["attempt"]
+
+
+def proofs_pass(batch, base_branch, runs, contexts, rows, extras):
+    def green(sample):
+        return sample and sample["status"] == "completed" and sample["conclusion"] == "success"
+
+    sample = select_run(runs.values(), batch, base_branch)
+    if not green(sample) or sample != batch["run"] or not contexts.issubset(row["name"] for row in rows):
+        return False
+    for row in rows:
+        run = runs.get(row["id"])
+        if row["bucket"] != "pass" or not run:
+            return False
+        latest = select_run(runs.values(), batch, base_branch, workflow=Path(run["path"]).name)
+        if not green(latest) or latest["id"] != row["id"]:
+            return False
+    if not isinstance(extras, list) or not set(extras).issubset(batch["checks"]):
+        return False
+    for workflow, pin in batch["checks"].items():
+        if not workflow or any(type(pin[key]) is not int or pin[key] <= 0 for key in ("id", "attempt")):
+            return False
+        extra = select_run(runs.values(), batch, base_branch, workflow=workflow, event="workflow_dispatch")
+        if not green(extra) or (extra["id"], extra["attempt"]) != (pin["id"], pin["attempt"]):
+            return False
+    return True

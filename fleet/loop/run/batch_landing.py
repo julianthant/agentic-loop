@@ -1,19 +1,20 @@
 from uuid import uuid4
 
-from fleet.github.batch import build_batch, publish_batch, remote_batch_head
+from fleet.github.batch import batch_tree, build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import ensure_commit
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, pull_problem,
-                                         select_run)
-from fleet.loop.run import metadata
+from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, proofs_pass,
+                                         pull_problem, select_run)
+from fleet.loop.run import batch_settle, metadata
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
+from fleet.store.authors import COMMIT
 
 
 def advance(loop, project):
-    """Take one persisted step. Call it off the loop thread; it never merges."""
+    """Take one persisted step. Call it off the loop thread."""
     config = metadata.configuration(project)
     if not config.get("landing_batch_prefix"):
         return
@@ -21,11 +22,22 @@ def advance(loop, project):
         batch = store.landing_batch()
         if not batch:
             cut(loop, project, store, config)
-        elif batch["repository"] == project.repository and (step := STEPS.get(batch["stage"])):
+        elif batch["repository"] == project.repository:
             try:
                 if drifted(batch, project.base_branch, config):
                     return block(store, batch, "The configured base branch or batch workflow changed after the cut.")
-                step(loop, project, store, batch, config)
+                if batch["stage"] == "merging":
+                    return batch_settle.confirm(project, store, batch)
+                if batch["stage"] in ("checking", "tested", "merge_ready") and "tree" in batch["receipts"]:
+                    if batch_settle.confirm(project, store, batch):
+                        return
+                if (batch["stage"] in ("checking", "tested", "merge_ready")
+                        or batch["stage"] in ("reserved", "admitted", "built", "published") and batch["blockers"]):
+                    base = fresh_head(project.repository, project.base_branch)
+                    if COMMIT.fullmatch(base or "") and base != batch["base"] and not batch["operation"]:
+                        return store.rebuild_batch(batch, base, uuid4().hex)
+                if step := STEPS.get(batch["stage"]):
+                    step(loop, project, store, batch, config)
             except UNAVAILABLE:
                 block(store, batch, f"Evidence for the {batch['stage']} batch is unavailable.")
 
@@ -148,4 +160,55 @@ def watch(loop, project, store, batch, config):
         block(store, batch, f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}.")
 
 
-STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch}
+def merge(loop, project, store, batch, config):
+    repo, branch = batch["repository"], batch["branch"]
+    pulls = LandingPulls(repo, branch, project.base_branch)
+    found = pulls.history()
+    if not found or pull_problem(found, batch, project.base_branch):
+        return block(store, batch, "Batch pull or base changed before landing.")
+    pull = found[0]
+    if batch["operation"] == {"ready": pull["number"]}:
+        return store.update_batch(batch, operation=None, blockers=[])
+    if pull.get("baseRefOid") != batch["base"] or batch["operation"] is not None:
+        return block(store, batch, "Batch base or pending operation changed before landing.")
+    if batch["stage"] == "merge_ready":
+        return store.update_batch(batch, stage="tested")
+    if branch != branch_name(config["landing_batch_prefix"], batch) or config["repository"] != repo:
+        return block(store, batch, "Batch generation or repository changed.")
+    if pull["isDraft"]:
+        if guard(project, store, batch, operation={"ready": pull["number"]}):
+            pulls.cli("ready", pull["number"])
+        return
+    if pull["mergeable"] != "MERGEABLE" or pull["mergeStateStatus"] != "CLEAN":
+        return block(store, batch, "The batch pull is not mergeable.")
+    tree = batch_tree(project.root, batch)
+    if not (batch := admit(loop, project, store, batch)):
+        return
+    try:
+        submit(loop, project, store, batch, config, pulls, pull, tree)
+    except UNAVAILABLE:
+        block(store, batch, "Final batch proof unavailable.")
+
+
+def submit(loop, project, store, batch, config, pulls, pull, tree):
+    repo, head = batch["repository"], batch["built_head"]
+    pending, rows = pulls.required_checks(pull)
+    contexts = pulls.required_contexts(pull)
+    runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
+    sample = select_run(runs.values(), batch, project.base_branch)
+    if sample and order(sample) > order(batch["run"]):
+        return store.update_batch(batch, stage="checking", run=sample, blockers=[])
+    rows = [dict(row, id=metadata.run_id(row)) for row in rows]
+    if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows,
+                                  config.get("landing_batch_extra_workflows", [])):
+        return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])
+    if (pulls.history() != [pull] or any(fresh_head(repo, m["branch"]) != m["head"] for m in batch["members"])
+            or metadata.configuration(project) != config):
+        return block(store, batch, "Batch inputs changed before merge.")
+    if guard(project, store, batch, stage="merging", operation={"merge": pull["number"]},
+             receipts=batch["receipts"] | {"tree": tree}):
+        pulls.cli("merge", pull["number"], "--merge", "--match-head-commit", head)
+
+
+STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
+         "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile}

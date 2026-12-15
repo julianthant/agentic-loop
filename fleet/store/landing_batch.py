@@ -150,14 +150,29 @@ class LandingBatches:
                 return None
             for state, member in zip(states, tickets):
                 if (state.key != (current["repository"], member["issue"]) or state.head_sha != member["head"]
+                        or state.branch != member.get("branch", state.branch)
+                        or state.updated_at != member.get("ready_at", state.updated_at)
                         or not self.owns_member(state, member.get("pull"))):
                     return None
             return self.update_batch(current, **changes)
 
-    def finish_batch(self, current):
+    def rebuild_batch(self, current, base, request):
+        with self._transaction(immediate=True):
+            if current["operation"] or not self.finish_batch(current, record_cleanup=True):
+                return
+            if not self.start_batch(current["repository"], base, current["members"], request, current["workflow"]):
+                raise StoreError("Could not reserve the same batch on the new base")
+
+    def finish_batch(self, current, *, record_cleanup=False):
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:
                 return False
+            if record_cleanup and current["branch"] and current["receipts"].get("push") == current["built_head"]:
+                cleanup = {"branch": current["branch"], "head": current["built_head"]}
+                if current["stage"] != "merged" and current["pull"]:
+                    pull = current["pull"]
+                    cleanup["pull"] = pull["number"] if isinstance(pull, dict) else pull
+                self.update_batch(current, receipts=current["receipts"] | {"cleanup": cleanup})
             if current["stage"] != "merged":
                 failed = current["receipts"].get("operator_failures", {})
                 self._connection.executemany(

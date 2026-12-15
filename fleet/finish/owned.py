@@ -1,5 +1,6 @@
 """Remove only resources recorded for a finished ticket."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from fleet.finish import merged
@@ -100,7 +101,7 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=F
     return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
 
 
-def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None):
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None, exact=False):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
@@ -127,7 +128,8 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
                 continue
             try:
                 if act:
-                    remove_one(project, orcas.get(row.host), row, *proof(row))
+                    target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
+                    remove_one(project, orcas.get(row.host), target, *proof(row))
                     store.forget_owned(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:

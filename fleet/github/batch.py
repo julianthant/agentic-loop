@@ -43,19 +43,44 @@ def _preview(checkout, env, left, right):
     raise GitHubError("could not preview the batch merge")
 
 
-def _earlier(checkout, env, base, included, member, paths):
-    found = {}
-    for head in included:
-        tree, _, _ = _preview(checkout, env, base, head)
-        step = _checked(checkout, "-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
-                        "commit-tree", tree, "-p", base, "-p", head, "-m", f"Compare {head}", env=env)
-        _, conflicted, shared = _preview(checkout, env, step, member)
-        if conflicted:
-            found[head] = shared
-    unexplained = tuple(path for path in paths if not any(path in shared for shared in found.values()))
-    if unexplained or not found:
-        found = {head: found.get(head, unexplained) for head in included}
-    return tuple(found.items())
+def contributors(heads, conflict):
+    found, seen, known = {}, set(), {}
+
+    def check(group):
+        if group not in known:
+            known[group] = conflict(group)
+        return known[group]
+
+    pending = [tuple(heads)]
+    while pending:
+        group = pending.pop()
+        if group in seen or found.keys() >= set(group) or check(group) is None:
+            continue
+        seen.add(group)
+        smallest = group
+        for head in group:
+            rest = tuple(other for other in smallest if other != head)
+            if check(rest) is not None:
+                smallest = rest
+        for head in smallest:
+            found[head] = tuple(dict.fromkeys((*found.get(head, ()), *check(smallest))))
+            pending.append(tuple(other for other in group if other != head))
+    return {head: found[head] for head in heads if head in found}
+
+
+def _earlier(checkout, env, base, included, member):
+    def conflict(heads):
+        current = base
+        for head in heads:
+            tree, conflicted, _ = _preview(checkout, env, current, head)
+            if conflicted:
+                return None
+            current = _checked(checkout, "-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
+                               "commit-tree", tree, "-p", current, "-p", head, "-m", f"Compare {head}", env=env)
+        _, conflicted, paths = _preview(checkout, env, current, member)
+        return paths if conflicted else None
+
+    return tuple(contributors(included, conflict).items())
 
 
 def build_batch(root, base, members):
@@ -86,7 +111,7 @@ def build_batch(root, base, members):
             if current != base:
                 tree, conflicted, paths = _preview(checkout, env, current, member)
                 if conflicted:
-                    earlier = _earlier(checkout, env, base, included, member, paths)
+                    earlier = _earlier(checkout, env, base, included, member)
                     conflicts.append(Conflict(member, "member", paths, earlier))
                     continue
             date = run("show", "-s", "--format=%cI", member)

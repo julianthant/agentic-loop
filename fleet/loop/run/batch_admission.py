@@ -49,7 +49,11 @@ def candidates(loop, project, store, base):
             loop.log(f"{repo} operator PR #{pin['pull']} skipped at {pin['head']}: {problem}")
         else:
             members.append(pin)
-    return sorted(members, key=lambda member: member["ready_at"])
+    distinct = {}
+    for member in sorted(members, key=lambda member: member["ready_at"]):
+        if distinct.setdefault(member["head"], member) is not member:
+            loop.log(f"{repo} PR #{member['pull']} skipped: PR #{distinct[member['head']]['pull']} has the same head")
+    return list(distinct.values())
 
 
 def deferral(project, store, base, member):

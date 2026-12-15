@@ -116,11 +116,12 @@ class LandingBatches:
                 return None
             if db.execute("SELECT 1 FROM landing_slot WHERE held = 1").fetchone():
                 return None
+            if len({m["head"] for m in members}) != len(members):
+                return None
             added = [m for m in members if m["issue"] is None]
             if added:
                 queued = self.batch_pulls(repository)
                 if (added != [m for m in queued if m in added] or any(not self.unowned_pull(m) for m in added)
-                        or len({m["head"] for m in members}) != len(members)
                         or len({m.get("pull") for m in members}) != len(members)
                         or members != sorted(members, key=lambda m: m["ready_at"])):
                     return None

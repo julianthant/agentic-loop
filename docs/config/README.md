@@ -234,6 +234,7 @@ landing stays serial even with both batch keys set. Without them it does nothing
   place. Fleet leaves that head out of every cut, also after a release or restart, until the
   base contains every earlier member it conflicted with. Closing an earlier ticket or PR
   without landing it does not end the wait. A new head on the deferred member does.
+- Members that share a commit are cut one at a time, so each ticket gets its own outcome.
 - The remaining members move to a new generation on the same base, in the same order, and
   are admitted again. If none remain, Fleet frees the slot and publishes nothing.
 - An operator PR that conflicts with the base moves its batch to `operator`. When other

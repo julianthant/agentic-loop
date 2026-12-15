@@ -2,7 +2,7 @@ from functools import partial
 from pathlib import Path
 from time import time
 
-from fleet.config.project import ConfigError, load_project
+from fleet.config.project import ConfigError
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.start_receipts import read_record
@@ -20,21 +20,21 @@ from fleet.store.submissions import submission_lock
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 LAUNCH_HOLD_SECONDS = 15 * 60
-QUIET_START_SECONDS = 20 * 60
 
 
 def quiet_hosts(loop, now):
+    from fleet.loop.run.metadata import configuration
     hosts = set()
     for project in loop.projects:
-        if not (project.root / "fleet.toml").is_file():
-            continue
         try:
-            resources = load_project(project.root).get("custody", {})
-            quiet = {name: entry["host"] for name, entry in resources.items() if entry.get("quiet_start") is True}
-            if quiet:
+            resources = configuration(project).get("custody", {})
+            brief = {name: entry["host"] for name, entry in resources.items() if entry.get("quiet_start") is True}
+            release = {name: entry for name, entry in resources.items() if entry.get("quiet_start") == "release"}
+            if brief or release:
                 with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-                    hosts.update(quiet[name] for name in custody.unstarted(store, now - QUIET_START_SECONDS)
-                                 if name in quiet)
+                    hosts.update(brief[name] for name in custody.unstarted(store, now - 20 * 60) if name in brief)
+                    hosts.update(entry["host"] for row in custody.holds(store)
+                                 if (entry := release.get(row["resource"])) and now < row["since"] + custody.budget_minutes(entry) * 60)
         except (ConfigError, OSError, StoreError) as error:
             loop.log(f"fleet loop: {project.repository}: could not read quiet-start grants: {error}")
     return hosts

@@ -305,6 +305,7 @@ class OrcaUsageTest(TestCase):
 
         data = {"rateLimits": {"inactiveCodexAccounts": [
             {"accountId": "down", "rateLimits": failed(15000)},
+            {"accountId": "healthy", "rateLimits": good(15000)},
             {"accountId": "signed-out", "rateLimits": {"status": "error", "updatedAt": 15000,
                                                        "error": "Not signed in"}},
             {"accountId": "cached-ok", "rateLimits": failed(15000)},
@@ -315,6 +316,7 @@ class OrcaUsageTest(TestCase):
         machine = {"accounts": {"local_host": "this-machine"}}
         readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
         self.assertEqual(readings[("codex", "down")], Unreachable(15))
+        self.assertEqual(readings[("codex", "healthy")], UsageReading(15, (UsageWindow("session", 5, None),)))
         self.assertEqual(readings[("codex", "signed-out")], UsageFailure("sign-in"))
         self.assertEqual(readings[("codex", "signed-out")].observed_at, 15)
         self.assertEqual(readings[("codex", "cached-ok")], Unreachable(15))

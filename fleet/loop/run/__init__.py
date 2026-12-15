@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_slot, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -233,7 +233,7 @@ class Loop:
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
-        round_flags += landing_slot.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
+        round_flags += landing.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
             self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closed_flags(project, rows, states, self._closed_pulls)
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))

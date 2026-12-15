@@ -14,6 +14,7 @@ import './attention.check.ts'
 import './explain.check.ts'
 import './updates.check.ts'
 import './layout.check.ts'
+import './action.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({

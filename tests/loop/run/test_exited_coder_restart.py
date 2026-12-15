@@ -2,6 +2,7 @@ from unittest.mock import DEFAULT, patch
 
 from fleet.loop.mail import intake_mail
 from fleet.loop.run.custody import worker_start_key
+from fleet.loop.run.log import action_line
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, ProjectStore, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
@@ -69,6 +70,18 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertTrue(any("setup failed" in state for state in states), states)
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+
+    def test_the_loop_reports_a_coder_it_stopped_without_starting_a_successor(self):
+        self.open_lease(age=16 * 60)
+        with (patch.object(self.accounts, "admit", return_value=(None, "no free sessions")),
+              patch.object(self.orca, "ensure_worktree", side_effect=["/worktree", OrcaError("setup failed")])):
+            self.check()
+        self.assertTrue(self.leases()[0].exited)
+        [failure] = [action for action in self.check()["actions"]
+                     if action["kind"] == "restart" and action["state"].startswith("failed: ")]
+        note = "the incumbent session is stopped and no successor started; the loop restarts the ticket"
+        self.assertEqual(failure["state"], f"failed: OrcaError: setup failed; {note}")
+        self.assertTrue(action_line(failure).endswith(f"failed: OrcaError: message omitted; {note}"))
 
     def test_full_seat_retry_keeps_custody_if_transfer_fails_after_admission(self):
         self.open_lease(age=16 * 60)

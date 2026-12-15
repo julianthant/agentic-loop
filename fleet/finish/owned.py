@@ -1,6 +1,7 @@
 """Remove only resources recorded for a finished ticket."""
 
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from fleet.finish import merged
 from fleet.github.checkout import PINNED, _credentials, git
@@ -170,7 +171,10 @@ def safe_ref(name, head, initial, merged_branch, merged_head):
 
 def host_git(project, orca, host, *args):
     if getattr(orca, "environment", None) in (None, "local"):
-        return git(project.root, *PINNED, *args)
+        try:
+            return git(project.root, *PINNED, *args)
+        except TimeoutExpired as error:
+            raise GitHubError(f"git {args[0]} timed out") from error
     checkout = project.hosts[host]
     script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
     return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)

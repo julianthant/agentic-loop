@@ -7,7 +7,6 @@ from tests.cli.controls_support import REPO, ControlsCase
 
 class RestartRequestTest(ControlsCase):
     def test_a_burned_worker_start_key_gets_one_replacement(self):
-        self.allow_successor()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [incumbent] = self.leases()
         self.orca.stop_worker(incumbent.session.dispatch, terminal=incumbent.session.terminal)
@@ -35,7 +34,6 @@ class RestartRequestTest(ControlsCase):
         self.assertEqual(json.loads(output)["dispatch"], worker["dispatchId"])
 
     def test_retrying_after_a_lost_restart_receipt_replays_one_replacement(self):
-        self.allow_successor()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [incumbent] = self.leases()
         self.orca.stop_worker(incumbent.session.dispatch, terminal=incumbent.session.terminal)
@@ -62,7 +60,6 @@ class RestartRequestTest(ControlsCase):
         self.assertEqual(json.loads(output)["dispatch"], worker["dispatchId"])
 
     def test_a_reserved_legacy_collision_waits_for_proof_that_the_worker_stopped(self):
-        self.allow_successor()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [incumbent] = self.leases()
         self.orca.stop_worker(incumbent.session.dispatch, terminal=incumbent.session.terminal)

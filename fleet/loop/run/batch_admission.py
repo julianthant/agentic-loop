@@ -5,6 +5,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 from fleet.config.project import is_pathspec
+from fleet.github.batch import contains_member
 from fleet.github.checkout import GitTimeout, ensure_commit
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit, LandingPulls
@@ -65,9 +66,8 @@ def deferral(project, store, base, member):
 
 
 def landed(project, base, earlier):
-    git = LandingGit(None, project.root, earlier["branch"], project.base_branch)
     return (ensure_commit(project.root, base) and ensure_commit(project.root, earlier["head"])
-            and git.ancestor(earlier["head"], base))
+            and contains_member(project.root, earlier["head"], base))
 
 
 def review_ok(store, state, info, git, base, config):

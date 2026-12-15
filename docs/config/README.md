@@ -244,13 +244,39 @@ landing stays serial even with both batch keys set. Without them it does nothing
 Routing, deferral and the new cut are saved together, so a restart does not repeat them.
 Both generations keep the evidence under `receipts.conflicts`. A moved base, any
 moved member branch or an unclear Git result holds the batch and routes nothing.
+After a base move, the next step rebuilds the batch on the new base.
 
 The cut pins the base branch and `landing_batch_workflow`. If either setting changes while a
 batch is active, the batch holds with its saved PR and run until the setting is restored.
 Fleet opens the PR only while the remote batch branch still points at `built_head`.
 
 A run counts only when its repository, PR, base, branch, head, `pull_request` event and
-workflow all match. The step never merges or turns on auto-merge.
+workflow all match. Fleet never enables auto-merge.
+
+At `tested`, Fleet reads back readiness before retrying a draft and repeats member
+admission. It checks the ordered parents, branch heads, required PR checks and saved run
+attempt against the current generation. A new attempt returns to `checking`. A moved base
+starts a new generation with the same members and no inherited results.
+
+`landing_batch_extra_workflows` lists additional workflow filenames. Each needs an entry in
+the batch's `checks` keyed by filename with the exact run `id` and `attempt`. Fleet verifies
+each manual run on the same batch head. A missing receipt holds the batch. This step does
+not dispatch workflows. A manual run cannot satisfy a required PR check.
+
+At `merging`, Fleet checks the recorded PR first. Only an exact open, unmerged PR at
+the pinned head returns to `tested` for fresh checks or a rebuild. Fleet looks for a late
+merge receipt before either step. Missing or contradictory evidence holds the batch.
+It verifies the tested tree, both parents and ancestry on the current base before saving
+`receipts.merge`. At `merged`, Fleet closes each matching PR and ticket as needed, finishes
+the card and round, and retries remaining owned resources independently. Operator PRs keep
+their branches. See `receipts.members` for each PR's progress. A changed head or unproved
+ancestry leaves the member quarantined and the slot held for inspection. Temporary holds
+and leases retry. When closed-ticket reconciliation already ended the round, Fleet verifies
+the closed issue and pinned PR before completing the card and cleanup.
+
+After a rebuild or completion, `store.landing_batch(generation)["receipts"]["cleanup"]`
+records the published branch and head, plus the superseded PR number when applicable.
+These resources remain on GitHub for later cleanup.
 
 Fleet saves the push or open operation before sending it, then reads GitHub for the exact
 branch head or PR. If it cannot confirm the result, the batch holds and Fleet does not send

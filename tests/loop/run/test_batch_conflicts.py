@@ -7,11 +7,11 @@ from fleet.store import open_project
 from fleet.store.landing_batch import landing_status
 
 from .support import REPO
-from .test_batch_landing import PREFIX, BatchRunCase
+from .test_batch_landing import PREFIX, BatchLandingCase
 from .test_rounds import BRANCH, run
 
 
-class BatchConflictCase(BatchRunCase):
+class BatchConflictCase(BatchLandingCase):
     def land(self, batch):
         self.command("push", "origin", f"{batch['built_head']}:main", path=self.project.root)
         self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
@@ -298,6 +298,9 @@ class BatchConflictTest(BatchConflictCase):
         self.clash()
         batch = self.reach("admitted")
         before = self.ticket()
+        with patch("fleet.loop.run.batch_landing.fresh_head",
+                   side_effect=lambda repo, branch: "f" * 40 if branch == "main" else self.remote_sha(branch)):
+            self.assertIn("Base moved", self.step()["blockers"][0])
         self.commit_file("task.txt", "moved after admission\n")
         self.command("push", "origin", BRANCH)
         for _ in range(2):
@@ -305,9 +308,6 @@ class BatchConflictTest(BatchConflictCase):
             self.assertEqual((held["stage"], held["members"]), ("admitted", batch["members"]))
             self.assertEqual(held["blockers"], ["#1 head moved or is unavailable. Rebuild before routing its conflict."])
         self.command("push", "--force", "origin", f"{self.reviewed}:refs/heads/{BRANCH}")
-        with patch("fleet.loop.run.batch_landing.fresh_head",
-                   side_effect=lambda repo, branch: "f" * 40 if branch == "main" else self.remote_sha(branch)):
-            self.assertIn("Base moved", self.step()["blockers"][0])
         self.open_lease(age=0)
         self.assertIn("Reserved rounds changed", self.step()["blockers"][0])
         self.assertEqual(self.ticket(), before)

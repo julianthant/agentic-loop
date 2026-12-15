@@ -61,3 +61,15 @@ class RemovalTest(TestCase):
                     self.assertEqual(results, [(f"keep remote_branch task/old: {reason}", True)])
                     self.assertEqual(set(remaining), {"remote_branch", "pr"})
                     self.assertEqual(reasons[remaining["remote_branch"]], reason)
+
+    def test_batch_cleanup_keeps_an_initial_local_head_outside_the_merge(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "project.sqlite3"
+        project = SimpleNamespace(database=database, base_branch="main")
+        with open_project(database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a", head="a" * 40)
+            with patch("fleet.finish.owned.host_git", return_value=(0, "a" * 40)) as command:
+                results = remove_rows(project, 1, lambda row: ("task/a", "b" * 40), {"mac": object()}, set(),
+                                      act=True, exact=True)
+            self.assertTrue(results[0][1])
+            self.assertEqual(command.call_count, 1)
+            self.assertEqual(len(store.owned(1)), 1)

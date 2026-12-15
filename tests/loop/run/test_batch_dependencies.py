@@ -6,7 +6,7 @@ from fleet.store import open_project
 
 from .support import REPO
 from .test_batch_conflicts import BatchConflictCase
-from .test_batch_landing import BatchRunCase
+from .test_batch_landing import BatchLandingCase
 from .test_rounds import BRANCH
 
 
@@ -117,7 +117,7 @@ class CombinedDependencyTest(BatchConflictCase):
             self.assertEqual([member["pull"] for member in reopened.landing_batch()["members"]], [16])
 
 
-class DirectorySplitTest(BatchRunCase):
+class DirectorySplitTest(BatchLandingCase):
     def review_push(self):
         self.command("switch", "main")
         (self.worktree / "a").mkdir()

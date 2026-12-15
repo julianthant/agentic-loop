@@ -102,6 +102,8 @@ def _check_release_workflows(path, root, workflows):
 
 def _check_batch(path, root, config):
     if "landing_batch_prefix" not in config and "landing_batch_workflow" not in config:
+        if "landing_batch_extra_workflows" in config:
+            raise ConfigError(f"{path}: 'landing_batch_extra_workflows' needs both batch settings")
         return
     prefix = config.get("landing_batch_prefix")
     if (not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", prefix)
@@ -112,6 +114,16 @@ def _check_batch(path, root, config):
     if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)
             or not (root / ".github" / "workflows" / workflow).is_file()):
         raise ConfigError(f"{path}: 'landing_batch_workflow' must name an existing workflow in .github/workflows")
+    if "landing_batch_extra_workflows" not in config:
+        return
+    extras = config["landing_batch_extra_workflows"]
+    if not isinstance(extras, dict) or not extras or any(
+            name == workflow or not WORKFLOW_FILE.fullmatch(name) or not (root / ".github" / "workflows" / name).is_file()
+            or not isinstance(specs, list) or not specs
+            or not all(isinstance(spec, str) and is_pathspec(spec) for spec in specs)
+            for name, specs in extras.items()):
+        raise ConfigError(f"{path}: 'landing_batch_extra_workflows' must map other existing workflow files "
+                          "in .github/workflows to repository-relative path globs")
 
 
 def _check_full_suite(path, config):

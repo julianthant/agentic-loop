@@ -24,6 +24,7 @@ handoff commands.
 | `task_ci_workflow` | yes | workflow that checks task branches |
 | `landing_batch_prefix` | no | Branch prefix such as `landing/batch/`. Set both batch keys together or omit both. |
 | `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair allows operator PR intake. Landing stays serial: the loop does not run the [batch steps](#batch-run) yet. |
+| `landing_batch_extra_workflows` | no | Table of other workflow files in `.github/workflows` to the path globs that require them, such as `{ "package.yml" = ["packages/**"] }`. Needs both batch keys. See [batch run](#batch-run). |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | One workflow file such as `"release.yml"` or a list such as `["staging.yml", "production.yml", "codeql.yml"]`. All names must be distinct, existing `.yml` or `.yaml` files in the project’s `.github/workflows`. An empty list fails to load. One name in either form keeps branch alerts only. With two or more names the service also [alerts on failed runs on open pull requests](../install.md) into staging or production. |
@@ -237,10 +238,22 @@ admission. It checks the ordered parents, branch heads, required PR checks and s
 attempt against the current generation. A new attempt returns to `checking`. A moved base
 starts a new generation with the same members and no inherited results.
 
-`landing_batch_extra_workflows` lists additional workflow filenames. Each needs an entry in
-the batch's `checks` keyed by filename with the exact run `id` and `attempt`. Fleet verifies
-each manual run on the same batch head. A missing receipt holds the batch. This step does
-not dispatch workflows. A manual run cannot satisfy a required PR check.
+`landing_batch_extra_workflows` maps extra workflow files to path globs. At `checking`, Fleet
+selects each workflow whose globs match the complete diff from the pinned base to the batch
+head, counting both sides of a rename and every deleted path. An unreadable or empty diff
+holds the batch. Before dispatch, the workflow must be active and its file on the default
+branch must declare `workflow_dispatch`, or the batch holds.
+
+Fleet saves `checks[<workflow>]` with the batch branch as its correlation `ref` before it
+dispatches the workflow once on that branch. The reply's run ID, or after a lost reply the only
+`workflow_dispatch` run of that workflow on the batch branch and head, pins the `id` and
+`attempt`. Fleet never dispatches the same workflow twice in one generation. No matching run,
+more than one run, a run Fleet did not dispatch, or a red or cancelled run holds the batch. A
+rerun's newer attempt replaces the pin, and at `tested` it returns the batch to `checking`.
+The batch reaches `tested` only when its PR run and every selected proof are green. Before
+merging, Fleet selects again and requires exactly those proofs, each green on its pinned run,
+head and attempt. A manual run cannot satisfy a required PR check, and Fleet never enables
+auto-merge. A rebuild on a moved base starts with no proofs and dispatches again.
 
 At `merging`, Fleet checks the recorded PR first. Only an exact open, unmerged PR at
 the pinned head returns to `tested` for fresh checks or a rebuild. Fleet looks for a late

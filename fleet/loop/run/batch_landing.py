@@ -4,9 +4,10 @@ from fleet.github.batch import batch_tree, build_batch, publish_batch, remote_ba
 from fleet.github.checkout import ensure_commit
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
+from fleet.loop.decide.batch_proofs import next_proof
 from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, proofs_pass,
                                          pull_problem, select_run)
-from fleet.loop.run import batch_settle, metadata
+from fleet.loop.run import batch_proofs, batch_settle, metadata
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
@@ -146,6 +147,9 @@ def watch(loop, project, store, batch, config):
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
     runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
+    proofs = batch_proofs.step(project, store, batch, config, runs, guard)
+    if proofs == "acted":
+        return
     sample = select_run(runs, batch, project.base_branch)
     recorded = batch["run"]
     if recorded and (not sample or order(sample) < order(recorded)):
@@ -154,8 +158,10 @@ def watch(loop, project, store, batch, config):
         store.update_batch(batch, run=sample, blockers=[])
     elif not sample or sample["status"] != "completed":
         block(store, batch)
-    elif sample["conclusion"] == "success":
+    elif sample["conclusion"] == "success" and proofs == "passed":
         store.update_batch(batch, stage="tested", blockers=[])
+    elif sample["conclusion"] == "success":
+        block(store, batch)
     else:
         block(store, batch, f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}.")
 
@@ -198,9 +204,11 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     sample = select_run(runs.values(), batch, project.base_branch)
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
+    selected = batch_proofs.selection(project, batch, config)
+    if selected is not None and next_proof(batch, project.base_branch, selected, runs.values())[0] in PROOF_STEPS:
+        return store.update_batch(batch, stage="checking", blockers=[])
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
-    if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows,
-                                  config.get("landing_batch_extra_workflows", [])):
+    if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows, selected):
         return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])
     if (pulls.history() != [pull] or any(fresh_head(repo, m["branch"]) != m["head"] for m in batch["members"])
             or metadata.configuration(project) != config):
@@ -210,5 +218,6 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
         pulls.cli("merge", pull["number"], "--merge", "--match-head-commit", head)
 
 
+PROOF_STEPS = ("dispatch", "pin")
 STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
          "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile}

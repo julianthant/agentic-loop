@@ -5,6 +5,7 @@ from tests.config import write_workflows
 
 from .support import REPO
 from .test_batch_landing import PREFIX, BatchLandingCase
+from .test_rounds import run
 
 WORKFLOWS = f"repos/{REPO}/actions/workflows/"
 KEYS = f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "batch.yml"\n'
@@ -38,6 +39,9 @@ class BatchProofCase(BatchLandingCase):
                 raise GitHubError("lost reply")
             return {"workflow_run_id": 300 + len(self.dispatches) - 1}
         return super().github_rest(method, path, fields)
+
+    def runs(self, *runs):
+        super().runs(run(self.reviewed, conclusion="success", event="push"), *runs)
 
     def manual(self, batch, number=300, workflow="package.yml", **fields):
         return self.batch_run(batch, number, event="workflow_dispatch", path=f".github/workflows/{workflow}",

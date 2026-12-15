@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from fleet.github.checkout import git
-from fleet.loop.run.batch_admission import awaiting, candidates
+from fleet.loop.run.batch_admission import candidates
 from fleet.loop.run.batch_landing import advance
 from fleet.store import open_project
 from fleet.store.landing_batch import landing_status
@@ -11,24 +11,38 @@ from .test_batch_landing import PREFIX, BatchRunCase
 from .test_rounds import BRANCH, run
 
 
-class BatchConflictTest(BatchRunCase):
+class BatchConflictCase(BatchRunCase):
+    def land(self, batch):
+        self.command("push", "origin", f"{batch['built_head']}:main", path=self.project.root)
+        self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
+        self.batch_pulls = []
+        self.base = self.remote_sha("main")
+
+    def add_operator(self, name, start):
+        self.command("switch", "-c", "task/extra", start)
+        head = self.commit_file(name, "operator edit\n")
+        self.command("push", "origin", "task/extra")
+        self.command("switch", BRANCH)
+        pin = dict(repository=REPO, issue=None, kind="operator", pull=30, branch="task/extra", head=head,
+                   base_branch="main", scope=[name])
+        self.assertTrue(self.store.adopt_pull(pin, disarm=False))
+        with self.store._connection as db:
+            db.execute("UPDATE batch_pulls SET ready_at = 2")
+        return pin
+
+
+class BatchConflictTest(BatchConflictCase):
     def clash(self):
         self.command("switch", "main")
         self.base = self.commit_file("task.txt", "a different task\n")
         self.command("push", "origin", "main")
         self.command("switch", BRANCH)
 
-    def evidence(self, issue, pull, head, against, path, earlier=None):
-        return {"earlier": earlier, "issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path]}
+    def evidence(self, issue, pull, head, against, path, earlier=()):
+        return {"earlier": list(earlier), "issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path]}
 
     def second(self):
         return self.store.ticket_round(REPO, 2)
-
-    def land(self, batch):
-        self.command("push", "origin", f"{batch['built_head']}:main", path=self.project.root)
-        self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
-        self.tracking.rows[1]["state"] = "closed"
-        self.base = self.remote_sha("main")
 
     def return_to_coder(self):
         self.clash()
@@ -102,7 +116,8 @@ class BatchConflictTest(BatchRunCase):
         recut = self.step("reserved")
         self.assertEqual((recut["generation"], recut["base"]), (cut["generation"] + 1, self.base))
         self.assertEqual(recut["members"], cut["members"][:1])
-        conflicts = [self.evidence(1, 16, self.reviewed, "member", "task.txt", {"issue": 2, "pull": 17, "branch": "task/b", "head": other})]
+        conflicts = [self.evidence(1, 16, self.reviewed, "member", "task.txt", [
+            {"issue": 2, "pull": 17, "branch": "task/b", "head": other, "paths": ["task.txt"]}])]
         self.assertEqual(recut["receipts"], {"conflicts": conflicts})
         self.assertEqual((self.ticket(), self.batch_refs()), (before, ""))
         with open_project(self.project.database) as reopened:
@@ -137,26 +152,22 @@ class BatchConflictTest(BatchRunCase):
         rebuilt = self.step("reserved")
         self.assertEqual(([member["issue"] for member in rebuilt["members"]], rebuilt["base"]), ([1], self.base))
 
-    def test_deferral_waits_for_an_operator_pull_to_close(self):
-        earlier = dict(issue=None, pull=30, branch="task/extra", head="3" * 40)
-        with patch("fleet.github.landing.LandingPulls.history") as history:
-            for pulls, waiting in (([], True), ([{"number": 30, "state": "OPEN"}], True),
-                                   ([{"number": 31, "state": "MERGED"}], True), ([{"number": 30, "state": "MERGED"}], False)):
-                with self.subTest(pulls=pulls):
-                    history.return_value = pulls
-                    self.assertEqual(awaiting(self.loop, self.project, earlier), waiting)
+    def test_closing_the_earlier_ticket_without_landing_keeps_the_deferral(self):
+        self.add_second_member("task.txt")
+        self.reach("admitted")
+        self.assertTrue(self.store.finish_batch(self.step("reserved")))
+        self.tracking.rows[1]["state"] = "closed"
+        for _ in range(2):
+            self.assertIsNone(self.step())
+        self.assertEqual(self.members(), [])
+        self.assertIn("#1 skipped", self.logs[-1])
 
     def test_operator_and_ticket_base_conflicts_settle_together_across_restart(self):
         original = f"{self.base}^"
         self.clash()
         self.add_second_member()
-        self.command("switch", "-c", "task/extra", self.command("rev-parse", f"{original}^{{commit}}"))
-        head = self.commit_file("shared.txt", "operator edit\n")
-        self.command("push", "origin", "task/extra")
-        self.command("switch", BRANCH)
-        pin = dict(repository=REPO, issue=None, kind="operator", pull=30, branch="task/extra", head=head,
-                   base_branch="main", scope=["shared.txt"])
-        self.assertTrue(self.store.adopt_pull(pin, disarm=False))
+        pin = self.add_operator("shared.txt", original)
+        head = pin["head"]
         with patch("fleet.loop.run.batch_admission.operator_problem", return_value=None):
             cut = self.reach("admitted")
             self.assertEqual({member["pull"] for member in cut["members"]}, {16, 17, 30})
@@ -256,6 +267,42 @@ class BatchConflictTest(BatchRunCase):
         self.assertEqual(self.ticket(), before)
 
 
+class SharedDependencyTest(BatchConflictCase):
+    def review_push(self):
+        self.reviewed = self.commit_file("other.txt", "reviewed other\n")
+        self.command("push", "origin", BRANCH)
+        super().review_push()
+
+    def test_member_waits_until_every_conflicting_earlier_member_lands(self):
+        self.row["body"] = self.row["body"].replace("Owned paths: task.txt", "Owned paths: task.txt, other.txt")
+        first = self.add_second_member("task.txt")
+        with self.store._connection as db:
+            db.execute("UPDATE tickets SET updated_at = 3 WHERE issue = 1")
+        second = self.add_operator("other.txt", self.base)["head"]
+        with patch("fleet.loop.run.batch_admission.operator_problem", return_value=None) as problem:
+            cut = self.reach("admitted")
+            self.assertEqual([member["pull"] for member in cut["members"]], [17, 30, 16])
+            recut = self.step("reserved")
+            [conflict] = recut["receipts"]["conflicts"]
+            self.assertEqual(sorted(conflict["paths"]), ["other.txt", "task.txt"])
+            self.assertEqual([(row["pull"], row["head"], row["paths"]) for row in conflict["earlier"]],
+                             [(17, first, ["task.txt"]), (30, second, ["other.txt"])])
+            self.assertTrue(self.store.finish_batch(recut))
+            problem.return_value = "not ready"
+            batch = self.reach("built")
+            self.assertEqual([member["pull"] for member in batch["members"]], [17])
+            self.land(batch)
+            with open_project(self.project.database) as reopened:
+                advance(self.loop, self.project)
+                self.assertIsNone(reopened.landing_batch())
+            problem.return_value = None
+            batch = self.reach("built")
+            self.assertEqual([member["pull"] for member in batch["members"]], [30])
+            self.land(batch)
+            rebuilt = self.step("reserved")
+        self.assertEqual(([member["pull"] for member in rebuilt["members"]], rebuilt["base"]), ([16], self.base))
+
+
 class DirectorySplitTest(BatchRunCase):
     def review_push(self):
         self.command("switch", "main")
@@ -297,8 +344,24 @@ class DirectorySplitTest(BatchRunCase):
         self.resolve_split()
         self.assertEqual(self.ticket().state, "ci_pending")
 
-    def test_serial_resolution_without_paths_still_stops(self):
+    def serial_conflict(self):
         self.assertTrue(self.store.enter_landing(self.ticket(), "landing_retry", base=self.base,
                                                  notes=f"Merge base {self.base} into the task branch and resolve:"))
+
+    def test_serial_resolution_without_paths_stops_beside_another_tickets_receipt(self):
+        batch = self.store.start_batch(REPO, self.base, [{"issue": 9, "pull": 99, "head": self.reviewed}], "old")
+        receipt = dict(issue=9, pull=99, head=self.reviewed, base=self.base, against="base", paths=[], earlier=[])
+        self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, receipts={"conflicts": [receipt]})))
+        self.serial_conflict()
+        self.resolve_split()
+        self.assertEqual(self.ticket().state, "landing_check")
+
+    def test_serial_retry_after_a_batch_return_still_stops(self):
+        self.row["body"] = self.row["body"].replace("Owned paths: task.txt", "Owned paths: task.txt, a/**")
+        self.reach("admitted")
+        self.assertIsNone(self.step())
+        self.assertTrue(self.store.batch_returned(self.ticket()))
+        self.serial_conflict()
+        self.assertFalse(self.store.batch_returned(self.ticket()))
         self.resolve_split()
         self.assertEqual(self.ticket().state, "landing_check")

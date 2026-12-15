@@ -75,7 +75,7 @@ class BatchTest(TestCase):
             (base_conflict, "base", ("shared",)),
             (member_conflict, "member", ("one",)),
         ])
-        self.assertEqual([c.earlier for c in result.conflicts], [None, first])
+        self.assertEqual([c.earlier for c in result.conflicts], [(), ((first, ("one",)),)])
         self.assertEqual(self.git("ls-tree", "--name-only", result.head), "one\nshared\ntwo")
         self.assertEqual(self.git("show", result.head + ":one"), "first")
         self.assertEqual(self.git("show", result.head + ":shared"), "base")
@@ -158,7 +158,7 @@ class BatchTest(TestCase):
         addition = self.member("a/new", "omitted")
         good = self.member("good", "included")
         last = self.member("last", "also included")
-        for against, base, first, earlier in (("base", split, good, None), ("member", self.start, split, split)):
+        for against, base, first, earlier in (("base", split, good, ()), ("member", self.start, split, ((split, ()),))):
             with self.subTest(against=against):
                 result = build_batch(self.root, base, [first, addition, last])
                 self.assertEqual(result.conflicts, (Conflict(addition, against, (), earlier),))
@@ -166,6 +166,22 @@ class BatchTest(TestCase):
                 self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
                 self.assertEqual(self.git("ls-tree", "-r", "--name-only", result.head, "a", "b", "c"),
                                  "b/one\nc/two")
+
+    def test_conflict_that_needs_two_earlier_members_names_both(self):
+        (self.root / "a").mkdir()
+        self.commit("a/one", "one")
+        self.start = self.commit("a/two", "two")
+        moves = []
+        for target, name in (("b", "one"), ("c", "two")):
+            self.git("switch", "--detach", self.start)
+            (self.root / target).mkdir(exist_ok=True)
+            self.git("mv", f"a/{name}", f"{target}/{name}")
+            self.git("commit", "-m", f"Move {name}")
+            moves.append(self.git("rev-parse", "HEAD"))
+        addition = self.member("a/new", "omitted")
+        result = build_batch(self.root, self.start, [*moves, addition])
+        self.assertEqual(result.included, tuple(moves))
+        self.assertEqual(result.conflicts, (Conflict(addition, "member", (), tuple((head, ()) for head in moves)),))
 
     def test_checkout_normalization_preserves_the_committed_crlf_blob(self):
         (self.root / "legacy").write_bytes(b"original\r\n")

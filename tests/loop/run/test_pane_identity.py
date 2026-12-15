@@ -137,6 +137,7 @@ class IncumbentPaneTest(LoopCase):
             reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         self.assertEqual(calls.closes(), [])
         fenced, calls = self.fence(orca, lease, listing(terminal))
+        self.assertEqual([args[:2] for args in calls.calls], [("terminal", "list"), ("terminal", "close"), ("terminal", "list")])
         self.assertEqual((fenced, calls.closes()), (True, [terminal]))
         self.assertTrue(self.accounts.reservations(seats.verified_exit, lease.session.dispatch, "mac", terminal))
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])

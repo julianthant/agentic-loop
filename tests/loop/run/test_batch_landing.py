@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.github.batch import publish_batch
@@ -12,6 +13,7 @@ from .test_batch_admission import BatchAdmissionCase
 from .test_rounds import BRANCH, run
 
 PREFIX = "landing/batch/"
+DRIFT = "The configured base branch or batch workflow changed after the cut."
 
 
 class BatchLandingTest(BatchAdmissionCase):
@@ -217,6 +219,57 @@ class BatchLandingTest(BatchAdmissionCase):
         self.batch_pulls = []
         self.assertTrue(self.step()["blockers"])
         self.assertEqual(self.posts, 0)
+
+    def test_moved_missing_or_unreadable_branch_opens_no_pull(self):
+        batch = self.reach("published")
+        ref = f"refs/heads/{batch['branch']}"
+        for change in (("update-ref", ref, self.base), ("update-ref", "-d", ref)):
+            with self.subTest(change=change):
+                self.command(*change, path=self.remote)
+                held = self.step()
+                self.assertEqual((held["stage"], held["operation"]), ("published", None))
+                self.assertEqual(held["blockers"], ["The remote batch branch moved or is missing."])
+        self.command("update-ref", ref, batch["built_head"], path=self.remote)
+        with patch("fleet.loop.run.batch_landing.remote_batch_head", side_effect=GitHubError("down")):
+            held = self.step()
+        self.assertEqual((held["stage"], held["operation"]), ("published", None))
+        self.assertTrue(held["blockers"])
+        self.assertEqual(self.posts, 0)
+        self.step("checking")
+        self.assertEqual(self.posts, 1)
+
+    def test_changed_base_branch_at_the_same_commit_holds_every_stage(self):
+        self.command("push", "origin", f"{self.base}:refs/heads/other")
+        project = replace(self.project, base_branch="other")
+        keys = f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "batch.yml"\n'
+        original = self.serial
+        for stage in ("reserved", "admitted", "built", "published", "checking"):
+            with self.subTest(stage=stage):
+                batch, refs, posts = self.step(stage), self.batch_refs(), self.posts
+                self.serial = original.replace('base_branch = "main"', 'base_branch = "other"')
+                self.configure(keys)
+                for restarted in (project, self.project):
+                    advance(self.loop, restarted)
+                    held = self.store.landing_batch()
+                    self.assertEqual(held["blockers"], [DRIFT])
+                    self.assertEqual(held | {"blockers": [], "revision": 0}, batch | {"revision": 0})
+                self.assertEqual((self.batch_refs(), self.posts), (refs, posts))
+                self.serial = original
+                self.configure(keys)
+
+    def test_changed_workflow_cannot_replace_the_saved_run(self):
+        batch = self.reach("checking")
+        first = self.batch_run(batch, status="in_progress", conclusion=None)
+        self.runs(first)
+        saved = self.step("checking")
+        self.configure(f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "ci.yml"\n')
+        self.runs(first, self.batch_run(batch, 300, path=".github/workflows/ci.yml"))
+        for _ in range(2):
+            held = self.step()
+            self.assertEqual((held["stage"], held["run"], held["workflow"]), ("checking", saved["run"], "batch.yml"))
+            self.assertEqual(held["blockers"], [DRIFT])
+        self.configure(f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "batch.yml"\n')
+        self.assertEqual(self.step("checking")["run"], saved["run"])
 
     def test_stale_generation_cannot_record_or_write(self):
         old = self.reach("built")

@@ -42,6 +42,7 @@ class TrackingClient:
         self.token = token
         self.opener = opener
         self._label_writes = {}
+        self.active_status = {}
 
     def issues(self, repo):
         return self._sample(repo, "issues", list)
@@ -140,8 +141,11 @@ class TrackingClient:
 
     def write_card(self, repo, number, field, value):
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()
-        return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value},
+        card = self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value},
                           retry_write=not hold)
+        if field == "status" and value == "Active":
+            self.active_status[repo] = (card.get("status") or {}).get("name")
+        return card
 
     def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,

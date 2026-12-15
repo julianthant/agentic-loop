@@ -1,15 +1,18 @@
 """Member checks for the batch builder and merger. Neither pass advances serial landing."""
 
+import re
 from hashlib import sha256
+from types import SimpleNamespace
 
-from fleet.github.checkout import GitTimeout
+from fleet.config.project import is_pathspec
+from fleet.github.checkout import GitTimeout, ensure_commit
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.github.scope import path_problem
-from fleet.github.tickets import owned_pathspecs
+from fleet.github.tickets import owned_pathspecs, task_branch_problem
 from fleet.loop.decide import approval
 from fleet.loop.decide.batch_admission import eligible_ticket, matches_pull, ready, reviewed
-from fleet.loop.escalation import trusted
+from fleet.loop.escalation import TRUSTED, trusted
 from fleet.loop.run import landing, landing_tracking, metadata, rounds
 from fleet.loop.run.gates import gate_pending
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -33,7 +36,13 @@ def candidates(loop, project, store, base):
                 members.append(result[0])
         except UNAVAILABLE:
             continue
-    return members
+    for pin in store.batch_pulls(repo):
+        try:
+            if operator_matches(loop, project, store, base, pin):
+                members.append(pin)
+        except UNAVAILABLE:
+            continue
+    return sorted(members, key=lambda member: member["ready_at"])
 
 
 def review_ok(store, state, info, git, base, config):
@@ -61,6 +70,29 @@ def scope_ok(git, base, head, owned, config, body):
     return owned is not None and changes([]) and not path_problem(owned, config.get("tickets", {}), body, changes)
 
 
+def task_proof(loop, project, state, config, pulls, pull):
+    repo = project.repository
+    workflow = loop.tracking.task_workflow(repo)
+    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
+    sample = rounds.latest_run(runs, state, workflow)
+    if (not sample or workflow != config.get("task_ci_workflow") or sample.get("status") != "completed"
+            or sample.get("event") not in ("push", "pull_request") or not sample.get("id")
+            or not sample.get("run_attempt") or sample.get("conclusion") != "success" or rounds.stale_run(state, sample)):
+        return
+    if sample["event"] == "pull_request" and not any(
+            pr.get("number") == pull["number"] and pr["base"]["ref"] == project.base_branch
+            for pr in sample.get("pull_requests", [])):
+        return
+    if pulls.requires_check(rounds.METADATA_CHECK, pull):
+        _, checks = pulls.required_checks(pull)
+        rows = [check for check in checks if check["name"] == rounds.METADATA_CHECK]
+        passed = {run["id"] for run in runs if run.get("head_sha") == state.head_sha and run.get("status") == "completed"}
+        if (not rows or metadata.pending(state.head_sha, runs, rows)
+                or any(check["bucket"] != "pass" or metadata.run_id(check) not in passed for check in rows)):
+            return
+    return sample
+
+
 def inspect(loop, project, store, base, state):
     repo, issue = state.key
     if not store.match_unleased_round(state):
@@ -80,24 +112,8 @@ def inspect(loop, project, store, base, state):
     config = metadata.configuration(project)
     if config.get("repository") != repo or config.get("base_branch") != project.base_branch:
         return
-    workflow = loop.tracking.task_workflow(repo)
-    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
-    sample = rounds.latest_run(runs, state, workflow)
-    if (not sample or workflow != config.get("task_ci_workflow") or sample.get("status") != "completed"
-            or sample.get("event") not in ("push", "pull_request") or not sample.get("id")
-            or not sample.get("run_attempt") or sample.get("conclusion") != "success" or rounds.stale_run(state, sample)):
+    if not task_proof(loop, project, state, config, pulls, pull):
         return
-    if sample["event"] == "pull_request" and not any(
-            pr.get("number") == pull["number"] and pr["base"]["ref"] == project.base_branch
-            for pr in sample.get("pull_requests", [])):
-        return
-    if pulls.requires_check(rounds.METADATA_CHECK, pull):
-        _, checks = pulls.required_checks(pull)
-        rows = [check for check in checks if check["name"] == rounds.METADATA_CHECK]
-        passed = {run["id"] for run in runs if run.get("head_sha") == state.head_sha and run.get("status") == "completed"}
-        if (not rows or metadata.pending(state.head_sha, runs, rows)
-                or any(check["bucket"] != "pass" or metadata.run_id(check) not in passed for check in rows)):
-            return
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
     git.fetch_base(base)
     if (not scope_ok(git, base, state.head_sha, owned_pathspecs(row["body"]), config, body)
@@ -123,7 +139,7 @@ def admit(loop, project, store, batch):
         return
     members = batch["members"]
     operation = batch["operation"]
-    if operation is not None and (not assembling or operation not in [{"disarm": m["issue"]} for m in members]):
+    if operation is not None and (not assembling or operation not in [{"disarm": m["issue"]} for m in members if m["issue"] is not None]):
         return
 
     def hold(reason):
@@ -134,10 +150,17 @@ def admit(loop, project, store, batch):
         return hold("Base moved or unavailable. Rebuild before landing.")
     states = store.ticket_rounds(repo)
     selected = ready(states[m["issue"]] for m in members if m["issue"] in states)
-    if [s.issue for s in selected] != [m["issue"] for m in members]:
+    if [s.issue for s in selected] != [m["issue"] for m in members if m["issue"] is not None]:
         return hold("Reserved rounds changed or are no longer ready.")
     try:
-        for state, member in zip(selected, members):
+        for member in members:
+            if member["issue"] is None:
+                label = f"operator PR #{member['pull']}"
+                if not operator_matches(loop, project, store, base, member):
+                    return hold(f"{label} changed, conflicts or lacks evidence.")
+                continue
+            state = states[member["issue"]]
+            label = f"#{state.issue}"
             result = inspect(loop, project, store, base, state)
             if not result or result[0] != member:
                 return hold(f"#{state.issue} no longer matches its reservation or lacks evidence.")
@@ -158,7 +181,84 @@ def admit(loop, project, store, batch):
                     return
                 operation = None
     except UNAVAILABLE:
-        return hold(f"#{state.issue} admission evidence unavailable.")
+        return hold(f"{label} admission evidence unavailable.")
     if fresh_head(repo, project.base_branch) != base:
         return hold("Base moved or unavailable. Rebuild before landing.")
     return store.guard_batch(batch, selected, stage="admitted" if assembling else "merge_ready", blockers=[])
+
+
+CLOSING = re.compile(r"\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[:\s]+"
+                     r"(?:[\w.-]+/[\w.-]+)?#\d+|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[:\s]+https?://", re.I)
+
+
+def operator_evidence(loop, project, store, base, request):
+    repo, branch, head = request["repository"], request["branch"], request["head"]
+    config = metadata.configuration(project)
+    prefix = config.get("landing_batch_prefix")
+    if (repo != project.repository or config.get("repository") != repo or not prefix
+            or config["base_branch"] != project.base_branch or branch.startswith(prefix)
+            or task_branch_problem(branch) or branch == project.base_branch or not COMMIT.fullmatch(head)
+            or not COMMIT.fullmatch(base or "") or not all(map(is_pathspec, request["scope"]))
+            or not store.unowned_pull(request)):
+        return
+    for row in loop.tracking.issues(repo):
+        ticket, info = read_ticket(row)
+        if ticket.open and (info.branch == branch or ticket.head == head
+                            or (row.get("pull_request") or {}).get("number") == request["pull"]):
+            return
+    state = SimpleNamespace(branch=branch, head_sha=head, failure=None)
+    pulls = LandingPulls(repo, branch, project.base_branch)
+    pull = pulls.operator_pull()
+    if (not matches_pull(state, pull) or pull["number"] != request["pull"] or pull["isDraft"] is not False
+            or pull["authorAssociation"] not in TRUSTED or pull["mergeable"] != "MERGEABLE"
+            or pull["mergeStateStatus"] == "DIRTY" or pull["reviewDecision"] not in (None, "APPROVED")
+            or pull["closingIssuesReferences"]["totalCount"] != 0 or not pull["title"].strip()
+            or not isinstance(pull["body"], str) or fresh_head(repo, branch) != head):
+        return
+    reviews = pull["latestOpinionatedReviews"]
+    approved = [r["id"] for r in reviews["nodes"] if r["state"] == "APPROVED" and r["authorAssociation"] in TRUSTED
+                and r["commit"]["oid"] == head and r["id"]]
+    if (reviews["pageInfo"]["hasNextPage"] is not False or not approved
+            or any(r["state"] == "CHANGES_REQUESTED" for r in reviews["nodes"])):
+        return
+    sample = task_proof(loop, project, state, config, pulls, pull)
+    if not sample or not ensure_commit(project.root, base) or not ensure_commit(project.root, head):
+        return
+    git = LandingGit(None, project.root, branch, project.base_branch)
+    text = pull["title"] + "\0" + pull["body"]
+    if (CLOSING.search(text) or CLOSING.search(git.checked("log", "--format=%B", f"{base}..{head}"))
+            or not scope_ok(git, base, head, request["scope"], config, pull["body"])
+            or git.checked("diff", "--name-only", "-z", "--no-renames", f"{base}...{head}", "--", ".",
+                           *(f":(exclude,glob){spec}" for spec in request["scope"]))
+            or not git.approved(git.checked("merge-base", base, head), head, config.get("operator_approval_paths", []), [])
+            or pulls.operator_pull() != pull or fresh_head(repo, project.base_branch) != base):
+        return
+    pin = dict(request, issue=None, kind="operator", node=pull["id"], base_branch=project.base_branch,
+               metadata=sha256(text.encode()).hexdigest(), reviews=sorted(approved), workflow=config["task_ci_workflow"],
+               run=sample["id"], attempt=sample["run_attempt"])
+    return pin, pulls, pull["autoMergeRequest"]
+
+
+def operator_matches(loop, project, store, base, member):
+    request = {key: member[key] for key in ("repository", "pull", "branch", "head", "scope")}
+    result = operator_evidence(loop, project, store, base, request)
+    return result and result[2] is None and dict(result[0], ready_at=member["ready_at"]) == member
+
+
+def add_pull(loop, project, store, repo, pull, branch, head, scope):
+    request = dict(repository=repo, pull=pull, branch=branch, head=head, scope=scope)
+    if repo != project.repository or store.landing_batch():
+        raise ValueError("wrong repository or batch already cut")
+    try:
+        base = fresh_head(repo, project.base_branch)
+        result = operator_evidence(loop, project, store, base, request)
+        if result:
+            pin, pulls, auto = result
+            if auto is not None and store.adopt_pull(pin, disarm=True):
+                pulls.cli("merge", pull, "--disable-auto")
+                result = operator_evidence(loop, project, store, base, request)
+            if result and result[0] == pin and result[2] is None and store.adopt_pull(pin, disarm=False):
+                return pin
+    except UNAVAILABLE as error:
+        raise ValueError(f"operator PR #{pull} admission evidence unavailable") from error
+    raise ValueError(f"operator PR #{pull} is ineligible, changed or auto-merge is not confirmed off")

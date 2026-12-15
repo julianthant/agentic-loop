@@ -33,6 +33,36 @@ class LandingBatches:
         return unpack(self._connection.execute(
             "SELECT * FROM landing_batches WHERE generation = ?", (generation,)).fetchone())
 
+    def unowned_pull(self, member):
+        return not self._connection.execute(
+            "SELECT 1 FROM owned WHERE (kind = 'pr' AND identity = ?) "
+            "OR (kind IN ('local_branch', 'remote_branch') AND identity = ?) "
+            "UNION ALL SELECT 1 FROM tickets WHERE branch = ? OR head_sha = ?",
+            (str(member["pull"]), member["branch"], member["branch"], member["head"])).fetchone()
+
+    def adopt_pull(self, pin, *, disarm):
+        """Reserve the write once. Only a confirmed readback makes the pin selectable."""
+        db = self._connection
+        key = pin["repository"], pin["pull"]
+        with self._transaction(immediate=True):
+            if self.landing_batch() or not self.unowned_pull(pin):
+                return False
+            row = db.execute("SELECT pin, generation FROM batch_pulls WHERE repository = ? AND pull = ?", key).fetchone()
+            if row:
+                if disarm or row[0] != encode(pin) or row[1] is not None:
+                    return False
+            else:
+                db.execute("INSERT INTO batch_pulls(repository, pull, pin) VALUES (?, ?, ?)", (*key, encode(pin)))
+            if not disarm:
+                db.execute("UPDATE batch_pulls SET ready_at = ? WHERE repository = ? AND pull = ? AND ready_at IS NULL",
+                           (self._clock(), *key))
+            return True
+
+    def batch_pulls(self, repo, generation=None):
+        return [dict(json.loads(pin), ready_at=at) for pin, at in self._connection.execute(
+            "SELECT pin, ready_at FROM batch_pulls WHERE repository = ? AND generation IS ? "
+            "AND ready_at IS NOT NULL ORDER BY ready_at, rowid", (repo, generation))]
+
     def start_batch(self, repository, base, members, request):
         if (not isinstance(repository, str) or not repository.strip() or not isinstance(request, str)
                 or not request.strip() or not isinstance(base, str) or not COMMIT.fullmatch(base)
@@ -40,11 +70,14 @@ class LandingBatches:
             raise ValueError("expected repository, base SHA, ordered members and cut request")
         seen = set()
         for member in members:
-            if (not isinstance(member, dict) or type(member.get("issue")) is not int or member["issue"] <= 0
-                    or member["issue"] in seen or not isinstance(member.get("head"), str)
-                    or not COMMIT.fullmatch(member["head"])):
-                raise ValueError("each member needs a distinct issue and pinned head")
-            seen.add(member["issue"])
+            if not isinstance(member, dict) or "issue" not in member:
+                raise ValueError("expected a batch member")
+            key = "issue" if member["issue"] is not None else "pull"
+            number = member.get(key)
+            if (type(number) is not int or number <= 0 or (key, number) in seen
+                    or not isinstance(member.get("head"), str) or not COMMIT.fullmatch(member["head"])):
+                raise ValueError("each member needs a distinct identity and pinned head")
+            seen.add((key, number))
         snapshot = encode(dict(repository=repository, base=base, members=members))
         db = self._connection
         with self._transaction(immediate=True):
@@ -56,10 +89,20 @@ class LandingBatches:
                 return None
             if db.execute("SELECT 1 FROM landing_slot WHERE held = 1").fetchone():
                 return None
+            added = [m for m in members if m["issue"] is None]
+            if added:
+                queued = self.batch_pulls(repository)
+                if (added != [m for m in queued if m in added] or any(not self.unowned_pull(m) for m in added)
+                        or len({m["head"] for m in members}) != len(members)
+                        or len({m.get("pull") for m in members}) != len(members)
+                        or members != sorted(members, key=lambda m: m["ready_at"])):
+                    return None
             progress = dict(revision=0, stage="reserved", attempt=0, operation=None, branch=None,
                             built_head=None, pull=None, run=None, checks={}, receipts={}, pending_halves=[], blockers=[])
             generation = db.execute("INSERT INTO landing_batches(request, snapshot, progress) VALUES (?, ?, ?)",
                                     (request, snapshot, encode(progress))).lastrowid
+            db.executemany("UPDATE batch_pulls SET generation = ? WHERE repository = ? AND pull = ?",
+                           [(generation, repository, m["pull"]) for m in added])
             db.execute("INSERT INTO landing_slot(repository, issue, ready_at, held, held_at) "
                        f"VALUES ('', ?, {NOW}, 1, {NOW})", (-generation,))
             return self.landing_batch()
@@ -93,9 +136,14 @@ class LandingBatches:
 
     def guard_batch(self, current, states, **changes):
         with self._transaction(immediate=True):
-            if self.landing_batch() != current or len(states) != len(current["members"]):
+            if self.landing_batch() != current:
                 return None
-            for state, member in zip(states, current["members"]):
+            tickets = [m for m in current["members"] if m["issue"] is not None]
+            added = [m for m in current["members"] if m["issue"] is None]
+            if (len(states) != len(tickets) or added != self.batch_pulls(current["repository"], current["generation"])
+                    or any(not self.unowned_pull(m) for m in added)):
+                return None
+            for state, member in zip(states, tickets):
                 if (state.key != (current["repository"], member["issue"]) or state.head_sha != member["head"]
                         or not self.owns_member(state, member.get("pull"))):
                     return None

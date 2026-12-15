@@ -5,6 +5,9 @@ GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
     BATCH_SCHEMA,
+    """CREATE TABLE IF NOT EXISTS batch_pulls (
+        repository TEXT NOT NULL, pull INTEGER NOT NULL, pin TEXT NOT NULL, ready_at REAL,
+        generation INTEGER, PRIMARY KEY(repository, pull))""",
     "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,

@@ -16,12 +16,16 @@ def add_parser(verbs):
     add_common(parser, run)
 
 
-def run(args, controls):
+def require_operator(store):
     token = os.environ.get("FLEET_OPERATOR_TOKEN", "")
-    with open_project(controls.project.database) as store:
-        digest = store.operator_digest()
+    digest = store.operator_digest()
     if (not token.strip() or token == os.environ.get("FLEET_API_TOKEN")
             or not compare_digest(sha256(token.encode()).hexdigest().encode(), digest.encode())):
         raise Refused("a separate operator token matching the tracking service is required")
+
+
+def run(args, controls):
+    with open_project(controls.project.database) as store:
+        require_operator(store)
     orcas = {host: controls.orca(host) for host in controls.project.hosts}
     return force_land(controls.project, controls.tracking, orcas, args.issue, args.reason)

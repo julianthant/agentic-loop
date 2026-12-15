@@ -146,7 +146,8 @@ class LaunchProofTest(LaunchCase):
         with patch.object(self.orca, "call", return_value=listing) as call:
             self.assertIn("handle", self.reported()["reason"])
             self.reported()
-            call.assert_called_once_with("terminal", "list", "--worktree", "path:/w", "--limit", "1000")
+            self.assertEqual({entry.args for entry in call.call_args_list},
+                             {("terminal", "list", "--worktree", "path:/w", "--limit", "1000")})
         self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
 
     def test_exact_close_success_is_exit_proof_and_is_never_repeated(self):

@@ -119,7 +119,11 @@ def observe(orca, worker, *, incumbent=False):
         if not pane or not worktree:
             return "incomplete terminal handle evidence"
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-        return "live" if pane_verified(listing, terminal, pane, host) else STALE_HANDLE
+        if pane_verified(listing, terminal, pane, host):
+            return "live"
+        if incumbent and listing_absent(listing, terminal, pane, host, None):
+            return "gone"
+        return STALE_HANDLE
     info = orca.worker_state(dispatch, terminal=terminal)
     if not matches_worker(info, dispatch, terminal):
         if incumbent and matches_worker(info, dispatch, terminal, allow_missing=True) and observed_exit(info):

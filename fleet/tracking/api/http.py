@@ -10,7 +10,7 @@ from secrets import compare_digest
 from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 
-from fleet.github.cards import CARD_FIELDS, CardWriteError
+from fleet.github.cards import CARD_FIELDS, CardRateLimited, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller import IssueReadTimeout, issue_deadline
@@ -275,6 +275,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": str(error)}, 504, str(error))
             except BudgetReached as error:
                 self.send_json(error.fields(), 503, str(error))
+            except CardRateLimited as error:
+                self.send_json({"error": str(error)}, 429, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 

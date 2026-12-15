@@ -231,3 +231,22 @@ class OwnedCleanupCommandTest(unittest.TestCase):
             store.own_worktree(16, "mac", self.path, self.branch, self.sha)
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
         self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_not_planned_lists_the_unlanded_count_and_preserves_even_a_published_head(self):
+        self.abandon()
+        self.command("switch", self.branch)
+        for _ in range(2):
+            self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                         "commit", "--allow-empty", "-m", "Unlanded")
+        head = self.command("rev-parse", "HEAD")
+        self.command("switch", "main")
+        self.tracking.heads[self.branch] = head
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        with patch("fleet.cli.cleanup.decision_issue", return_value={"state": "closed", "state_reason": "not_planned"}):
+            for args in ((), ("--act",)):
+                code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"#15 {self.branch}: unlanded (2 commits)", out)
+                self.assertNotIn("would remove", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), head)

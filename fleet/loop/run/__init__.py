@@ -61,7 +61,7 @@ class Loop:
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at, self._tried_request = 0, 0
-        self._released, self._closed_pending, self._closed_pulls, self._sweeps = [], {}, {}, {}
+        self._released, self._closed_pending, self._closed_pulls, self._sweeps, self._cleanup_reasons = [], {}, {}, {}, {}
         self.full_suite = full_suite.FullSuite(self)
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
@@ -222,7 +222,7 @@ class Loop:
         try:
             with open_project(project.database, accounts=self.machine["accounts"]) as store:
                 states, parked = store.ticket_rounds(project.repository), store.parked_coders()
-                closing = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs)
+                closing, unprobed = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs, self._cleanup_reasons)
         except StoreError as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
@@ -252,7 +252,7 @@ class Loop:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
                                    snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags
-            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases))
+            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases), unprobed=unprobed)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = round_flags
@@ -295,7 +295,7 @@ class Loop:
                    or action.kind != "start" and states[action.issue].state == "coding"
                    and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
-                                        self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log,
+                                        self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log, reasons=self._cleanup_reasons,
                                         accounts=self.machine["accounts"], rounds=states, check_store=self.accounts, now=now)
         records += outcomes
         for action in planned:

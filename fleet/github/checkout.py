@@ -5,7 +5,10 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from fleet.store.authors import COMMIT
+
 TIMEOUT = 120
+GitTimeout = subprocess.TimeoutExpired
 # Hooks and the fetch and merge settings a user or repository can set, pinned for every fetch and merge.
 PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false", "-c", "submodule.recurse=false",
           "-c", "fetch.recurseSubmodules=false")
@@ -35,6 +38,14 @@ def git(path, *args):
                            timeout=TIMEOUT, check=False, env=env)
     stdout, stderr = reply.stdout.strip(), reply.stderr.strip()
     return reply.returncode, (stderr or stdout) if reply.returncode else (stdout or stderr)
+
+
+def ensure_commit(root, sha):
+    if not COMMIT.fullmatch(sha or ""):
+        return False
+    if not git(root, "cat-file", "-e", f"{sha}^{{commit}}")[0]:
+        return True
+    return not git(root, *PINNED, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", sha)[0]
 
 
 def _off_branch(path, branch, run):
@@ -74,8 +85,7 @@ def fast_forward(path, branch, run=git):
         if Path(top).resolve() != Path(path).resolve():
             return PullResult(f"skipped: {path} is inside the checkout at {top}")
         reason = _skip_reason(path, branch, run)
-        # An explicit refspec with an empty refmap: remote.origin.fetch could leave origin/<branch> stale
-        # or force-update another local branch it maps the base to.
+        # An empty refmap keeps remote.origin.fetch from mapping the base to other refs.
         code, out = run(path, *PINNED, "fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin",
                         f"+refs/heads/{branch}:{tracking}")
         if reason:
@@ -91,5 +101,5 @@ def fast_forward(path, branch, run=git):
         if code:
             return blocked(f"failed: merge --ff-only: {out}")
         return PullResult("up to date" if out.startswith("Already up to date") else "fast-forwarded")
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except (OSError, GitTimeout) as error:
         return PullResult(f"failed: {type(error).__name__}: {error}")

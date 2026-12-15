@@ -1,6 +1,6 @@
 import json
 
-from fleet.github.checkout import PINNED, git
+from fleet.github.checkout import ensure_commit, git
 from fleet.github.client import GitHub
 from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
@@ -11,20 +11,12 @@ from fleet.store.authors import COMMIT
 from fleet.store.runs import list_runs
 
 
-def available(root, sha):
-    if not COMMIT.fullmatch(sha or ""):
-        return False
-    if not git(root, "cat-file", "-e", f"{sha}^{{commit}}")[0]:
-        return True
-    return not git(root, *PINNED, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", sha)[0]
-
-
 def ancestor(root, older, newer):
     return older == newer or not git(root, "merge-base", "--is-ancestor", older, newer)[0]
 
 
 def merge_base(root, head, tip):
-    if available(root, head) and available(root, tip):
+    if ensure_commit(root, head) and ensure_commit(root, tip):
         code, base = git(root, "merge-base", "--all", head, tip)
         if not code and COMMIT.fullmatch(base):
             return base
@@ -98,7 +90,7 @@ def recovered(loop, project, state, saved, head):
     if not saved.get("comment"):
         announce(loop.tracking, project, state, saved)
         return False
-    if not head or not available(project.root, head) or not ancestor(project.root, saved["base"], head):
+    if not head or not ensure_commit(project.root, head) or not ancestor(project.root, saved["base"], head):
         return False
     row = verdict(project, head)
     if row and row["id"] != saved.get("suite") and ancestor(project.root, saved["base"], row["sha"]):

@@ -1,9 +1,11 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from fleet.github.checkout import GitTimeout
+from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
 
-from .support import REPO, LoopCase, row
+from .support import MACHINE, REPO, LoopCase, quiet_pull, row
 
 
 class ClosedOwnedTest(LoopCase):
@@ -189,3 +191,209 @@ class ClosedOwnedTest(LoopCase):
         self.assertNotIn("remove_unlaunched_worktree", [name for name, _ in orca.calls])
         self.ticket["pull_request"]["state"] = "MERGED"
         self.assert_worktree_retry(orca)
+
+    def test_finished_pr_alone_needs_no_head_or_removal_proof(self):
+        self.tracking.pull_requests.clear()
+        self.ticket["pull_requests"] = [
+            {"number": n, "state": state, "repository": {"nameWithOwner": REPO}}
+            for n, state in enumerate(("closed", "CLOSED", "merged", "MERGED"), 1)
+        ]
+        with open_project(self.project.database) as store:
+            for n in range(1, 5):
+                store.record_owned(1, "pr", "", str(n))
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(sum("forgot pr " in line for line in self.logs), 4)
+
+    def test_missing_local_ref_is_forgotten_once_but_a_failed_read_is_retried(self):
+        self.ticket["pull_request"] = None
+        with open_project(self.project.database) as store:
+            store.own_worktree(1, "mac", "/gone", "task/a")
+        self.orcas["mac"].call = Mock(side_effect=OrcaError("missing", "selector_not_found"))
+        with patch("fleet.finish.owned.git", side_effect=[(128, "read failed"), (1, "")]) as git:
+            self.check()
+            self.assertEqual(self.kinds(), ["local_branch"])
+            self.clock.now += 900
+            self.check()
+            self.assertEqual(self.kinds(), [])
+            self.assertEqual(git.call_args.args[-4:], ("rev-parse", "--verify", "--quiet", "refs/heads/task/a"))
+        for kind in ("worktree", "local_branch"):
+            self.assertEqual(sum(f"forgot {kind} " in line for line in self.logs), 1)
+
+    def test_cleanup_decision_explains_a_refusal_and_its_dependents(self):
+        self.linked_worktree("MERGED")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "mac", "busy")
+        with patch("fleet.loop.run.ownership.guarded_close", side_effect=OrcaError("worker identity has a competing claim")):
+            decision = self.decision_after_retries()
+        self.assertIn("terminal on mac: worker identity has a competing claim", decision.subject)
+        self.assertIn("worktree on mac: terminal cleanup refused", decision.subject)
+        self.assertNotIn("unavailable", decision.subject)
+
+    def test_not_planned_unlanded_work_does_not_page_but_a_failed_probe_does(self):
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        with open_project(self.project.database) as store:
+            store.own_worktree(1, "mac", "/task", "task/a")
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.tracking.branch_heads["task/a"] = "b" * 40
+        self.orcas["mac"].call = Mock(return_value={"worktree": {"branch": "task/a", "head": "b" * 40}})
+        decisions = DecisionsStore(self.accounts.path)
+        with patch("fleet.finish.owned.git", side_effect=lambda *args: (0, "2" if "rev-list" in args else "b" * 40)):
+            for _ in range(5):
+                self.check()
+                self.clock.now += 900
+                self.assertEqual(decisions.list_decisions(), [])
+            self.assertEqual(self.kinds(), ["worktree", "local_branch", "remote_branch"])
+            self.orcas["mac"].call.side_effect = OrcaError("worktree listing failed")
+            self.check()
+            self.check()
+        [decision] = decisions.list_decisions()
+        self.assertIn("worktree listing failed", decision.subject)
+        self.assertNotIn("local_branch", decision.subject)
+
+    def test_sampled_merged_pr_without_a_head_only_retires_the_pr(self):
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "MERGED"}
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "pr", "", "2")
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(sum("forgot pr 2" in line for line in self.logs), 1)
+
+    def test_cleanup_decision_drops_resolved_resources_while_another_is_still_waiting(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        decisions = DecisionsStore(self.accounts.path)
+        for _ in range(3):
+            self.check()
+            self.clock.now += 900
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "closed"}
+        self.check()
+        [before] = decisions.list_decisions()
+        self.assertIn("pr 2: pull request closure unconfirmed", before.subject)
+        self.check()
+        [after] = decisions.list_decisions()
+        self.assertNotIn("pr 2", after.subject)
+        self.assertIn("remote_branch task/a: no matching merge proof", after.subject)
+
+    def retry_cleanup(self):
+        for _ in range(4):
+            self.check()
+            self.clock.now += 900
+
+    def decision_after_retries(self):
+        self.retry_cleanup()
+        [decision] = DecisionsStore(self.accounts.path).list_decisions()
+        return decision
+
+    def test_hostless_advisor_checkout_is_probed_on_the_loop_host(self):
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        checkout = self.dir / "advisor"
+        checkout.mkdir()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "advisor", "", str(self.dir / "missing"))
+            store.record_owned(1, "advisor", "", str(checkout))
+        decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["advisor"])
+        self.assertEqual(sum("forgot advisor" in line for line in self.logs), 1)
+        self.assertIn("advisor on loop host: checkout still exists", decision.subject)
+        self.assertNotIn("unavailable", decision.subject)
+        self.assertTrue(checkout.is_dir())
+
+    def test_parked_coder_blocks_cleanup_when_its_host_is_unavailable(self):
+        self.ticket["pull_request"] = None
+        owner = dict(issue=1, dispatch="old", terminal="parked", host="offline", account="acct",
+                     route="codex/sol/medium", tier="normal")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "offline", "parked")
+            store.record_owned(1, "remote_branch", "", "task/a")
+            with store._transaction(immediate=True):
+                store.park_coder(owner, self.clock.now, 1)
+        decision = self.decision_after_retries()
+        self.assertIn("terminal on offline: parked coder host offline is unavailable", decision.subject)
+        self.assertIn("remote_branch task/a: parked coder host offline is unavailable", decision.subject)
+
+    def test_tracking_failure_before_removal_explains_all_remaining_resources(self):
+        self.linked_worktree("MERGED")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a")
+        self.tracking.pulls = Mock(side_effect=TrackingError("pull sample unavailable"))
+        decision = self.decision_after_retries()
+        self.assertIn("worktree on mac: pull sample unavailable", decision.subject)
+        self.assertIn("local_branch task/a: pull sample unavailable", decision.subject)
+
+    def test_failure_reading_merged_head_after_receipt_is_actionable(self):
+        self.linked_worktree("MERGED")
+        self.tracking.pulls = Mock(side_effect=[{}, TrackingError("head lookup failed")] * 4)
+        decision = self.decision_after_retries()
+        self.assertIn("worktree on mac: head lookup failed", decision.subject)
+
+    def test_git_timeout_keeps_the_local_ref_and_probes_the_next_resource(self):
+        self.ticket["pull_request"] = None
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a")
+            store.record_owned(1, "terminal", "mac", "gone")
+        with patch("fleet.finish.owned.git", side_effect=GitTimeout(["git", "rev-parse"], 30)):
+            decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["local_branch"])
+        self.assertIn("local_branch task/a: git rev-parse timed out", decision.subject)
+        self.assertEqual(sum("forgot terminal" in line for line in self.logs), 1)
+
+    def test_remote_removal_timeout_explains_the_branch_and_retained_receipt(self):
+        self.linked_worktree("MERGED")
+        self.tracking.pull_requests["9"] = self.ticket["pull_request"]
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+            store.record_owned(1, "pr", "", "9")
+        with patch("fleet.finish.owned._credentials", return_value=()), patch(
+            "fleet.finish.owned.git", side_effect=GitTimeout(["git", "ls-remote"], 30)
+        ):
+            decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["remote_branch", "pr"])
+        self.assertIn("remote_branch task/a: git ls-remote timed out", decision.subject)
+        self.assertIn("pr 9: merge proof needed until cleanup finishes", decision.subject)
+
+    def test_unexpected_failure_after_counting_an_attempt_is_actionable(self):
+        self.record()
+        self.tracking.pulls = Mock(side_effect=ValueError("malformed pull sample"))
+        decision = self.decision_after_retries()
+        self.assertIn("pr 2: malformed pull sample", decision.subject)
+        self.assertIn("remote_branch task/a: malformed pull sample", decision.subject)
+
+    def test_not_planned_remote_branch_fetches_the_missing_commit_without_updating_refs(self):
+        head = "a" * 40
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        self.tracking.branch_heads["task/a"] = head
+        self.record()
+        with patch("fleet.finish.owned.git", side_effect=[(128, "missing object")] + [(0, "2")] * 4), patch(
+            "fleet.github.checkout.git", side_effect=[(128, ""), (0, "")]
+        ) as git:
+            self.retry_cleanup()
+        self.assertEqual(git.call_args_list[0].args[-3:], ("cat-file", "-e", f"{head}^{{commit}}"))
+        self.assertEqual(git.call_args.args[-6:], ("fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", head))
+        self.assertEqual(self.kinds(), ["remote_branch"])
+        self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
+
+    def test_restart_preserves_cleanup_decision_until_the_next_probe(self):
+        self.ticket["pull_request"] = None
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        before = self.decision_after_retries()
+        self.loop = type(self.loop)(
+            [self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
+            clock=self.clock, jobs=self.jobs, log=self.logs.append, read_usage=self.read_usage, pull=quiet_pull,
+        )
+        self.clock.now -= 899
+        self.check()
+        decisions = DecisionsStore(self.accounts.path)
+        self.assertEqual(decisions.list_decisions(), [before])
+        self.assertEqual(self.issue_reads(), (4, 4))
+
+        self.ticket["state_reason"] = "not_planned"
+        self.clock.now += 899
+        with patch("fleet.finish.owned.git", return_value=(0, "2")):
+            self.check()
+            self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+        self.assertEqual(self.kinds(), ["remote_branch"])

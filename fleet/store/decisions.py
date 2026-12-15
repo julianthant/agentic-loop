@@ -84,7 +84,7 @@ class DecisionsStore:
             return connection.execute("SELECT 1 FROM decisions WHERE message_id = ?",
                                       (decision.message_id,)).fetchone() is not None
 
-    def sync_backstop(self, repository, decisions, *, items=None, waits=None, now=0, hold=0):
+    def sync_backstop(self, repository, decisions, *, items=None, waits=None, now=0, hold=0, retain=frozenset()):
         rows = {row.message_id: row for row in decisions if ":custody:" not in row.message_id}
         items, waits = items or {}, waits or {}
         recorded = [(key, *items[key], waits[items[key][1]]) for key in rows
@@ -108,7 +108,8 @@ class DecisionsStore:
                     held.add(row["settle_key"])
             held = {key for key in rows if key in items and items[key][0] in held}
             pending = {key: tuple(asdict(row).values()) for key, row in rows.items() if key not in held}
-            connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
+            connection.executemany("DELETE FROM decisions WHERE message_id = ?", (
+                (key,) for key in existing - pending.keys() if key not in retain and key.rpartition(":")[0] not in retain))
             connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
 
     def sync_pull(self, repository, decision=None):

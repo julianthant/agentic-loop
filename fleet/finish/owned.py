@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from fleet.finish import merged
-from fleet.github.checkout import PINNED, _credentials, git
+from fleet.github.checkout import PINNED, GitTimeout, _credentials, ensure_commit, git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
@@ -15,7 +15,7 @@ HOSTLESS = {"pr", "remote_branch", "advisor"}
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
-def clean_owned(project, issue, pull, orcas, down, *, act):
+def clean_owned(project, issue, pull, orcas, down, *, act, reasons=None):
     repo = project.repository
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
@@ -23,11 +23,76 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
             or not branch or not sha or not COMMIT.fullmatch(sha) or task_branch_problem(branch)
             or branch == project.base_branch
             or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
+        if reasons is not None:
+            with open_project(project.database) as store:
+                reasons.update({row: "the merged pull has no matching task head" for row in store.owned(issue)})
         return [("keep owned resources: the merged pull has no matching task head", True)]
-    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act)
+    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act, reasons=reasons)
 
 
-def clean_abandoned(project, issue, heads, orcas, down, *, act):
+def not_planned(ticket):
+    return (ticket.get("state_reason") or ticket.get("stateReason") or "").lower() == "not_planned"
+
+
+def branch_head(project, row, orcas, heads):
+    if row.kind == "remote_branch":
+        return heads.get(row.identity)
+    if row.host not in orcas:
+        raise OrcaError(f"host {row.host} is unavailable")
+    orca = orcas[row.host]
+    if row.kind == "local_branch":
+        return local_head(project, orca, row)
+    try:
+        worktree = orca.call("worktree", "show", "--worktree", f"path:{row.identity}").get("worktree") or {}
+    except OrcaError as error:
+        if error.code == "selector_not_found":
+            return None
+        raise
+    if (worktree.get("branch") or "").removeprefix("refs/heads/") != row.detail:
+        raise OrcaError("worktree no longer matches the owned branch")
+    return worktree.get("head") or ""
+
+
+def unlanded(project, row, orcas, head):
+    if not COMMIT.fullmatch(head):
+        raise GitHubError("cannot verify branch head")
+    remote = row.kind == "remote_branch"
+    orca = None if remote else orcas[row.host]
+    args = ("rev-list", "--count", f"refs/heads/{project.base_branch}..{head}", "--")
+    code, count = host_git(project, orca, row.host, *args)
+    if code and remote:
+        try:
+            if not ensure_commit(project.root, head):
+                raise GitHubError("cannot fetch the remote branch head for the unlanded count")
+        except GitTimeout as error:
+            raise GitHubError("checking the remote branch head timed out") from error
+        code, count = host_git(project, orca, row.host, *args)
+    if code or not count.strip().isdigit():
+        raise GitHubError(f"cannot count commits outside {project.base_branch}")
+    return int(count)
+
+
+def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=False):
+    with open_project(project.database) as store:
+        rows = store.owned(issue)
+    if check_unlanded:
+        retained = {}
+        for row in rows:
+            if row.kind not in ("worktree", "local_branch", "remote_branch"):
+                continue
+            name = row.detail if row.kind == "worktree" else row.identity
+            try:
+                head = branch_head(project, row, orcas, heads)
+                if head is not None and (count := unlanded(project, row, orcas, head)):
+                    retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
+            except (GitHubError, OrcaError, OSError) as error:
+                retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
+        if retained:
+            return list(retained.values())
+
+    if not any(row.kind in ("worktree", "local_branch") for row in rows):
+        return []
+
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
         return name, heads.get(name)
@@ -35,19 +100,30 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act):
     return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
 
 
-def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
-        results, unavailable = [], set(down)
+        results, blocked = [], {}
+
+        def retain(row, reason):
+            if reasons is not None:
+                reasons[row] = reason
+            results.append((f"keep {row.kind} {row.identity}: {reason}", True))
+
         for row in rows:
             label = f"{row.kind} {row.identity}"
             if row.kind == "pr":
                 if act and not any(failed for _, failed in results):
                     store.forget_owned(row)
+                elif reasons is not None:
+                    reasons[row] = "merge proof needed until cleanup finishes"
                 continue
-            if row.kind not in HOSTLESS and (row.host in unavailable or row.host not in orcas):
-                results.append((f"keep {label}: host {row.host} is unavailable", True))
+            if row.kind not in HOSTLESS and (row.host in down or row.host not in orcas):
+                retain(row, f"host {row.host} is unavailable")
+                continue
+            if row.kind in ("worktree", "local_branch") and row.host in blocked:
+                retain(row, blocked[row.host])
                 continue
             try:
                 if act:
@@ -56,8 +132,8 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
                 if row.kind == "terminal":
-                    unavailable.add(row.host)
-                results.append((f"keep {label}: {error}", True))
+                    blocked.setdefault(row.host, f"terminal cleanup refused: {error}")
+                retain(row, str(error))
         return results
 
 
@@ -101,38 +177,59 @@ def safe_ref(name, head, initial, merged_branch, merged_head):
     return bool(head) and (head == initial or (name, head) == (merged_branch, merged_head))
 
 
+def cleanup_git(root, command, *args, authenticated=False):
+    try:
+        credentials = _credentials() if authenticated else ()
+    except GitTimeout as error:
+        raise GitHubError("git credential lookup timed out") from error
+    try:
+        return git(root, *credentials, *PINNED, command, *args)
+    except GitTimeout as error:
+        raise GitHubError(f"git {command} timed out") from error
+
+
+def host_git(project, orca, host, *args):
+    if getattr(orca, "environment", None) in (None, "local"):
+        return cleanup_git(project.root, *args)
+    checkout = project.hosts[host]
+    script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
+    return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
+
+
+def local_head(project, orca, row):
+    code, head = host_git(project, orca, row.host, "rev-parse", "--verify", "--quiet", f"refs/heads/{row.identity}")
+    if code == 1 and not head.strip():
+        return None
+    if code or not COMMIT.fullmatch(head.strip()):
+        raise GitHubError("cannot verify local branch head")
+    return head.strip()
+
+
 def delete_local(project, orca, row, branch, sha):
     name = row.identity
     if task_branch_problem(name) or name == project.base_branch:
         raise GitHubError("the owned local branch is outside task refs")
 
-    def run(*args):
-        if getattr(orca, "environment", None) in (None, "local"):
-            return git(project.root, *PINNED, *args)
-        checkout = project.hosts[row.host]
-        script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
-        return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
-
-    code, head = run("rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
-    if code == 1:
+    head = local_head(project, orca, row)
+    if head is None:
         return
-    if code or not safe_ref(name, head.strip(), row.head, branch, sha):
+    if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")
-    code, output = run("branch", "-d", "--", name)
+    code, output = host_git(project, orca, row.host, "branch", "-d", "--", name)
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")
 
 
 def delete_remote(root, branch, sha):
     ref = f"refs/heads/{branch}"
-    code, output = git(root, *_credentials(), *PINNED, "ls-remote", "--refs", "origin", ref)
+    code, output = cleanup_git(root, "ls-remote", "--refs", "origin", ref, authenticated=True)
     if code:
         raise GitHubError(f"remote branch proof failed: {output}")
     if not output:
         return
     if output.split() != [sha, ref]:
         raise GitHubError("remote branch moved after merge")
-    code, output = git(root, *_credentials(), *PINNED, "push", "--recurse-submodules=no",
-                       f"--force-with-lease={ref}:{sha}", "origin", f":{ref}")
+    code, output = cleanup_git(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:{sha}",
+                               "origin", f":{ref}", authenticated=True)
     if code:
         raise GitHubError(f"remote branch cleanup failed: {output}")

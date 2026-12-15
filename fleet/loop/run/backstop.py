@@ -30,7 +30,7 @@ def settle_key(repository, row):
 
 def decision_id(repository, row):
     key = settle_key(repository, row)
-    return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
+    return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] in (RESUME_HOLD, "cleanup") else key
 
 
 def round_waits(rows, states, leases):
@@ -47,7 +47,7 @@ def round_waits(rows, states, leases):
     return waits
 
 
-def publish_backstop(accounts, repository, flags, now=None, waits=None):
+def publish_backstop(accounts, repository, flags, now=None, waits=None, *, unprobed=()):
     DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
@@ -56,7 +56,8 @@ def publish_backstop(accounts, repository, flags, now=None, waits=None):
         )
         for row in flags
     ], items={decision_id(repository, row): (settle_key(repository, row), row["issue"]) for row in flags},
-        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
+        waits=waits or {}, now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS,
+        retain={settle_key(repository, row) for row in unprobed})
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

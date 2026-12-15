@@ -197,7 +197,7 @@ class TicketCommandTest(unittest.TestCase):
         code, _, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(gh.names()[5:8], ["AddCard", "Cards", "CardField"])
+        self.assertEqual(gh.names()[7:10], ["AddCard", "Cards", "CardField"])
 
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})

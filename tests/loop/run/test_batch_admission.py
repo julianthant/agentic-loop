@@ -13,7 +13,7 @@ from .test_landing_slot import COLUMNS
 from .test_rounds import BRANCH, run
 
 
-class BatchAdmissionTest(LandingCase):
+class BatchAdmissionCase(LandingCase):
     def setUp(self):
         super().setUp()
         self.review_push()
@@ -29,6 +29,31 @@ class BatchAdmissionTest(LandingCase):
     def members(self):
         return candidates(self.loop, self.project, self.store, self.base)
 
+    def add_second_member(self):
+        branch = "task/b"
+        self.command("switch", "-c", branch, self.base)
+        other = self.commit_file("other.txt", "second task\n")
+        self.command("push", "origin", branch)
+        self.command("switch", BRANCH)
+        body = self.body.parent.parent / "2" / "pr-body.md"
+        body.parent.mkdir()
+        body.write_text("Title: Other\n\nSecond task")
+        self.tracking.rows.append(row(2, body="Kind: ui\nBranch: task/b\nOwned paths: other.txt\nGate: none")
+                                  | {"labels": [], "comments": []})
+        with self.store._connection as db:
+            db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 2, 'push', ?, ?, ?, 0, 'normal', 1, 'mac', "
+                       "'ctx-2', 'term-2', NULL)", (REPO, other, branch, str(self.worktree)))
+        self.store.record_owned(2, "pr", "", "17")
+        self.store.record_owned(2, "remote_branch", "", branch)
+        self.runs(run(self.reviewed, conclusion="success", event="push"), run(other, branch, "success", 102, event="push"))
+        second = self.pr | dict(headRefName=branch, headRefOid=other, number=17, id="PR_17",
+                                title="Other", body="Closes #2\n\nSecond task")
+        first = self.pr | dict(headRefOid=self.reviewed)
+        self.enterContext(patch("fleet.github.landing.LandingPulls.find", autospec=True,
+                                side_effect=lambda pulls: second if pulls.branch == branch else first))
+
+
+class BatchAdmissionTest(BatchAdmissionCase):
     def test_requires_positive_evidence_for_the_exact_owned_pull(self):
         [member] = self.members()
         self.assertEqual((member["issue"], member["head"], member["pull"]), (1, self.reviewed, 16))
@@ -110,29 +135,6 @@ class BatchAdmissionTest(LandingCase):
             self.store.record_owned(2, "pr", "", "16")
             self.assertIsNone(self.check_batch(current))
             cli.assert_not_called()
-
-    def add_second_member(self):
-        branch = "task/b"
-        self.command("switch", "-c", branch, self.base)
-        other = self.commit_file("other.txt", "second task\n")
-        self.command("push", "origin", branch)
-        self.command("switch", BRANCH)
-        body = self.body.parent.parent / "2" / "pr-body.md"
-        body.parent.mkdir()
-        body.write_text("Title: Other\n\nSecond task")
-        self.tracking.rows.append(row(2, body="Kind: ui\nBranch: task/b\nOwned paths: other.txt\nGate: none")
-                                  | {"labels": [], "comments": []})
-        with self.store._connection as db:
-            db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 2, 'push', ?, ?, ?, 0, 'normal', 1, 'mac', "
-                       "'ctx-2', 'term-2', NULL)", (REPO, other, branch, str(self.worktree)))
-        self.store.record_owned(2, "pr", "", "17")
-        self.store.record_owned(2, "remote_branch", "", branch)
-        self.runs(run(self.reviewed, conclusion="success", event="push"), run(other, branch, "success", 102, event="push"))
-        second = self.pr | dict(headRefName=branch, headRefOid=other, number=17, id="PR_17",
-                                title="Other", body="Closes #2\n\nSecond task")
-        first = self.pr | dict(headRefOid=self.reviewed)
-        self.enterContext(patch("fleet.github.landing.LandingPulls.find", autospec=True,
-                                side_effect=lambda pulls: second if pulls.branch == branch else first))
 
     def test_tested_pair_keeps_both_members_when_the_second_gets_a_lease(self):
         self.add_second_member()

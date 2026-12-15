@@ -1,12 +1,11 @@
 import json
 import re
-from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from http.client import HTTPSConnection
 from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from http.client import HTTPSConnection
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .deadline import UNBOUNDED, DeadlineReached
@@ -27,6 +26,7 @@ ARTIFACT_LIMIT = 512 * 1024 * 1024
 LOG_LIMIT = 64 * 1024 * 1024
 STOPS = (DeadlineReached, TimeoutError)
 ISSUE_DEADLINE = ContextVar("issue_deadline", default=UNBOUNDED)
+ATTEMPT = ContextVar("attempt", default=None)
 
 
 def chunks(response, deadline):
@@ -124,15 +124,6 @@ def log_download_url(url):
     )
 
 
-@contextmanager
-def answered():
-    try:
-        yield
-    except OSError as error:
-        error.answered = True
-        raise
-
-
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -143,13 +134,27 @@ class Response:
         object.__setattr__(self, "headers", {key.lower(): value for key, value in self.headers.items()})
 
 
+class Attempt:
+    def __init__(self):
+        self.connected = False
+        self.failure = None
+
+    def failed(self, error):
+        if not self.connected and self.failure is None:
+            self.failure = error
+
+
 class Connection(HTTPSConnection):
     def connect(self):
+        attempt = ATTEMPT.get()
         try:
             super().connect()
         except OSError as error:
-            error.unsent = True
+            if attempt is not None:
+                attempt.failed(error)
             raise
+        if attempt is not None:
+            attempt.connected = True
 
 
 class Connections(HTTPSHandler):
@@ -189,12 +194,8 @@ class GitHubTransport:
         return self._download(path, lambda response: spool(chunks(response, deadline)), deadline)
 
     def _download(self, path, consume, deadline):
-        response = self._open(Request("https://api.github.com" + path, headers=self._headers), deadline)
-        with answered():
-            return self._follow(response, consume, deadline)
-
-    def _follow(self, response, consume, deadline):
-        with response:
+        request = Request("https://api.github.com" + path, headers=self._headers)
+        with self._open(request, deadline) as response:
             status, headers = response.code, dict(response.headers.items())
             if status == 200:
                 return Response(200, headers, consume(response))
@@ -213,7 +214,7 @@ class GitHubTransport:
             deadline = ISSUE_DEADLINE.get()
         request = Request("https://api.github.com" + path, body, self._headers | headers)
         response = self._open(request, deadline)
-        with answered(), response:
+        with response:
             status, headers = response.code, dict(response.headers.items())
             body = None if status == 304 else response.read() if deadline is UNBOUNDED else b"".join(
                 chunks(response, deadline))

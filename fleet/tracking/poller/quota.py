@@ -7,6 +7,8 @@ from contextvars import ContextVar
 from threading import Lock
 from urllib.error import HTTPError, URLError
 
+from .transport import ATTEMPT, Attempt
+
 CARD_ORIGIN = ContextVar("card_origin", default=("card", "card_write"))
 DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
 RESERVES = {"rest": 1, "graphql": 10}
@@ -34,12 +36,10 @@ def _header_int(headers, name):
         return None
 
 
-def never_sent(error):
-    if getattr(error, "answered", False):
-        return False
+def never_sent(error, failure):
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
-    if not getattr(error, "unsent", False):
+    if failure is None or error is not failure:
         return False
     if isinstance(error, (ConnectionRefusedError, socket.gaierror)):
         return True
@@ -149,11 +149,15 @@ class Quota:
             if budget["retry_at"] is not None or budget["available"] < reserve:
                 raise BudgetReached(name, budget["retry_at"])
             self._in_flight[name] += reserve
+        attempt = Attempt()
+        token = ATTEMPT.set(attempt)
         try:
             result = read()
         except BaseException as error:
-            self._charge(name, reserve, source, issue, origin, None, sent=not never_sent(error))
+            self._charge(name, reserve, source, issue, origin, None, sent=not never_sent(error, attempt.failure))
             raise
+        finally:
+            ATTEMPT.reset(token)
         self._charge(name, reserve, source, issue, origin, result)
         return result
 

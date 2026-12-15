@@ -12,6 +12,7 @@ from fleet.github.labels import update_labels
 from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
+from fleet.loop.run.jobs import CARD_RETRY
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -150,12 +151,14 @@ class TrackingClient:
     def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,
                           data=None if body is None else json.dumps(body).encode())
-        if route == "issues" and query.get("fresh"):
+        if route == "cards" or route == "issues" and query.get("fresh"):
             request.add_header("X-Fleet-Caller", "loop")
         if body is not None:
             request.add_header("Content-Type", "application/json")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
+        if route == "cards" and CARD_RETRY.get():
+            request.add_header("X-Fleet-Retry", "1")
         for can_retry in (method == "GET" or retry_write, False):
             try:
                 with self.opener(request, timeout=timeout) as reply:
@@ -169,6 +172,8 @@ class TrackingClient:
                     raise TrackingError(f"tracking POST cards: {message}") from error
                 if not can_retry or not _transient(error):
                     raise TrackingError(f"tracking {method} {route}: {error}") from error
+                if route == "cards":
+                    request.add_header("X-Fleet-Retry", "1")
                 sleep(TRANSPORT_RETRY_WAIT)
 
 

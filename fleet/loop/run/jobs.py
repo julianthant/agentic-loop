@@ -1,9 +1,11 @@
 import re
+from contextvars import ContextVar
 from threading import Lock, Thread
 from time import monotonic, time
 
 from fleet.loop.run.log import action_line, safe_job_message
 
+CARD_RETRY = ContextVar("card_retry", default=False)
 RETRY_DELAYS = (60, 120, 240, 480)
 RETRY_EVERY = 15 * 60
 
@@ -88,6 +90,8 @@ class Jobs:
             thread.join(timeout)
 
     def _run(self, key, work, report, retry, backoff, log):
+        if card_job(key):
+            CARD_RETRY.set(bool(self._jobs[key]["failures"]))
         try:
             result = work()
         except Exception as error:

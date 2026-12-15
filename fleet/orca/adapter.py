@@ -14,7 +14,7 @@ from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_se
 from fleet.orca.interrupt import interrupt_turn
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import checkout_path, create_worktree, prepared_checkout, ticket_worktree
+from fleet.orca.prune import checked_out, checkout_path, create_worktree, prepared_checkout, shown_worktree, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -364,7 +364,7 @@ class Orca:
     def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
         repo = checkout_path(self, repo)
         try:
-            row = ticket_worktree(self, repo, branch)
+            row = ticket_worktree(self, repo, branch, issue)
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
@@ -376,17 +376,17 @@ class Orca:
                 raise
             if path:
                 return path
-            row = ticket_worktree(self, repo, branch)
+            row = ticket_worktree(self, repo, branch, issue)
         if row.get("linkedIssue") != issue:
             self._set_link(row["path"], "issue", issue)
         return row["path"]
 
     def link_pr(self, worktree, number):
-        row = self.call("worktree", "show", "--worktree", f"path:{worktree}").get("worktree")
-        if not isinstance(row, dict):
-            raise OrcaError(f"{worktree} pr {number}: worktree show returned no worktree")
-        if row.get("linkedPR") != number:
+        if shown_worktree(self, worktree, f"pr {number}").get("linkedPR") != number:
             self._set_link(worktree, "pr", number)
+
+    def worktree_branch(self, path):
+        return checked_out(shown_worktree(self, path, "branch"))
 
     def _set_link(self, path, kind, number):
         try:

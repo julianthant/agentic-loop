@@ -1,7 +1,9 @@
+from unittest.mock import patch
+
 from fleet.loop.run import landing, rounds
 
 from .test_landing import LandingCase
-from .test_rounds import run
+from .test_rounds import BRANCH, run
 
 
 class LandingWithoutCITest(LandingCase):
@@ -60,3 +62,45 @@ class LandingWithoutCITest(LandingCase):
         self.clock.now += rounds.IDLE_ROUND_SECONDS + 1
         self.check()
         self.assertEqual(landing.flags(self.loop, self.project, [self.ticket()]), [])
+
+
+class CleanLandingPreviewTest(LandingCase):
+    def setUp(self):
+        super().setUp()
+        self.commit_file(".gitattributes", "CHANGELOG.md merge=union\n")
+        self.reviewed = self.commit_file("CHANGELOG.md", "task entry\n")
+        self.command("push", "origin", BRANCH)
+        self.approve()
+        self.pr.update(mergeable="CONFLICTING")
+        self.head = self.remote_sha()
+        self.runs()
+
+    def advance_changelog(self):
+        self.command("switch", "main")
+        self.commit_file("CHANGELOG.md", "base entry\n")
+        self.command("push", "origin", "main")
+        self.command("switch", self.ticket().branch)
+
+    def test_union_merge_returns_to_push_without_ci(self):
+        self.advance_changelog()
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("push", []))
+
+    def test_union_merge_returns_to_push_after_green_ci(self):
+        self.advance_changelog()
+        self.runs(run(self.head, conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("push", []))
+
+    def test_unchanged_base_continues_green_ci_handling(self):
+        self.runs(run(self.head, conclusion="success"))
+        with patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [])), \
+                patch("fleet.github.landing.LandingPulls.enable") as enable:
+            self.check()
+        enable.assert_called_once()
+        self.assertEqual(enable.call_args.args[1], self.head)
+
+    def test_unchanged_base_preserves_cancelled_ci(self):
+        self.runs(run(self.head, conclusion="cancelled"))
+        self.check()
+        self.assertEqual(self.ticket().blocked, "Landing CI ended with cancelled.")

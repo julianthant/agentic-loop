@@ -151,3 +151,41 @@ class ClosedOwnedTest(LoopCase):
         self.tracking.rows = [self.ticket]
         self.tracking.branch_heads["task/a"] = "a" * 40
         self.assert_branch_retry()
+
+    def linked_worktree(self, state):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "worktree", "mac", "/task", "task/a")
+        head = {"ref": "task/a", "sha": "a" * 40, "repo": {"full_name": REPO}}
+        self.ticket["pull_request"].update(state=state, head=head)
+        orca = self.orcas["mac"]
+        orca.worktrees["task/a"] = "/task"
+        orca.call = Mock(return_value={"worktree": {"projectId": f"github:{REPO}", "branch": "task/a",
+                                                     "head": head["sha"]}})
+        return orca
+
+    def assert_worktree_retry(self, orca):
+        self.clock.now += 899
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.assertEqual(self.kinds(), ["worktree"])
+        self.assertEqual(orca.worktrees, {"task/a": "/task"})
+        self.clock.now += 1
+        self.check()
+        self.assertEqual(self.issue_reads(), (2, 2))
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(orca.worktrees, {})
+
+    def test_matching_merge_retries_after_restart_without_a_registered_pr(self):
+        orca = self.linked_worktree("MERGED")
+        orca.fail_next("remove_unlaunched_worktree")
+        self.check()
+        self.assertIn(("remove_unlaunched_worktree", {"path": "/task"}), orca.calls)
+        self.loop._closed_pending.clear()
+        self.assert_worktree_retry(orca)
+
+    def test_linked_task_pr_can_merge_between_cleanup_attempts(self):
+        orca = self.linked_worktree("OPEN")
+        self.check()
+        self.assertNotIn("remove_unlaunched_worktree", [name for name, _ in orca.calls])
+        self.ticket["pull_request"]["state"] = "MERGED"
+        self.assert_worktree_retry(orca)

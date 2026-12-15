@@ -1,5 +1,6 @@
 import json
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from tempfile import SpooledTemporaryFile
@@ -122,6 +123,15 @@ def log_download_url(url):
     )
 
 
+@contextmanager
+def answered():
+    try:
+        yield
+    except OSError as error:
+        error.answered = True
+        raise
+
+
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -164,8 +174,12 @@ class GitHubTransport:
         return self._download(path, lambda response: spool(chunks(response, deadline)), deadline)
 
     def _download(self, path, consume, deadline):
-        request = Request("https://api.github.com" + path, headers=self._headers)
-        with self._open(request, deadline) as response:
+        response = self._open(Request("https://api.github.com" + path, headers=self._headers), deadline)
+        with answered():
+            return self._follow(response, consume, deadline)
+
+    def _follow(self, response, consume, deadline):
+        with response:
             status, headers = response.code, dict(response.headers.items())
             if status == 200:
                 return Response(200, headers, consume(response))
@@ -174,12 +188,7 @@ class GitHubTransport:
             location = response.headers.get("Location", "")
         if not log_download_url(location):
             return Response(502, headers, None)
-        try:
-            download = self._open(Request(location), deadline)
-        except OSError as error:
-            error.answered = True
-            raise
-        with download:
+        with self._open(Request(location), deadline) as download:
             if download.code != 200:
                 return Response(502, headers, None)
             return Response(200, headers, consume(download))
@@ -189,7 +198,7 @@ class GitHubTransport:
             deadline = ISSUE_DEADLINE.get()
         request = Request("https://api.github.com" + path, body, self._headers | headers)
         response = self._open(request, deadline)
-        with response:
+        with answered(), response:
             status, headers = response.code, dict(response.headers.items())
             body = None if status == 304 else response.read() if deadline is UNBOUNDED else b"".join(
                 chunks(response, deadline))

@@ -62,19 +62,37 @@ export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
   )
 }
 
-export function Heading({ id, children }: { id?: string; children: ReactNode }) {
-  return <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
+export const card = 'min-w-0 rounded-xl border bg-card p-5'
+
+export function Heading({ id, sub, children }: { id?: string; sub?: boolean; children: ReactNode }) {
+  return sub ? <h3 id={id} className="text-[15px] font-bold">{children}</h3> : <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
 }
 
-export function Panel({ title, meta, right, children, className, id }: {
-  title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id: string
+function Meta({ meta, right }: { meta?: ReactNode; right?: ReactNode }) {
+  return (
+    <>
+      {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
+      {right && <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">{right}</div>}
+    </>
+  )
+}
+
+export function Panel({ title, meta, right, children, className, id, sub }: {
+  title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id: string; sub?: boolean
 }) {
   return (
-    <section aria-labelledby={id} className={cn('min-w-0 rounded-xl border bg-card p-5', className)}>
-      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Heading id={id}>{title}</Heading>
-        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
-        {right && <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">{right}</div>}
+    <section aria-labelledby={id} className={cn(card, className)}>
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5"><Heading id={id} sub={sub}>{title}</Heading><Meta meta={meta} right={right} /></div>
+      {children}
+    </section>
+  )
+}
+
+export function Region({ title, meta, right, children, id }: { title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; id: string }) {
+  return (
+    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <h2 id={id} className="scroll-mt-16 text-lg font-bold tracking-[-0.015em]">{title}</h2><Meta meta={meta} right={right} />
       </div>
       {children}
     </section>
@@ -100,22 +118,6 @@ export function Pop({ trigger, children, side }: { trigger: ReactNode; children:
         </P.Content>
       </P.Portal>
     </P.Root>
-  )
-}
-
-export function Tabs({ tabs }: { tabs: { value: string; label: string; content: ReactNode }[] }) {
-  return (
-    <T.Root defaultValue={tabs[0].value} className="grid gap-4">
-      <T.List aria-label="Sections" className="sticky top-0 z-20 grid auto-cols-fr grid-flow-col gap-1 rounded-[10px] border bg-card p-1">
-        {tabs.map((t) => (
-          <T.Trigger key={t.value} value={t.value}
-            className="rounded-md px-2 py-2 text-sm font-medium text-muted-foreground data-[state=active]:bg-accent data-[state=active]:text-foreground">
-            {t.label}
-          </T.Trigger>
-        ))}
-      </T.List>
-      {tabs.map((t) => <T.Content key={t.value} value={t.value} className="grid gap-4">{t.content}</T.Content>)}
-    </T.Root>
   )
 }
 

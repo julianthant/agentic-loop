@@ -4,7 +4,7 @@ import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
 import { ActiveTable, Milestones, RoadmapGrid } from './components/board.tsx'
-import { Heading, Panel, Tabs, cn } from './components/ui.tsx'
+import { Region, card, cn } from './components/ui.tsx'
 import { activeView } from './lib/active.ts'
 import { openingProject } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
@@ -15,6 +15,12 @@ import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
+const JUMPS = [
+  { href: '#h-active', label: 'Active' },
+  { href: '#h-road', label: 'Roadmap' },
+  { href: '#h-ms', label: 'Milestones' },
+  { href: '#h-outcomes', label: 'Outcomes' },
+]
 export default function App() {
   const { projects, info, store, leases, live, error, errors, samples, check } = useFeed()
   const [picked, setPicked] = useState<string | null>(() => localStorage.getItem(PICK))
@@ -39,19 +45,6 @@ export default function App() {
     [repo, rows, milestones, custody, store.issues, leased, store.loop])
 
   const view = useMemo(() => (m && repo ? activeView([...m.by.values()], repo) : null), [m, repo])
-  const activePanel = m && view && (
-    <Panel id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
-      <ActiveTable m={m} sections={view.groups} />
-    </Panel>
-  )
-  const road = m && (
-    <Panel id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
-      <RoadmapGrid m={m} />
-    </Panel>
-  )
-  const ms = m && <section aria-labelledby="h-ms" className="grid gap-3"><Heading id="h-ms">Milestones</Heading><Milestones m={m} /></section>
-  const outcomes = repo && <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
-
   return (
     <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-6 pb-12 sm:px-6">
       <header className="grid gap-3.5">
@@ -85,12 +78,26 @@ export default function App() {
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
-          <Tabs tabs={[
-            { value: 'active', label: 'Active', content: <div className="grid gap-4">{m && view && <NeedsYou m={m} view={view} />}{activePanel}</div> },
-            { value: 'roadmap', label: 'Roadmap', content: road },
-            { value: 'milestones', label: 'Milestones', content: ms },
-            { value: 'outcomes', label: 'Outcomes', content: outcomes },
-          ]} />
+          <nav aria-label="Sections" className="sticky top-0 z-20 -mx-4 flex flex-wrap gap-x-1 border-b bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
+            {JUMPS.map((jump) => (
+              <a key={jump.href} href={jump.href} className="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground">{jump.label}</a>
+            ))}
+          </nav>
+          <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
+            {m && view && (
+              <>
+                <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
+                  <NeedsYou m={m} view={view} />
+                  <div className={card}><ActiveTable m={m} sections={view.groups} /></div>
+                </Region>
+                <Region id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
+                  <div className={card}><RoadmapGrid m={m} /></div>
+                </Region>
+                <Region id="h-ms" title="Milestones" meta="Closed of total tickets and open work by state"><Milestones m={m} /></Region>
+              </>
+            )}
+            <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
+          </div>
         </>
       )}
     </main>

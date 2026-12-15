@@ -49,7 +49,7 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel id="h-you" title="Needs attention" meta="Open worker questions and tickets waiting on the operator">
+    <Panel sub id="h-you" title="Needs attention" meta="Open worker questions and tickets waiting on the operator">
       <Entries m={m} entries={view.needsYou} label="Needs attention" detailed />
     </Panel>
   )

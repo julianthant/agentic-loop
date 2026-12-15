@@ -48,6 +48,19 @@ class LandingSlotTest(unittest.TestCase):
         self.assertTrue(self.take(3))
         self.assertEqual(self.slot(), [(REPO, 3, True), (REPO, 2, False)])
 
+    def test_slot_clock_starts_on_acquisition_and_survives_retries(self):
+        self.add(1)
+        self.add(2)
+        self.assertTrue(self.take(1))
+        self.assertFalse(self.take(2))
+        self.release(1)
+        with open_project(self.path, clock=lambda: 5000) as store:
+            self.assertEqual(store.landing_times(REPO), {2: None})
+            self.assertTrue(store.take_landing_slot(store.ticket_round(REPO, 2)))
+        self.assertTrue(self.take(2))
+        with open_project(self.path) as store:
+            self.assertEqual(store.landing_times(REPO), {2: 5000})
+
     def test_take_and_release_repeat_safely_across_a_restart(self):
         self.add(1)
         self.add(2, ready=2.0)

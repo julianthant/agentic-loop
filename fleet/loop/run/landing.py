@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import landing_tracking, metadata, parking, rounds
+from fleet.loop.run import conflicts, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -234,8 +234,13 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     workflow = loop.tracking.task_workflow(repo)
     runs = loop.tracking.commit_runs(repo, state.head_sha).values()
     sample = rounds.latest_run(runs, state, workflow)
-    carried = metadata.carried_ci(state)
-    if not carried and (not sample or sample.get("status") != "completed"):
+    if not state.blocked and conflicting(pull) and (not sample or sample.get("status") == "completed"):
+        pulls.draft(pull)
+        base, notes = conflicts.preview(project, state, git)
+        if notes:
+            store.enter_landing(state, "landing_retry", base=base, notes=notes)
+        return
+    if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):
         pulls.draft(pull)
         if loop.clock() - state.updated_at >= METADATA_TIMEOUT and pulls.requires_check(rounds.METADATA_CHECK, pull):
             _, checks = pulls.required_checks(pull)

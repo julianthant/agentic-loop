@@ -4,9 +4,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import Conflict, build_batch, proof_paths, publish_batch, remote_batch_head
+from fleet.github.batch import Conflict, build_batch, contributors, proof_paths, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
+from fleet.github.landing import LandingGit
 
 
 class BatchTest(TestCase):
@@ -74,6 +75,7 @@ class BatchTest(TestCase):
             (base_conflict, "base", ("shared",)),
             (member_conflict, "member", ("one",)),
         ])
+        self.assertEqual([c.earlier for c in result.conflicts], [(), ((first, ("one",)),)])
         self.assertEqual(self.git("ls-tree", "--name-only", result.head), "one\nshared\ntwo")
         self.assertEqual(self.git("show", result.head + ":one"), "first")
         self.assertEqual(self.git("show", result.head + ":shared"), "base")
@@ -156,14 +158,55 @@ class BatchTest(TestCase):
         addition = self.member("a/new", "omitted")
         good = self.member("good", "included")
         last = self.member("last", "also included")
-        for against, base, first in (("base", split, good), ("member", self.start, split)):
+        for against, base, first, earlier in (("base", split, good, ()), ("member", self.start, split, ((split, ()),))):
             with self.subTest(against=against):
                 result = build_batch(self.root, base, [first, addition, last])
-                self.assertEqual(result.conflicts, (Conflict(addition, against, ()),))
+                self.assertEqual(result.conflicts, (Conflict(addition, against, (), earlier),))
                 self.assertEqual(result.included, (first, last))
                 self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
                 self.assertEqual(self.git("ls-tree", "-r", "--name-only", result.head, "a", "b", "c"),
                                  "b/one\nc/two")
+
+    def test_conflict_that_needs_two_earlier_members_names_both(self):
+        (self.root / "a").mkdir()
+        self.commit("a/one", "one")
+        self.start = self.commit("a/two", "two")
+        moves = []
+        for target, name in (("b", "one"), ("c", "two")):
+            self.git("switch", "--detach", self.start)
+            (self.root / target).mkdir(exist_ok=True)
+            self.git("mv", f"a/{name}", f"{target}/{name}")
+            self.git("commit", "-m", f"Move {name}")
+            moves.append(self.git("rev-parse", "HEAD"))
+        edit = self.member("x", "earlier")
+        addition = self.member("a/new", "omitted")
+        both = self.commit("x", "later")
+        split = [(head, ()) for head in moves]
+        for order, later, paths, earlier in (
+                (moves, addition, (), split), ([edit, *moves], addition, (), split),
+                ([moves[0], edit, moves[1]], both, ("x",), [split[0], (edit, ("x",)), split[1]])):
+            with self.subTest(order=order, later=later):
+                result = build_batch(self.root, self.start, [*order, later])
+                self.assertEqual(result.included, tuple(order))
+                self.assertEqual(result.conflicts, (Conflict(later, "member", paths, tuple(earlier)),))
+
+    def test_overlapping_combined_conflicts_name_every_contributor(self):
+        checks = []
+
+        def conflicts(heads):
+            checks.append(heads)
+            return ("x",) if {"a", "b"} <= set(heads) or {"a", "c"} <= set(heads) else None
+
+        self.assertEqual(contributors(("a", "b", "c", "d"), conflicts), {"a": ("x",), "b": ("x",), "c": ("x",)})
+        self.assertEqual(len(checks), len(set(checks)))
+
+    def test_contributor_behind_an_unmergeable_group_is_still_named(self):
+        def conflicts(heads):
+            if set(heads) == {"a", "c"}:
+                return False
+            return ("x",) if "a" in heads or "b" in heads else None
+
+        self.assertEqual(contributors(("a", "b", "c"), conflicts), {"a": ("x",), "b": ("x",)})
 
     def test_checkout_normalization_preserves_the_committed_crlf_blob(self):
         (self.root / "legacy").write_bytes(b"original\r\n")
@@ -191,6 +234,26 @@ class BatchTest(TestCase):
         with self.assertRaises(GitHubError):
             remote_batch_head(self.root, branch)
 
+    def test_only_a_batch_resolution_accepts_a_conflict_without_paths(self):
+        (self.root / "a").mkdir()
+        self.commit("a/one", "one")
+        self.start = self.commit("a/two", "two")
+        for target, name in (("b", "one"), ("c", "two")):
+            (self.root / target).mkdir()
+            self.git("mv", f"a/{name}", f"{target}/{name}")
+        self.git("commit", "-m", "Split directory evenly")
+        split = self.git("rev-parse", "HEAD")
+        reviewed = self.member("a/new", "addition")
+        self.git("switch", "-c", "task/a")
+        self.assertNotEqual(git(self.root, "merge", "--no-edit", split)[0], 0)
+        (self.root / "b").mkdir(exist_ok=True)
+        self.git("mv", "a/new", "b/new")
+        self.git("commit", "-m", "Resolve directory split")
+        landing = LandingGit(None, self.root, "task/a", "main")
+        head = self.git("rev-parse", "HEAD")
+        self.assertFalse(landing.equivalent(reviewed, split, head, [], pathless=True))
+        with self.assertRaisesRegex(GitHubError, "could not preview the landing merge"):
+            landing.equivalent(reviewed, split, head, [])
 
 class ProofPathsTest(TestCase):
     def setUp(self):

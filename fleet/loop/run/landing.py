@@ -141,7 +141,7 @@ def advance_landing(loop, project, state):
             if metadata.check_correction(store, state, git):
                 return
             allowed = configuration(project).get("landing_allow_paths", [])
-            carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed)
+            carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed, pathless=store.batch_returned(state))
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
             check_landing(loop, project, state, store, git, pulls, observed, row, info)

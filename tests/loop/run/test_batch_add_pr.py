@@ -1,0 +1,95 @@
+import io
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
+from unittest.mock import patch
+
+from fleet.cli import main
+from fleet.github.client import GitHubError
+from fleet.loop.run.batch_admission import admit, candidates
+from fleet.store import open_project
+
+from .support import REPO
+from .test_landing import LandingCase
+from .test_rounds import run
+
+
+class BatchAddTest(LandingCase):
+    def setUp(self):
+        super().setUp()
+        self.store = self.enterContext(open_project(self.project.database))
+        self.store.set_operator_digest(sha256(b"private").hexdigest())
+        self.enterContext(patch.dict("os.environ", {"FLEET_OPERATOR_TOKEN": "private", "FLEET_ROLE": "",
+                                                   "ORCA_AGENT_LAUNCH_TOKEN": "", "FLEET_ISSUE": "",
+                                                   "FLEET_DISPATCH_ID": ""}))
+        self.enterContext(patch("fleet.cli.start.controls", return_value=self.loop))
+        self.loop.project = self.project
+        config = self.project.root / "fleet.toml"
+        config.write_text('landing_batch_prefix = "landing/"\nlanding_batch_workflow = "ci.yml"\n' + config.read_text())
+        self.branch = "task/extra"
+        self.command("switch", "-c", self.branch, self.base)
+        self.head = self.commit_file("extra.txt", "extra\n")
+        self.command("push", "origin", self.branch)
+        self.runs(run(self.head, self.branch, "success", event="push"))
+        self.draft("CLEAN")
+        self.review = dict(id="R1", state="APPROVED", authorAssociation="MEMBER", commit={"oid": self.head})
+        self.pr.update(state="OPEN", headRefName=self.branch, headRefOid=self.head, isDraft=False,
+                       authorAssociation="MEMBER", reviewDecision="APPROVED", mergeable="MERGEABLE",
+                       closingIssuesReferences={"totalCount": 0}, latestOpinionatedReviews={
+                           "nodes": [self.review], "pageInfo": {"hasNextPage": False}})
+        self.enterContext(patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [])))
+
+    def add(self, scope="extra.txt", repo=REPO):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return main(["batch", "add-pr", "16", "--repo", repo, "--branch", self.branch,
+                         "--head", self.head, "--scope", scope, "--project", str(self.project.root)])
+
+    def members(self):
+        return candidates(self.loop, self.project, self.store, self.base)
+
+    def test_operator_only_exact_head_disarmed_once_then_rechecked_in_both_passes(self):
+        self.pr["autoMergeRequest"] = {"enabledAt": "today"}
+        with patch("fleet.github.landing.LandingPulls.cli",
+                   side_effect=lambda *args: self.pr.update(autoMergeRequest=None)) as cli:
+            for env in ({"FLEET_ROLE": "coder"}, {"FLEET_ROLE": "reviewer"}, {"FLEET_OPERATOR_TOKEN": "wrong"}):
+                with patch.dict("os.environ", env):
+                    self.assertEqual(self.add(), 1)
+            self.assertEqual(self.add(repo="other/app"), 1)
+            self.assertEqual(self.add(scope="other.txt"), 1)
+            for change in ({"headRepository": None}, {"headRefOid": self.base}, {"baseRefName": "other"},
+                           {"authorAssociation": "NONE"}, {"closingIssuesReferences": {"totalCount": 1}},
+                           {"latestOpinionatedReviews": None}, {"autoMergeRequest": "unknown"}):
+                with patch.dict(self.pr, change):
+                    self.assertEqual(self.add(), 1)
+            cli.assert_not_called()
+            self.assertEqual(self.add(), 0)
+            self.assertEqual(self.add(), 0)
+            cli.assert_called_once_with("merge", 16, "--disable-auto")
+        [pin] = self.members()
+        self.assertEqual((pin["issue"], pin["pull"], pin["head"]), (None, 16, self.head))
+        batch = self.store.start_batch(REPO, self.base, [pin], "cut")
+        self.assertEqual(self.add(), 1)
+        self.assertEqual(self.store.landing_batch(), batch)
+        for stage in ("reserved", "tested"):
+            with patch.dict(self.review, commit={"oid": self.base}):
+                self.assertIsNone(admit(self.loop, self.project, self.store, batch))
+            held = self.store.landing_batch()
+            self.assertIn("operator", held["blockers"][0])
+            self.assertEqual(held["members"], [pin])
+            passed = admit(self.loop, self.project, self.store, held)
+            if stage == "reserved":
+                batch = self.store.update_batch(passed, stage="tested", built_head="a" * 40)
+            else:
+                self.assertEqual(passed["stage"], "merge_ready")
+        self.assertEqual(self.store.ticket_rounds(REPO), {})
+        self.assertEqual(self.writes, [])
+
+    def test_uncertain_disarm_requires_confirmation_without_replay(self):
+        self.pr["autoMergeRequest"] = {"enabledAt": "today"}
+        with patch("fleet.github.landing.LandingPulls.cli", side_effect=GitHubError("lost")) as cli:
+            self.assertEqual(self.add(), 1)
+            self.assertEqual(self.add(), 1)
+            self.assertEqual(self.members(), [])
+            self.pr["autoMergeRequest"] = None
+            self.assertEqual(self.add(), 0)
+            self.assertEqual(cli.call_count, 1)
+        self.assertEqual(len(self.members()), 1)

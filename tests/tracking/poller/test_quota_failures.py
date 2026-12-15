@@ -10,13 +10,16 @@ from fleet.tracking.poller.quota import BudgetReached, Quota
 
 from .test_poller import PROJECT, Clock, FakeGitHub
 
-UNSENT = (
-    URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
-    URLError(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")),
-    URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
-    URLError(OSError(errno.EHOSTUNREACH, "No route to host")),
-    ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
-)
+def unsent():
+    return (
+        URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
+        URLError(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")),
+        URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
+        URLError(OSError(errno.EHOSTUNREACH, "No route to host")),
+        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
+    )
+
+
 SENT = (
     TimeoutError("The read operation timed out"),
     URLError(TimeoutError("timed out")),
@@ -36,7 +39,7 @@ class QuotaFailureTest(unittest.TestCase):
         self.quota = Quota(self.clock, {"rest": 2, "graphql": 20}, 0)
 
     def test_reads_that_never_connect_add_no_points_and_return_their_reserve(self):
-        for error in UNSENT * 3:
+        for error in unsent() * 3:
             with self.subTest(error=repr(error)), self.assertRaises(type(error)):
                 self.quota.request("rest", "issues", failing(error))
         rest = self.quota.status()["rest"]
@@ -76,12 +79,13 @@ class QuotaFailureTest(unittest.TestCase):
         redirect.__enter__.return_value = redirect
         redirect.headers = Message()
         redirect.headers["Location"] = "https://pipelines.actions.githubusercontent.com/log"
-        for error in UNSENT[:3]:
-            with self.subTest(error=repr(error)):
+        for index in range(3):
+            with self.subTest(error=repr(unsent()[index])):
                 quota = Quota(self.clock, {"rest": 5}, 0)
                 transport = GitHubTransport("fixture-token")
                 for read in (lambda: transport.job_log("/repos/a/b/actions/jobs/1/logs"),
                              lambda: transport.artifact("/repos/a/b/actions/artifacts/1/zip")):
+                    error = unsent()[index]
                     build_opener.return_value.open.side_effect = [redirect, error]
                     with self.assertRaises(type(error)):
                         quota.request("rest", "job_logs", read)
@@ -91,7 +95,7 @@ class QuotaFailureTest(unittest.TestCase):
     def test_a_refused_numbered_issue_read_counts_once_without_points_for_an_hour(self):
         issue = ("loop", "team/project#7")
         with self.assertRaises(URLError):
-            self.quota.request("rest", "issue", failing(UNSENT[0]), issue=issue)
+            self.quota.request("rest", "issue", failing(unsent()[0]), issue=issue)
         rest = self.quota.status()["rest"]
         self.assertEqual(rest["issue_reads_last_hour"], {"by_caller": {"loop": 1}, "by_issue": {"team/project#7": 1}})
         self.assertEqual((rest["points_last_hour"], rest["not_modified_last_hour"]), (0, 0))
@@ -105,7 +109,7 @@ class QuotaFailureTest(unittest.TestCase):
         for _ in range(2):
             self.quota.request("rest", "issues", lambda: Response(200, {}, []))
         with self.assertRaises(BudgetReached):
-            self.quota.request("rest", "issues", failing(UNSENT[0]))
+            self.quota.request("rest", "issues", failing(unsent()[0]))
 
 
 class OutageRecoveryTest(unittest.TestCase):

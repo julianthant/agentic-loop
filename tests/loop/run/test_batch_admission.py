@@ -170,3 +170,24 @@ class BatchAdmissionTest(LandingCase):
         self.assertEqual(self.members(), [])
         self.runs(run(self.reviewed, conclusion="success", event="workflow_dispatch"))
         self.assertEqual(self.members(), [])
+
+    def test_required_metadata_needs_a_passing_check_on_the_current_run(self):
+        self.metadata_required.return_value = True
+        with patch("fleet.github.landing.LandingPulls.required_checks") as checks:
+            checks.return_value = False, []
+            self.assertEqual(self.members(), [])
+            check = {"name": "PR metadata", "bucket": "pass", "link": "/actions/runs/101/job/2"}
+            checks.return_value = False, [check]
+            self.assertEqual(len(self.members()), 1)
+            check["bucket"] = "fail"
+            self.assertEqual(self.members(), [])
+
+    def test_missing_branch_gate_and_wrong_task_prefix_fail_closed(self):
+        for line in ("Branch:", "Gate:"):
+            with patch.dict(self.row, body="\n".join(
+                    text for text in self.row["body"].splitlines() if not text.startswith(line))):
+                self.assertEqual(self.members(), [])
+        with self.store._connection as db:
+            db.execute("UPDATE tickets SET branch = 'other/a' WHERE issue = 1")
+        self.row["body"] = self.row["body"].replace("task/a", "other/a")
+        self.assertEqual(self.members(), [])

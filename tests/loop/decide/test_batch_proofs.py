@@ -16,14 +16,18 @@ def batch(**checks):
                     "head": HEAD, "status": "completed", "conclusion": "success"}}
 
 
+KEY = "k" * 32
+
+
 def manual(number, workflow="package.yml", attempt=1, conclusion="success", **fields):
     return {"id": number, "run_number": number, "run_attempt": attempt, "head_sha": HEAD, "head_branch": BRANCH,
+            "display_title": f"Package proof {KEY}",
             "event": "workflow_dispatch", "path": f".github/workflows/{workflow}", "status": "completed",
             "conclusion": conclusion, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}} | fields
 
 
 def pin(number=None, attempt=None):
-    return {"ref": BRANCH, "id": number, "attempt": attempt}
+    return {"ref": BRANCH, "key": KEY, "id": number, "attempt": attempt}
 
 
 class SelectProofsTest(unittest.TestCase):
@@ -64,6 +68,16 @@ class NextProofTest(unittest.TestCase):
         kind, reason = next_proof(sent, "main", ["package.yml"], [manual(300), manual(301)])
         self.assertEqual(kind, "blocked")
         self.assertIn("More than one", reason)
+
+    def test_a_run_without_the_saved_key_is_never_adopted(self):
+        for title in ("Package", f"Package proof {'x' * 32}", None):
+            with self.subTest(title=title):
+                for state in (batch(**{"package.yml": pin()}), batch(**{"package.yml": pin(300)})):
+                    kind, reason = next_proof(state, "main", ["package.yml"], [manual(300, display_title=title)])
+                    self.assertEqual(kind, "blocked")
+                    self.assertIn("cannot be tied", reason)
+        keyless = batch(**{"package.yml": pin() | {"key": None}})
+        self.assertEqual(next_proof(keyless, "main", ["package.yml"], [manual(300)])[0], "blocked")
 
     def test_pinned_proof_needs_the_exact_run_head_and_latest_attempt(self):
         replied = batch(**{"package.yml": pin(300)})
@@ -119,6 +133,7 @@ class ProofsPassTest(unittest.TestCase):
             with self.subTest(chosen=chosen, runs=runs):
                 self.assertFalse(self.passes(state, chosen, *runs))
         self.assertFalse(self.passes(batch(**{"package.yml": pin(300)}), ["package.yml"], manual(300)))
+        self.assertFalse(self.passes(batch(**{"package.yml": pin(300, 1) | {"key": None}}), ["package.yml"], manual(300)))
 
     def test_a_manual_proof_never_stands_in_for_a_required_pr_check(self):
         state = batch(**{"package.yml": pin(300, 1)})

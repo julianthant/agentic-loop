@@ -7,6 +7,8 @@ from tests.config import write_workflows
 
 from .test_batch_landing import PREFIX, BatchLandingCase
 
+KEY = "k" * 32
+
 
 class BatchSettleTest(BatchLandingCase):
     def tested(self):
@@ -25,10 +27,11 @@ class BatchSettleTest(BatchLandingCase):
 
     def test_rechecks_admission_required_pr_checks_and_extra_attempt(self):
         batch = self.tested()
-        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml")
+        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml",
+                               display_title=f"Package proof {KEY}")
         self.tracking.workflow_runs["202"] = extra
         self.require_package_proof()
-        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "id": 202, "attempt": 1}})
+        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "key": KEY, "id": 202, "attempt": 1}})
         for data, change in ((self.row, {"labels": [{"name": "held"}]}), (self.required, {"bucket": "fail"}),
                              (self.required, {"name": "other"}), (self.required, {"link": "/actions/runs/202/job/2"}),
                              (extra, {"head_sha": self.base}), (extra, {"conclusion": "cancelled"})):
@@ -45,10 +48,11 @@ class BatchSettleTest(BatchLandingCase):
 
     def test_newer_extra_attempt_returns_to_checking_and_cannot_use_the_pinned_green(self):
         batch = self.tested()
-        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml")
+        extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml",
+                               display_title=f"Package proof {KEY}")
         self.tracking.workflow_runs["202"] = extra
         self.require_package_proof()
-        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "id": 202, "attempt": 1}})
+        self.store.update_batch(batch, checks={"package.yml": {"ref": batch["branch"], "key": KEY, "id": 202, "attempt": 1}})
         extra.update(run_attempt=2, status="in_progress", conclusion=None)
         self.assertEqual(self.step("checking")["checks"]["package.yml"]["attempt"], 1)
         self.cli.assert_not_called()

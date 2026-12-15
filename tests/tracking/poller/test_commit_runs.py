@@ -1,3 +1,4 @@
+import base64
 from unittest import TestCase
 
 from fleet.tracking.poller import Poller
@@ -44,3 +45,33 @@ class CommitRunsTest(TestCase):
             github.serve(path, {"workflow_runs": [rerun]}, '"rerun"')
         poller.poll()
         self.assertEqual(read(), {1: rerun})
+
+    def test_refresh_rereads_a_completed_sample_the_recent_feed_has_not_seen_change(self):
+        clock, github = Clock(), FakeGitHub()
+        poller = Poller([PROJECT], github, clock=clock)
+        github.serve(FILTERED, {"workflow_runs": [DONE | {"conclusion": "success"}]}, '"green"')
+        self.assertEqual(poller.commit_runs(REPO, SHA, UNBOUNDED)["data"][1]["run_attempt"], 1)
+        rerun = DONE | {"run_attempt": 2, "status": "in_progress", "conclusion": None}
+        github.serve(FILTERED, {"workflow_runs": [rerun]}, '"rerun"')
+        clock.now += 60
+        self.assertEqual(poller.commit_runs(REPO, SHA, UNBOUNDED)["data"][1]["run_attempt"], 1)
+        self.assertEqual(poller.commit_runs(REPO, SHA, UNBOUNDED, refresh=True)["data"], {1: rerun})
+
+
+class DispatchWorkflowTest(TestCase):
+    def test_reads_the_workflow_state_and_its_file_on_the_default_branch(self):
+        clock, github = Clock(), FakeGitHub()
+        poller = Poller([PROJECT], github, clock=clock)
+        root = f"/repos/{REPO}"
+        github.serve(f"{root}/actions/workflows/package.yml", {"state": "active", "path": ".github/workflows/package.yml"}, '"w"')
+        github.serve(root, {"default_branch": "trunk"}, '"r"')
+        github.serve(f"{root}/contents/.github/workflows/package.yml?ref=trunk",
+                     {"encoding": "base64", "content": base64.b64encode(b"on: push\n").decode()}, '"c"')
+        sample = poller.dispatch_workflow(REPO, "package.yml", UNBOUNDED)
+        self.assertIsNone(sample["error"])
+        self.assertEqual(sample["data"], {"state": "active", "path": ".github/workflows/package.yml",
+                                          "default_branch": "trunk", "text": "on: push\n"})
+        github.serve(f"{root}/contents/.github/workflows/package.yml?ref=trunk", {"content": None}, '"d"')
+        self.assertIsNone(poller.dispatch_workflow(REPO, "package.yml", UNBOUNDED)["data"]["text"])
+        github.serve(root, {"default_branch": None}, '"e"')
+        self.assertTrue(poller.dispatch_workflow(REPO, "package.yml", UNBOUNDED)["error"])

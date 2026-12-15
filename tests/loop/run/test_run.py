@@ -305,6 +305,25 @@ class PartsTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(read_ticket(row(body=f"Tier: normal\n{line}\nKind: backend"))[1].branch, branch)
 
+    def test_a_named_blocker_missing_from_the_polled_links_holds_the_start(self):
+        body = "Tier: normal\nKind: backend\nBranch: `task/a`\nBlocked by: #3, `other/plans#4`"
+        stale = row(1, body=body) | {"blocked_by": [{"number": 3, "state": "CLOSED"}]}
+        linked = row(2, body=body) | {"blocked_by": [
+            {"number": 3, "state": "CLOSED"},
+            {"number": 4, "state": "CLOSED", "repository": {"nameWithOwner": "other/plans"}}]}
+        elsewhere = row(3, body=body) | {"blocked_by": [
+            {"number": 3, "state": "CLOSED"},
+            {"number": 4, "state": "CLOSED", "repository": {"nameWithOwner": "team/project"}}]}
+        tickets = [read_ticket(item)[0] for item in (stale, linked, elsewhere)]
+        self.assertEqual([ticket.open_blockers for ticket in tickets], [(4,), (), (4,)])
+        self.assertEqual([action.issue for action in decide(tickets, [], 0)], [2])
+
+    def test_a_ticket_blocked_by_none_starts(self):
+        none = row(1, body="Tier: normal\nKind: backend\nBranch: `task/a`\nBlocked by: none")
+        bare = row(2)
+        tickets = [read_ticket(item)[0] for item in (none, bare)]
+        self.assertEqual([action.issue for action in decide(tickets, [], 0)], [1, 2])
+
     def test_held_tickets_do_not_start(self):
         later = row(1) | {"labels": [{"name": "later"}]}
         asked = row(2)

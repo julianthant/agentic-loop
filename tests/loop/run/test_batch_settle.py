@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
+from fleet.loop.run import closed
 
 from .test_batch_landing import BatchLandingCase
 
@@ -129,7 +130,8 @@ class BatchSettleTest(BatchLandingCase):
         with patch("fleet.finish.owned.remove_one", side_effect=partial):
             self.assertTrue(self.step()["blockers"])
         self.assertEqual(self.store.owned(1), [])
-        self.assertTrue(self.store.owned(2))
+        [proof] = [item for item in self.store.owned(2) if item.kind == "pr"]
+        self.assertEqual((proof.identity, proof.detail, proof.head), ("40", "task/b", batch["members"][0]["head"]))
         self.assertEqual(self.store.ticket_rounds(batch["repository"]), {})
         with patch("fleet.finish.owned.remove_one") as retry:
             self.assertIsNone(self.step())
@@ -194,3 +196,39 @@ class BatchSettleTest(BatchLandingCase):
         new = self.step("reserved")
         self.assertGreater(new["generation"], batch["generation"])
         self.cli.assert_called_once_with("ready", 40)
+
+    def test_closed_pass_already_settled_round_before_card_and_cleanup(self):
+        batch = self.merge_pair()
+        repo = batch["repository"]
+        self.members_by_branch["task/b"]["state"] = "MERGED"
+        pull = dict(number=17, state="MERGED", base={"ref": "main"},
+                    head={"ref": "task/b", "sha": batch["members"][0]["head"], "repo": {"full_name": repo}})
+        self.tracking.pull_requests["17"] = pull
+        row = self.tracking.issue(repo, 2)
+        row.update(state="closed", pull_request=pull)
+        with patch.object(closed, "finish_closed"):
+            closed.reconcile(self.project, 2, self.jobs, self.tracking, self.orcas, self.loop._down, {}, {}, self.loop.log,
+                             accounts=self.loop.machine["accounts"], check_store=self.accounts, now=self.clock(),
+                             retry=False, reasons={})
+        self.assertIsNone(self.store.ticket_round(repo, 2))
+        self.assertTrue(self.store.owned(2))
+        with patch("fleet.finish.owned.remove_one"):
+            self.assertIsNone(self.step())
+        self.assertEqual(row["card"]["status"]["name"], "Done")
+        self.assertEqual(self.store.owned(2), [])
+        self.assertEqual(len(self.member_writes), 2)
+
+    def test_round_hold_and_pending_control_retry_after_release(self):
+        batch = self.merge_pair()
+        state = self.store.ticket_round(batch["repository"], 2)
+        self.store.hold_round(state, "paused")
+        with patch("fleet.finish.owned.remove_one"):
+            self.assertTrue(self.step()["blockers"])
+            self.store.hold_round(state, None, replace="paused")
+            op = self.store.begin_operator_hold(2)
+            self.assertTrue(self.step()["blockers"])
+            self.assertEqual(self.members_by_branch["task/b"]["state"], "OPEN")
+            self.assertEqual(self.row["state"], "closed")
+            self.store.settle_hold(2, op, False)
+            self.assertIsNone(self.step())
+        self.assertEqual(len(self.member_writes), 4)

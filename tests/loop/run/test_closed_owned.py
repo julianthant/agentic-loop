@@ -90,3 +90,19 @@ class ClosedOwnedTest(LoopCase):
         self.clock.now += 600
         self.check()
         self.assertEqual(self.kinds(), ["worktree"])
+
+    def test_a_linked_batch_never_authorizes_removing_surviving_task_resources(self):
+        self.record()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "mac", "live")
+            store.record_owned(1, "worktree", "mac", "/keep", "task/a")
+        orca = self.orcas["mac"]
+        orca.titles["live"] = "active"
+        orca.call = Mock(return_value={"worktree": {"path": "/keep"}})
+        for _ in range(2):
+            self.check()
+            self.assertEqual(self.kinds(), ["terminal", "worktree"])
+            self.clock.now += 900
+        self.assertEqual(self.reads(), (2, 2))
+        self.assertEqual([call.args[:2] for call in orca.call.call_args_list], [("worktree", "show")] * 2)
+        self.assertNotIn("close_terminal", [name for name, _ in orca.calls])

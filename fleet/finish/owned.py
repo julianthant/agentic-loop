@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from fleet.finish import merged
-from fleet.github.checkout import PINNED, GitTimeout, _credentials, git
+from fleet.github.checkout import PINNED, GitTimeout, _credentials, ensure_commit, git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
@@ -56,8 +56,17 @@ def branch_head(project, row, orcas, heads):
 def unlanded(project, row, orcas, head):
     if not COMMIT.fullmatch(head):
         raise GitHubError("cannot verify branch head")
-    orca = None if row.kind == "remote_branch" else orcas[row.host]
-    code, count = host_git(project, orca, row.host, "rev-list", "--count", f"refs/heads/{project.base_branch}..{head}", "--")
+    remote = row.kind == "remote_branch"
+    orca = None if remote else orcas[row.host]
+    args = ("rev-list", "--count", f"refs/heads/{project.base_branch}..{head}", "--")
+    code, count = host_git(project, orca, row.host, *args)
+    if code and remote:
+        try:
+            if not ensure_commit(project.root, head):
+                raise GitHubError("cannot fetch the remote branch head for the unlanded count")
+        except GitTimeout as error:
+            raise GitHubError("checking the remote branch head timed out") from error
+        code, count = host_git(project, orca, row.host, *args)
     if code or not count.strip().isdigit():
         raise GitHubError(f"cannot count commits outside {project.base_branch}")
     return int(count)

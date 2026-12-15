@@ -225,10 +225,7 @@ class ClosedOwnedTest(LoopCase):
         with open_project(self.project.database) as store:
             store.record_owned(1, "terminal", "mac", "busy")
         with patch("fleet.loop.run.ownership.guarded_close", side_effect=OrcaError("worker identity has a competing claim")):
-            for _ in range(4):
-                self.check()
-                self.clock.now += 900
-        [decision] = DecisionsStore(self.accounts.path).list_decisions()
+            decision = self.decision_after_retries()
         self.assertIn("terminal on mac: worker identity has a competing claim", decision.subject)
         self.assertIn("worktree on mac: terminal cleanup refused", decision.subject)
         self.assertNotIn("unavailable", decision.subject)
@@ -279,10 +276,13 @@ class ClosedOwnedTest(LoopCase):
         self.assertNotIn("pr 2", after.subject)
         self.assertIn("remote_branch task/a: no matching merge proof", after.subject)
 
-    def decision_after_retries(self):
+    def retry_cleanup(self):
         for _ in range(4):
             self.check()
             self.clock.now += 900
+
+    def decision_after_retries(self):
+        self.retry_cleanup()
         [decision] = DecisionsStore(self.accounts.path).list_decisions()
         return decision
 
@@ -364,19 +364,13 @@ class ClosedOwnedTest(LoopCase):
         head = "a" * 40
         self.ticket.update(state_reason="not_planned", pull_request=None)
         self.tracking.branch_heads["task/a"] = head
-        with open_project(self.project.database) as store:
-            store.record_owned(1, "remote_branch", "", "task/a")
-        with patch("fleet.finish.owned.git", side_effect=[(128, "missing object"), *[(0, "2")] * 4]), patch(
+        self.record()
+        with patch("fleet.finish.owned.git", side_effect=[(128, "missing object")] + [(0, "2")] * 4), patch(
             "fleet.github.checkout.git", side_effect=[(128, ""), (0, "")]
         ) as git:
-            for _ in range(4):
-                self.check()
-                self.clock.now += 900
+            self.retry_cleanup()
         self.assertEqual(git.call_args_list[0].args[-3:], ("cat-file", "-e", f"{head}^{{commit}}"))
-        self.assertEqual(
-            git.call_args.args[-6:],
-            ("fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", head),
-        )
+        self.assertEqual(git.call_args.args[-6:], ("fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", head))
         self.assertEqual(self.kinds(), ["remote_branch"])
         self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
 

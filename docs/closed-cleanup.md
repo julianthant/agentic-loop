@@ -6,8 +6,8 @@ even when the issue is outside the sample or has no recorded PR. It logs
 and forgets a closed or merged PR, a branch absent from the remote heads list,
 a local ref confirmed absent on its host, an advisor checkout missing on
 the loop host, a worktree Orca reports missing and a terminal Orca reports
-gone. These checks only change
-the ownership ledger. A linked batch alone never authorizes deletion of task work.
+gone. These checks retire the corresponding ownership records. A linked
+batch alone never authorizes deletion of task work.
 
 For a registered PR missing from the recent sample, Fleet also accepts a
 closed or merged link with the same repository and PR number on the freshly read issue.
@@ -28,4 +28,5 @@ from an unreachable host.
 For a ticket closed as not planned, Fleet counts commits outside the configured
 base branch. `fleet cleanup` lists these heads as `unlanded` with the commit
 count. They stay in place even with `--act` and do not trigger a cleanup
-decision. A failed lookup or count still needs attention.
+decision. Fleet can fetch a missing remote head by commit ID for the count
+without updating refs. A failed lookup, fetch or count still needs attention.

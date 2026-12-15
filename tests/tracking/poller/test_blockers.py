@@ -28,7 +28,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.api.issue_details = lambda _: details
         self.path = root + "/41/dependencies/blocked_by?per_page=100&page=1"
 
-    def check_gates(self, state, blocked):
+    def check_gates(self, state, blocked, *, advance=360):
         if state:
             link = {"number": 3, "state": state, "repository_url": "https://api.github.com/repos/other/project"}
             self.api.serve(self.path, [link], state)
@@ -38,9 +38,16 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.assertEqual(ticket.open_blockers, (3,) if blocked else ())
         self.assertEqual([action.kind for action in decide([ticket], [], self.clock.now)], [] if blocked else ["start"])
         self.assertEqual(reviewable(None, SimpleNamespace(branch="task/x"), False, ticket, info), not blocked)
-        self.clock.now += 3
+        self.clock.now += advance
 
-    def test_first_poll_after_close_or_reopen_updates_both_gates_without_a_ticket_edit(self):
+    def test_cross_repo_blocker_waits_for_the_interval(self):
+        self.check_gates("open", True, advance=357)
+        self.check_gates("closed", True, advance=3)
+        self.assertEqual(sum(path == self.path for path, _ in self.api.rest_calls), 1)
+        self.check_gates("closed", False)
+        self.assertEqual(sum(path == self.path for path, _ in self.api.rest_calls), 2)
+
+    def test_first_due_poll_after_close_or_reopen_updates_both_gates_without_a_ticket_edit(self):
         self.check_gates("open", True)
         self.check_gates("closed", False)
         self.check_gates("open", True)
@@ -106,13 +113,15 @@ class BlockerRefreshTest(unittest.TestCase):
 
         for state, since in (("closed", "02%3A46%3A39Z"), ("open", "02%3A46%3A42Z")):
             with self.subTest(state=state):
-                states[1] = state
+                # The dependency endpoint still reports open.
                 delta = f"/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T{since}"
                 self.github.serve(delta, [blocker | {"state": state, "updated_at": state}], f'"{state}"')
                 self.clock.now += 3
                 self.poller.poll()
                 self.assertEqual(shown(2), [{"number": 1, "state": state.upper(),
                                              "repository": {"nameWithOwner": "sample/first"}}])
+
+        self.assertEqual(sum("/dependencies/" in path for path, _ in self.github.rest_calls), 2)
 
     def test_a_reopened_blocker_first_seen_in_a_delta_refreshes_its_dependent(self):
         full = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
@@ -138,10 +147,11 @@ class BlockerRefreshTest(unittest.TestCase):
 
         self.poller.poll()
         self.assertEqual(shown(2)[0]["state"], "CLOSED")
-        states[1] = "open"
+        # The dependency endpoint still reports closed.
         delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
         self.github.serve(delta, [{"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "reopened"}],
                           '"reopened"')
         self.clock.now += 3
         self.poller.poll()
         self.assertEqual(shown(2), [{"number": 1, "state": "OPEN", "repository": {"nameWithOwner": "sample/first"}}])
+        self.assertEqual(sum("/dependencies/" in path for path, _ in self.github.rest_calls), 2)

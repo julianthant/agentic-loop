@@ -164,3 +164,13 @@ class BatchTest(TestCase):
                 self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
                 self.assertEqual(self.git("ls-tree", "-r", "--name-only", result.head, "a", "b", "c"),
                                  "b/one\nc/two")
+
+    def test_checkout_normalization_preserves_the_committed_crlf_blob(self):
+        (self.root / "legacy").write_bytes(b"original\r\n")
+        self.git("add", "legacy")
+        base = self.commit(".gitattributes", "legacy text eol=lf")
+        member = self.commit("one", "first")
+        result = build_batch(self.root, base, [member])
+        self.assertEqual(result.included, (member,))
+        self.assertEqual(self.git("rev-parse", result.head + ":legacy"), self.git("rev-parse", base + ":legacy"))
+        self.assertEqual(self.git("rev-parse", result.head + "^{tree}"), self.git("rev-parse", member + "^{tree}"))

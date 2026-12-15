@@ -111,6 +111,7 @@ class LandingBatchTest(unittest.TestCase):
                 issue = member["issue"]
                 db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, ?, 'push', ?, ?, '/w', "
                            "0, 'normal', 1, 'mac', 'd', 't', NULL)", (REPO, issue, member["head"], f"task/{issue}"))
+                db.commit()
                 store.record_owned(issue, "pr", "", str(member["pull"]))
                 store.record_owned(issue, "remote_branch", "", f"task/{issue}")
             for number in (21, 22):

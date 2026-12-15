@@ -1,8 +1,8 @@
 import re
-from urllib.parse import quote
 
 from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
+from fleet.github.labels import add_labels, ensure_label
 
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
@@ -268,26 +268,12 @@ def issue_receipt(github, repo, number, marker=None):
         before = comments["pageInfo"]["startCursor"]
 
 
-def ensure_label(github, repo, name):
-    try:
-        github.rest("GET", f"repos/{repo}/labels/{quote(name, safe='')}")
-    except GitHubError:
-        github.rest("POST", f"repos/{repo}/labels", {"name": name, "color": "d73a4a"})
-
-
 def _land_labels(github, repo, number, landed, labels):
-    path = f"repos/{repo}/issues/{number}"
     resumed = landed is None
     if resumed:
-        landed = github.rest("GET", path).get("labels") or []
-    missing = sorted(set(labels) - {label["name"] for label in landed})
-    if not missing:
-        return
-    for name in missing if resumed else ():
-        ensure_label(github, repo, name)
-    reply = github.rest("POST", path + "/labels", {"labels": missing}, response_type=list)
-    if not set(missing) <= {label["name"] for label in reply}:
-        raise GitHubError(f"GitHub did not keep the label on #{number}")
+        landed = github.rest("GET", f"repos/{repo}/issues/{number}").get("labels") or []
+    missing = set(labels) - {label["name"] for label in landed}
+    add_labels(github, repo, number, missing, ensure=resumed)
 
 
 def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):

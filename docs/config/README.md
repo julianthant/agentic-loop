@@ -220,10 +220,25 @@ landing stays serial even with both batch keys set. Without them it does nothing
 | --- | --- |
 | no batch | Cut the eligible members in readiness order if the landing slot is free. |
 | `reserved` | Run member admission. |
-| `admitted` | Build from the pinned heads. Any conflict holds before publishing, and an operator PR's conflict moves the batch to `operator`. |
+| `admitted` | Build from the pinned heads. Any [conflict](#batch-conflicts) is routed before publishing. |
 | `built` | Push `<landing_batch_prefix><generation>-<request hash>`. |
 | `published` | Open one draft PR into `base_branch`. Its body has no closing keywords. |
 | `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. |
+
+#### Batch conflicts
+
+- A ticket that conflicts with the base returns to its coder with the pinned base, member
+  head and conflicting paths. After the resolution, the ticket needs green task CI on the
+  new head. It needs a fresh review unless only `landing_allow_paths` changed.
+- A member that conflicts with an earlier member is deferred. It keeps its round or queue
+  place, and Fleet reconsiders it at the next cut, on the base the earlier member landed on.
+- The remaining members move to a new generation on the same base, in the same order, and
+  are admitted again. If none remain, Fleet frees the slot and publishes nothing.
+- An operator PR that conflicts with the base moves its batch to `operator`.
+
+Routing, deferral and the new cut are saved together, so a restart does not repeat them.
+Both generations keep the evidence under `receipts.conflicts`. A moved base, a changed
+member head or an unclear Git result holds the batch and routes nothing.
 
 The cut pins the base branch and `landing_batch_workflow`. If either setting changes while a
 batch is active, the batch holds with its saved PR and run until the setting is restored.

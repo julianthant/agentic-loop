@@ -134,10 +134,10 @@ class LandingGit:
         if not self.ancestor(expected, self.checked("rev-parse", "FETCH_HEAD")):
             raise GitHubError("landing base moved during fetch")
 
-    def merge_tree(self, reviewed, base):
+    def merge_tree(self, reviewed, base, *, pathless=False):
         code, output = self.run("merge-tree", "--write-tree", "--name-only", "--no-messages", reviewed, base)
         tree, *paths = output.splitlines() or [""]
-        if code not in (0, 1) or not COMMIT.fullmatch(tree) or (code and not any(paths)):
+        if code not in (0, 1) or not COMMIT.fullmatch(tree) or (code and not any(paths) and not pathless):
             raise GitHubError(f"could not preview the landing merge: {output}")
         return tree, tuple(dict.fromkeys(filter(None, paths))) if code else ()
 
@@ -204,7 +204,7 @@ class LandingGit:
                               *scope)
         if any(not re.match(r"^\s*\d+:\s+\S+\s+=\s+\d+:", line) for line in stages.splitlines()):
             return False
-        tree, _ = self.merge_tree(reviewed, base)
+        tree, _ = self.merge_tree(reviewed, base, pathless=True)
         return not self.checked("diff", "--no-ext-diff", "--name-only", tree, head, *scope)
 
     def push(self, prior, head):

@@ -154,6 +154,23 @@ class LandingBatches:
                     return None
             return self.update_batch(current, **changes)
 
+    def split_batch(self, current, states, *, conflicts, notes, request):
+        with self._transaction(immediate=True):
+            found = current["receipts"].get("conflicts", []) + conflicts
+            closed = self.guard_batch(current, states, stage="split", blockers=[],
+                                      receipts=current["receipts"] | {"conflicts": found})
+            if not closed or not self.finish_batch(closed):
+                return False
+            for state in states:
+                if state.issue in notes:
+                    self.enter_landing(state, "landing_retry", base=current["base"], notes=notes[state.issue])
+            removed = {row["head"] for row in conflicts}
+            clean = [member for member in current["members"] if member["head"] not in removed]
+            if clean:
+                batch = self.start_batch(current["repository"], current["base"], clean, request, current["workflow"])
+                self.update_batch(batch, receipts={"conflicts": found})
+            return True
+
     def finish_batch(self, current):
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:

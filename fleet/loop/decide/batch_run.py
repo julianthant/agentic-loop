@@ -1,6 +1,8 @@
 from hashlib import sha256
 from pathlib import Path
 
+from fleet.store.conflicts import CONFLICT_NOTES
+
 
 def branch_name(prefix, batch):
     return f"{prefix}{batch['generation']}-{sha256(batch['request'].encode()).hexdigest()[:12]}"
@@ -26,6 +28,26 @@ def describe(batch):
 def conflict_reason(member, conflict):
     against = "the base" if conflict.against == "base" else "an earlier member"
     return f"{label(member)} conflicts with {against}: " + (", ".join(conflict.paths) or "no paths reported")
+
+
+def split_conflicts(batch, conflicts):
+    members = {member["head"]: member for member in batch["members"]}
+    held, moved = [], []
+    for conflict in conflicts:
+        member = members[conflict.head]
+        group = held if member["issue"] is None and conflict.against == "base" else moved
+        group.append((member, conflict))
+    return held, moved
+
+
+def conflict_evidence(batch, member, conflict):
+    return dict(issue=member["issue"], pull=member["pull"], head=conflict.head, base=batch["base"],
+                against=conflict.against, paths=list(conflict.paths))
+
+
+def coder_notes(batch, conflict):
+    paths = conflict.paths or ("Git reported a conflict without naming paths.",)
+    return "\n".join((f"{CONFLICT_NOTES}{batch['base']} into task head {conflict.head} and resolve:", *paths))
 
 
 def identity(pull):

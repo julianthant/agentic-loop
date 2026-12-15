@@ -224,7 +224,8 @@ landing stays serial even with both batch keys set. Without them it does nothing
 | `admitted` | Build from the pinned heads. Any [conflict](#batch-conflicts) is routed before publishing. |
 | `built` | Push `<landing_batch_prefix><generation>-<request hash>`. |
 | `published` | Open one draft PR into `base_branch`. Its body has no closing keywords. |
-| `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. |
+| `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. A [red run](#red-batches) splits the batch or returns its only member. |
+| `returned`, `operator` | Start the next saved half. With none left, `returned` frees the slot and `operator` waits. |
 
 #### Batch conflicts
 
@@ -237,7 +238,8 @@ landing stays serial even with both batch keys set. Without them it does nothing
   without landing it does not end the wait. A new head on the deferred member does.
 - Members that share a commit are cut one at a time, so each ticket gets its own outcome.
 - The remaining members move to a new generation on the same base, in the same order, and
-  are admitted again. If none remain, Fleet frees the slot and publishes nothing.
+  are admitted again. If none remain, Fleet publishes nothing and starts the next
+  [saved half](#red-batches), or frees the slot.
 - An operator PR that conflicts with the base moves its batch to `operator`. When other
   members are routed in the same step, that PR leaves the batch instead and
   `fleet landing status` lists it under `returned` until it is added again.
@@ -253,6 +255,49 @@ Fleet opens the PR only while the remote batch branch still points at `built_hea
 
 A run counts only when its repository, PR, base, branch, head, `pull_request` event and
 workflow all match. Fleet never enables auto-merge.
+
+#### Red batches
+
+A run is red when a job of its newest attempt failed in a check step or timed out after its
+checks began. Right before any split, return, operator hold, repair record or rerun, and after all
+log reads, Fleet confirms the base, every member's remote head, the required checks, the saved batch
+run and every failed run. It reads the checks and runs from GitHub again and compares the runs with
+the latest repository poll. Anything moved, newer or unavailable holds the batch, and so does a failed
+poll or a passing required check whose run started again.
+A red batch run follows these rules whatever state its extra proofs are in, and Fleet dispatches no
+proof for it. It also dispatches none while the saved attempt is missing, older or reads differently
+after it finished, or while a new pull request run is due for PR metadata. A red extra proof alone
+holds the batch.
+A failed required check from another pull request workflow follows the same rules at `tested`,
+even while GitHub reports the PR as blocked.
+
+Fleet acts only when no required check is still running and every failed or cancelled one
+matches a current, completed red run and its own linked job there. A passing one needs a current
+passed run, or its own passed job from that run and head when another job turned that run red.
+Every failed job behind a failed check needs named, completed failed steps or a proven timeout.
+One gap holds the whole batch: no split, return, repair record or rerun.
+
+- With two or more members, Fleet splits the batch into two halves in the same order. The
+  left half is the larger one when the count is odd. Both halves are saved with the old generation
+  and the slot passes straight to the left half. The right half waits in `pending_halves` and is
+  rebuilt on the latest base once the left half has landed or returned its members. A red half
+  splits again. A waiting member that no longer qualifies goes back to the queue.
+- A ticket alone in a red batch returns to its landing coder with the failed jobs, their
+  errors, the batch head and its own head. It counts as one CI or landing round, and a changed patch
+  needs CI and review again. If the base fails the same jobs, the ticket waits on the base and
+  no round is counted.
+- An operator PR alone in a red batch moves to `operator`. If halves are waiting, they
+  continue and `fleet landing status` lists the PR under `returned` until it is added again.
+- When every failed job stopped at runner setup, checkout or a setup action, Fleet reruns
+  the failed jobs once for that commit, also across generations. A lost reply uses the rerun.
+  `allow_ci_rerun = false` turns this off.
+- When the validation step of `PR metadata` failed and no other check did, correct the batch
+  PR's title or body. The batch keeps its members and waits for a new pull request run, even if
+  other jobs were proven to stop at setup. A rerun of the old run does not count.
+
+Any other result holds the batch with its members: cancelled or stale runs, missing jobs,
+and failures without a named job and check step. Rerun or resolve the run on GitHub and Fleet reads the new
+attempt.
 
 At `tested`, Fleet reads back readiness before retrying a draft and repeats member
 admission. It checks the ordered parents, branch heads, required PR checks and saved run

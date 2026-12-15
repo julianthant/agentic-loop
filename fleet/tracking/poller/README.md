@@ -27,6 +27,7 @@ Per-commit run lists share a cache of 128 commits per repository. Empty and acti
 expire after three seconds. Resuming a CI error report rechecks unfinished lists immediately.
 A nonempty list of completed runs with conclusions stays usable at its original age until
 eviction, restart or a newer repository poll showing a new workflow, attempt or changed result.
+Such a poll also ends reuse inside the three seconds. `refresh=True` always reads GitHub again.
 
 `status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
 GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. Each

@@ -13,20 +13,16 @@ from .quota import BudgetReached, PollUnavailable
 
 
 def reusable_runs(sample, sha, recent, now, interval):
+    if recent.last_good_at is not None and recent.last_good_at > sample.last_good_at:
+        fields = ("run_attempt", "status", "conclusion")
+        for key, row in recent.data.items():
+            cached = sample.data.get(key)
+            if row.get("head_sha") == sha and (not cached or any(row.get(field) != cached.get(field) for field in fields)):
+                return False
     if 0 <= now - sample.last_good_at < interval:
         return True
-    if not sample.data or not all(row.get("status") == "completed" and row.get("conclusion")
-                                  for row in sample.data.values()):
-        return False
-    if recent.last_good_at is None or recent.last_good_at <= sample.last_good_at:
-        return True
-    fields = ("run_attempt", "status", "conclusion")
-    for key, row in recent.data.items():
-        if row.get("head_sha") == sha:
-            cached = sample.data.get(key)
-            if not cached or any(row.get(field) != cached.get(field) for field in fields):
-                return False
-    return True
+    return bool(sample.data) and all(row.get("status") == "completed" and row.get("conclusion")
+                                     for row in sample.data.values())
 
 
 class RestError(PollUnavailable):

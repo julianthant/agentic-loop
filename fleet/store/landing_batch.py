@@ -184,20 +184,22 @@ class LandingBatches:
             found = {"conflicts": current["receipts"].get("conflicts", []) + conflicts}
             if failures:
                 found["operator_failures"] = current["receipts"].get("operator_failures", {}) | failures
-            closed = self.guard_batch(current, states, stage="split", blockers=[],
+            removed = {row["head"] for row in conflicts}
+            clean = [member for member in current["members"] if member["head"] not in removed]
+            pending = current["pending_halves"]
+            waiting = pending and not clean
+            closed = self.guard_batch(current, states, stage="returned" if waiting else "split", blockers=[],
                                       receipts=current["receipts"] | found)
-            if not closed or not self.finish_batch(closed):
+            if not closed or not waiting and not self.finish_batch(closed):
                 return False
             for state in states:
                 if state.issue in notes:
                     self.enter_landing(state, "landing_retry", base=current["base"], notes=notes[state.issue])
                     self._connection.execute("INSERT INTO batch_resolutions VALUES (?, ?, ?, ?)",
                                              (*state.key, current["base"], state.head_sha))
-            removed = {row["head"] for row in conflicts}
-            clean = [member for member in current["members"] if member["head"] not in removed]
             if clean:
                 batch = self.start_batch(current["repository"], current["base"], clean, request, current["workflow"])
-                self.update_batch(batch, receipts=found)
+                self.update_batch(batch, receipts=found, pending_halves=pending)
             return True
 
     def batch_conflicts(self, repo, member):
@@ -216,8 +218,52 @@ class LandingBatches:
         with self._transaction(immediate=True):
             if current["operation"] or not self.finish_batch(current, record_cleanup=True):
                 return
-            if not self.start_batch(current["repository"], base, current["members"], request, current["workflow"]):
-                raise StoreError("Could not reserve the same batch on the new base")
+            self._succeed(current, base, current["members"], current["pending_halves"], request)
+
+    def _succeed(self, current, base, members, pending, request):
+        batch = self.start_batch(current["repository"], base, members, request, current["workflow"])
+        if not batch:
+            raise StoreError("Could not reserve the next batch generation")
+        if pending:
+            self.update_batch(batch, pending_halves=pending)
+
+    def halve_batch(self, current, states, *, halves, failure, request):
+        with self._transaction(immediate=True):
+            left, right = halves
+            pending = [right, *current["pending_halves"]]
+            closed = self.guard_batch(current, states, stage="split", blockers=[], pending_halves=[left, *pending],
+                                      receipts=current["receipts"] | {"failure": failure})
+            if not closed or not self.finish_batch(closed, record_cleanup=True):
+                return False
+            self._succeed(current, current["base"], left, pending, request)
+            return True
+
+    def next_half(self, current, base, members, pending, request):
+        with self._transaction(immediate=True):
+            if current["operation"] or not self.finish_batch(current, record_cleanup=True):
+                return False
+            if members:
+                self._succeed(current, base, members, pending, request)
+            return True
+
+    def return_member(self, current, states, *, failure, notes, evidence, blocked):
+        """End the ticket's landing round once. Its saved halves stay with the batch."""
+        with self._transaction(immediate=True):
+            closed = self.guard_batch(current, states, stage="returned", blockers=[],
+                                      receipts=current["receipts"] | {"failure": failure})
+            if not closed:
+                return False
+            [state] = states
+            self.enter_landing(state, "push", base=current["base"])
+            if not self.settle_landing(self.ticket_round(*state.key), "landing_retry", notes=notes, failure=evidence,
+                                       blocked=blocked):
+                raise StoreError("Could not return the ticket to its landing coder")
+            return True
+
+    def batch_rerun(self, repo, head):
+        return bool(self._connection.execute(
+            "SELECT 1 FROM landing_batches WHERE json_extract(snapshot, '$.repository') = ? "
+            "AND json_extract(progress, '$.receipts.rerun.head') = ?", (repo, head)).fetchone())
 
     def finish_batch(self, current, *, record_cleanup=False):
         with self._transaction(immediate=True):

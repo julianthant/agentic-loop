@@ -30,9 +30,9 @@ _PROMPTS = {
         ("Review hooks", "Trust all and continue", r"Continue without trusting \(hooks won't run\)"),
         r"Press enter to confirm or esc to go back",
     ), (
-        r"Folder access [~/…].*?"
+        r"Folder access [/~…].*?"
         r"(?: Note: You['’]re in a subdirectory of a Git project\."
-        r" Trusting will apply to the repository root: [~/…].*?)?"
+        r" Trusting will apply to the repository root: [/~…].*?)?"
         r" Trust this folder\? Codex can read, edit, and run files here, subject to your permission settings\.",
         ("Trust and continue", "Back to Agent Command Center"),
         r"enter continue · esc back · ⌃c quit",

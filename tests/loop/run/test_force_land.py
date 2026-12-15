@@ -48,3 +48,11 @@ class ForceLandTest(LandingCase):
         with open_project(self.project.database) as store:
             self.assertIsNone(store.ticket_round(REPO, 1))
             self.assertEqual(store.landing_slot(), [])
+
+    def test_batch_reservation_excludes_force_land_even_for_its_own_member(self):
+        with open_project(self.project.database) as store:
+            batch = store.start_batch(REPO, self.base, [{"issue": 1, "head": self.reviewed}], "cut")
+            with self.assertRaisesRegex(RuntimeError, "landing slot"):
+                self.force()
+            self.assertEqual(store.landing_batch(), batch)
+        self.assertEqual(self.writes, [])

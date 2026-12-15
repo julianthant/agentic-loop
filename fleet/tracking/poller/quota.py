@@ -42,7 +42,7 @@ class Quota:
         self._retry_at = 0
         self._lock = Lock()
 
-    def _budget(self, name, now):
+    def _budget(self, name, now, *, card=False):
         calls, counts, sources = self._calls[name], self._counts[name], self._sources[name]
         while calls and calls[0][0] <= now - 3600:
             _, cost, source, issue = calls.popleft()
@@ -63,7 +63,7 @@ class Quota:
         if reset_at is not None and reset_at <= now:
             remaining = reset_at = None
         available = self._limits[name] - points
-        reserve = RESERVES[name]
+        reserve = RESERVES[name] + (self._floor if card else 0)
         retry_at = self._retry_at if self._retry_at > now else 0
         if available < reserve:
             needed = reserve - available
@@ -102,11 +102,11 @@ class Quota:
             budgets["rest"]["issue_reads_last_hour"] = {"by_caller": dict(callers), "by_issue": dict(issues)}
             return budgets
 
-    def request(self, name, source, read, *, issue=None):
+    def request(self, name, source, read, *, issue=None, caller=None):
         reserve = RESERVES[name]
         with self._lock:
             now = self._clock()
-            budget = self._budget(name, now)
+            budget = self._budget(name, now, card=source == "card_field" or caller == "card")
             if budget["retry_at"] is not None or budget["available"] < reserve:
                 raise BudgetReached(name, budget["retry_at"])
             self._in_flight[name] += reserve

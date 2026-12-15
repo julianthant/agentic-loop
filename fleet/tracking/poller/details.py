@@ -167,13 +167,14 @@ class IssueDetails:
             blockers.append(link)
         return blockers, missing
 
-    def read(self, row, reads):
+    def read(self, row, reads, caller):
         id_ = row["node_id"]
-        source = "issue_on_demand"
+        source = ("issue_on_demand", caller)
         return self._details(id_, self._batch([id_], source)[0], source) | reads.issue_links(row)
 
     def _request(self, query, variables, source):
-        reply = self._quota.request("graphql", source, lambda: self._transport.graphql(query, variables))
+        name, caller = source if isinstance(source, tuple) else (source, None)
+        reply = self._quota.request("graphql", name, lambda: self._transport.graphql(query, variables), caller=caller)
         if reply.status != 200 or not isinstance(reply.data, dict):
             raise PollUnavailable(f"GitHub GraphQL returned HTTP {reply.status} or invalid data")
         return reply.data

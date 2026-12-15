@@ -160,7 +160,7 @@ class Poller:
     def issue(self, repository, number, *, caller="issues"):
         project = self._projects[repository]
         row = project.demand.issue(number, caller=caller)
-        return (row, project.details.read(row, project.demand)) if row is not None else None
+        return (row, project.details.read(row, project.demand, caller)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):
         project = self._projects[repository]

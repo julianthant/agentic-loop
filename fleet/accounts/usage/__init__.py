@@ -98,6 +98,9 @@ def check_accounts(store, machine, *, read_host=None, now=None, clock=None):
         except (OSError, UnicodeError, OrcaError) as error:
             reading, failure = None, Unreachable(clock(), _failure_kind(error))
         probed_at = failure.observed_at if failure else clock()
+        backoffs.append((f"usage_probe:{host}", partial(_probe_result, probed_at, failure)))
+        if failure and failure.kind == "timeout":
+            continue
         probed = [key for agent in due for key in groups[host, agent]]
         backoffs.append((kind, partial(_settle, probed, partial(_transport_outage, failure is not None, probed), now, probed_at)))
         for agent in due:
@@ -111,14 +114,20 @@ def check_accounts(store, machine, *, read_host=None, now=None, clock=None):
     store.record_pass(found, now=now, roster=configured, backoffs=backoffs)
 
 
+def _probe_result(at, failure, prior, _accepted, _holds):
+    return {"checked_at": at, "failure": failure.kind if failure else None,
+            "last_good_at": prior.get("last_good_at") if failure else at}
+
+
 def _waiting(store, kind, now):
     held = store.check_state(kind)["result"] or {}
     return bool(held.get("failures")) and now < held["until"]
 
 
 def _failure_kind(error):
-    timed_out = isinstance(error, TimeoutError) or _TRANSPORT_TIMEOUT.search(str(error))
-    return network_kind(str(error)) or ("timeout" if timed_out else UNREACHABLE)
+    if isinstance(error, TimeoutError) or _TRANSPORT_TIMEOUT.search(str(error)):
+        return "timeout"
+    return network_kind(str(error)) or UNREACHABLE
 
 
 def _transport_outage(failed, keys, accepted):

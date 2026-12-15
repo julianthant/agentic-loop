@@ -57,6 +57,21 @@ class LandingWithoutCITest(LandingCase):
         self.assertIn("no CI run", flag["reason"])
         self.assertIn(self.head[:10], flag["reason"])
 
+    def test_missing_ci_stays_visible_during_refresh_until_a_run_arrives(self):
+        state = self.ticket()
+        self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS + 1
+        self.check()
+        during = []
+
+        def refresh(repo, sha):
+            during.extend(landing.flags(self.loop, self.project, [state]))
+            return {101: run(sha, status="queued", conclusion=None)}
+
+        self.tracking.commit_runs = refresh
+        self.check()
+        self.assertTrue(any("no CI run" in flag["reason"] for flag in during))
+        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])
+
     def test_active_ci_does_not_raise_a_missing_run_decision(self):
         self.runs(run(self.head, status="in_progress", conclusion=None))
         self.clock.now += rounds.IDLE_ROUND_SECONDS + 1

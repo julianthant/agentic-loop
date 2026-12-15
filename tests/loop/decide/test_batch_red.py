@@ -1,10 +1,15 @@
 from unittest import TestCase
 
-from fleet.loop.decide.batch_red import classify, halves
+from fleet.loop.decide import batch_red
+from fleet.loop.decide.batch_red import halves
 
 RUN = {"id": 201, "attempt": 1, "head": "a" * 40, "conclusion": "failure"}
 SETUP = {"name": "Set up job", "status": "completed", "conclusion": "success"}
 TESTS = {"name": "Run tests", "status": "completed", "conclusion": "failure"}
+
+
+def classify(run, jobs):
+    return batch_red.classify(run, jobs, "PR metadata")
 
 
 def job(*steps, **fields):
@@ -39,6 +44,30 @@ class ClassifyTest(TestCase):
         for conclusion in ("cancelled", "stale", "action_required", None):
             with self.subTest(conclusion=conclusion):
                 self.assertEqual(classify(RUN | {"conclusion": conclusion}, [red]), "unclear")
+
+    def test_unidentified_steps_never_prove_a_check(self):
+        for step in ({}, {"status": "completed", "conclusion": "failure"}, TESTS | {"name": None}, TESTS | {"name": " "},
+                     TESTS | {"status": None}):
+            for conclusion in ("failure", "timed_out"):
+                with self.subTest(step=step, conclusion=conclusion):
+                    self.assertEqual(classify(RUN, [job(SETUP, step, conclusion=conclusion)]), "unclear")
+        waiting = {"name": "Run tests", "status": "queued", "conclusion": None}
+        self.assertEqual(classify(RUN, [job(SETUP, waiting, conclusion="timed_out")]), "unclear")
+        self.assertEqual(classify(RUN, [job(SETUP, waiting | {"status": "in_progress"}, conclusion="timed_out")]), "check")
+
+    def test_metadata_needs_a_current_failed_validation_step(self):
+        metadata = job(SETUP, TESTS, name="PR metadata")
+        passed = job(SETUP, name="web", conclusion="success")
+        checkout = metadata | {"steps": [SETUP | {"name": "Run actions/checkout@v7", "conclusion": "failure"}]}
+        self.assertEqual(classify(RUN, [metadata, passed]), "metadata")
+        self.assertEqual(classify(RUN, [checkout, passed]), "infrastructure")
+        self.assertEqual(classify(RUN, [metadata, job(SETUP, TESTS)]), "check")
+        for jobs in ([metadata | {"run_attempt": 2}], [metadata | {"head_sha": "b" * 40}], [metadata | {"steps": []}],
+                     [metadata, passed | {"run_attempt": 2}], [metadata, job(SETUP, name="web", conclusion="cancelled")]):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(classify(RUN, jobs), "unclear")
+        retried = RUN | {"attempt": 2}
+        self.assertEqual(classify(retried, [metadata | {"run_attempt": 2}, passed]), "metadata")
 
 
 class HalvesTest(TestCase):

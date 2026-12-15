@@ -254,19 +254,58 @@ class BatchRedTest(BatchLandingCase):
         self.assertEqual({state.state for state in self.store.ticket_rounds(REPO).values()}, {"push"})
         self.reruns.assert_not_called()
 
-    def test_red_required_check_from_another_workflow_is_isolated_before_the_merge(self):
+    def test_metadata_job_that_failed_at_checkout_is_rerun_without_a_repair(self):
+        batch = self.publish()
+        held = self.redden(batch, 201, *NO_RUNNER, job={"name": "PR metadata"})
+        self.reruns.assert_called_once_with(REPO, 201)
+        self.assertNotIn("metadata_runs", held["receipts"])
+        self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=2)
+        self.step("checking")
+        self.step("tested")
+
+    def test_stale_metadata_failure_records_no_repair(self):
+        held = self.redden(self.publish(), 201, job={"name": "PR metadata", "run_attempt": 2})
+        self.assertEqual(held["blockers"], ["Batch run 201 attempt 1 ended with failure."])
+        self.assertNotIn("metadata_runs", held["receipts"])
+        self.reruns.assert_not_called()
+
+    def required_failure(self, *steps, state="BLOCKED", job=None):
         batch = self.publish()
         self.tracking.workflow_runs["201"] = self.batch_run(batch)
         self.step("checking")
         self.step("tested")
-        self.batch_pulls[0].update(isDraft=False, mergeable="MERGEABLE", mergeStateStatus="CLEAN", baseRefOid=self.base)
+        self.batch_pulls[0].update(isDraft=False, mergeable="MERGEABLE", mergeStateStatus=state, baseRefOid=self.base)
         other = self.batch_run(batch, 202, conclusion="failure", path=".github/workflows/other.yml")
         self.tracking.workflow_runs["202"] = other
-        self.job_rows[202] = [self.job(other)]
+        self.job_rows[202] = [self.job(other, *steps, **job or {})]
         rows = [{"name": "checks", "bucket": "fail", "link": "/actions/runs/202/job/1"}]
         with (patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, rows)),
               patch("fleet.github.landing.LandingPulls.required_contexts", return_value={"checks"}),
               patch("fleet.github.landing.LandingPulls.cli") as cli):
-            self.assertEqual(self.step()["stage"], "returned")
+            found = self.step()
             cli.assert_not_called()
-        self.assertEqual(self.store.ticket_round(REPO, 1).state, "landing_retry")
+        return found
+
+    def test_red_required_check_is_isolated_before_the_merge(self):
+        for state in ("BLOCKED", "CLEAN"):
+            with self.subTest(state=state):
+                self.assertEqual(self.required_failure(state=state)["stage"], "returned")
+                self.assertEqual(self.store.ticket_round(REPO, 1).state, "landing_retry")
+                self.assertIsNone(self.step())
+                with self.store._connection as db:
+                    db.execute("UPDATE tickets SET state = 'push', notes = NULL, failure = NULL WHERE issue = 1")
+
+    def test_required_setup_failure_behind_a_blocked_pull_is_rerun(self):
+        held = self.required_failure(*NO_RUNNER)
+        self.assertEqual((held["stage"], held["receipts"]["rerun"]["run"]), ("tested", 202))
+        self.reruns.assert_called_once_with(REPO, 202)
+
+    def test_required_metadata_failure_behind_a_blocked_pull_records_the_repair(self):
+        held = self.required_failure(job={"name": "PR metadata"})
+        self.assertEqual((held["stage"], held["receipts"]["metadata_runs"]), ("tested", [202]))
+        self.reruns.assert_not_called()
+
+    def test_blocked_pull_without_a_red_check_stays_held(self):
+        with patch("fleet.loop.run.batch_landing.red_runs", return_value=[]):
+            held = self.required_failure()
+        self.assertEqual((held["stage"], held["blockers"]), ("tested", ["The batch pull is not mergeable."]))

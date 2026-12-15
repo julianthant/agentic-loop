@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { actionToast, readReply, unreachable, type ActionToast, type Reply } from './action.ts'
 import { readRunner } from './health.ts'
 import { apply, emptyStore, type Store } from './model.ts'
 import { sampleMeta, type ProjectInfo, type SampleMeta } from './panels.ts'
@@ -9,6 +10,7 @@ export type Feed = {
   projects: string[]; info: Record<string, ProjectInfo>; store: Store; leases: Record<string, LiveLease[]>; live: boolean
   error: string | null; errors: Record<string, string>; samples: Record<string, Record<string, SampleMeta>>
   check: (kind: 'loop') => Promise<void>
+  toast: ActionToast | null; dismissToast: () => void
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -20,7 +22,7 @@ const get = async (path: string) => {
 const sampleData = (body: unknown) => (body as { data?: unknown }).data
 
 export function useFeed(): Feed {
-  const [feed, setFeed] = useState<Omit<Feed, 'check'>>({ projects: [], info: {}, store: emptyStore, leases: {}, live: false, error: null, errors: {}, samples: {} })
+  const [feed, setFeed] = useState<Omit<Feed, 'check' | 'toast' | 'dismissToast'>>({ projects: [], info: {}, store: emptyStore, leases: {}, live: false, error: null, errors: {}, samples: {} })
   useEffect(() => {
     let closed = false
     const patch = (name: string, repo: string | null, data: unknown, number?: number) =>
@@ -92,18 +94,29 @@ export function useFeed(): Feed {
       stopStream()
     }
   }, [])
+  const [toast, setToast] = useState<ActionToast | null>(null)
+  const dismissToast = useCallback(() => setToast((last) => actionToast(last, { type: 'dismissed' })), [])
   const check = useCallback(async (kind: 'loop') => {
+    const path = `${kind}/check`
+    let reply: Reply
     try {
-      const reply = await fetch(`/api/${kind}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      const body = (await reply.json()) as { error?: string }
-      if (!reply.ok) throw new Error(body.error ?? `${kind}/check answered ${reply.status}`)
-      setFeed((last) => {
-        const { [kind]: _, ...errors } = last.errors
-        return { ...last, errors, store: apply(last.store, kind, null, body) }
-      })
+      const answer = await fetch(`/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      reply = readReply(path, answer.status, answer.headers.get('content-type') ?? '', await answer.text())
     } catch (e) {
-      setFeed((last) => ({ ...last, errors: { ...last.errors, [kind]: message(e) } }))
+      reply = { ok: false, failure: unreachable(path, e) }
     }
+    if (!reply.ok) {
+      const { failure } = reply
+      console.warn(failure.detail)
+      setToast((last) => actionToast(last, { type: 'failed', failure, at: Date.now() }))
+      return
+    }
+    const { body } = reply
+    setToast((last) => actionToast(last, { type: 'succeeded' }))
+    setFeed((last) => {
+      const { [kind]: _, ...errors } = last.errors
+      return { ...last, errors, store: apply(last.store, kind, null, body) }
+    })
   }, [])
-  return { ...feed, check }
+  return { ...feed, check, toast, dismissToast }
 }

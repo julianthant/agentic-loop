@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import { BUCKETS, type ActiveView, type Bucket, type Entry } from '../lib/active.ts'
 import { headlineOf } from '../lib/attention.ts'
-import type { Kind, Model } from '../lib/roadmap.ts'
+import type { Model } from '../lib/roadmap.ts'
 import { TicketButton } from './details.tsx'
-import { Empty, Mark, Panel, cn } from './ui.tsx'
+import { Empty, Panel, cn } from './ui.tsx'
 
 const attentionNote = (label: string) => (label === 'Needs you' ? '' : label)
-const MARK: Record<Bucket, Kind> = { Todo: 'ready', Blocked: 'blk', Waiting: 'wait', Held: 'held' }
 
 function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; label: string; detailed?: boolean }) {
   if (!entries.length) return <Empty>No {label} tickets.</Empty>
@@ -21,18 +20,16 @@ function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; 
 
 export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
   const [open, setOpen] = useState<Bucket | null>(null)
+  const item = 'inline-flex min-h-8 items-center gap-1.5 pointer-coarse:min-h-11'
   return (
     <div className="grid gap-3">
-      <ul aria-label="Counts" className="grid grid-cols-2 rounded-xl border bg-card sm:flex sm:flex-wrap sm:divide-x">
-        <li className="flex items-center gap-2 px-4 py-2.5">
-          <Mark kind="run" /><b className="text-lg font-bold tabular-nums">{view.active}</b><span className="text-[13px] text-muted-foreground">active</span>
-        </li>
+      <ul aria-label="Counts" className="flex flex-wrap items-center gap-x-5 text-[13px] leading-5 text-muted-foreground tabular-nums">
+        <li className={item}><span aria-hidden className="size-2 rounded-full bg-run" /><b className="font-semibold text-foreground">{view.active}</b>active</li>
         {BUCKETS.map((bucket) => (
           <li key={bucket}>
             <button type="button" aria-expanded={open === bucket} aria-controls="status-list" onClick={() => setOpen(open === bucket ? null : bucket)}
-              className={cn('flex w-full items-center gap-2 px-4 py-2.5 transition-colors hover:bg-accent/50', open === bucket && 'bg-accent')}>
-              <Mark kind={MARK[bucket]} /><b className="text-lg font-bold tabular-nums">{view.counts[bucket].length}</b>
-              <span className="text-[13px] text-muted-foreground">{bucket.toLowerCase()}</span>
+              className={cn(item, 'border-y-2 border-transparent transition-colors hover:text-foreground', open === bucket && 'border-b-foreground text-foreground')}>
+              <b className="font-semibold text-foreground">{view.counts[bucket].length}</b>{bucket.toLowerCase()}
             </button>
           </li>
         ))}
@@ -50,8 +47,8 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel sub id="h-you" title="Needs attention" meta="Open worker questions and tickets waiting on the operator">
-      <Entries m={m} entries={view.needsYou} label="Needs attention" detailed />
+    <Panel sub id="h-you" title="Needs action" meta="Worker questions and tickets waiting on the operator">
+      <Entries m={m} entries={view.needsYou} label="Needs action" detailed />
     </Panel>
   )
 }

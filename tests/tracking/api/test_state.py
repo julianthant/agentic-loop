@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from fleet.config.project import ConfigError
 from fleet.loop.mail.registration import register
 from fleet.loop.run.questions import mail_job
 from fleet.orca.fake import FakeOrca
@@ -122,3 +123,58 @@ class OrchestratorStatusTest(TestCase):
         self.assertEqual(self.tracking.waiting(repo), {
             7: {"questions": [{"id": "new", "text": None}], "question_hold": False},
         })
+
+
+class TicketContractTest(TestCase):
+    setUp = test_api.TrackingHTTPTest.setUp
+    request = test_api.TrackingHTTPTest.request
+
+    def serve(self, *, stale=(), parent_repository="team/project"):
+        sources = self.poller.snapshot
+        parent = {"number": 1, "state": "OPEN", "repository": {"nameWithOwner": parent_repository}}
+        rows = {7: {"number": 7, "state": "open", "title": "One", "type": {"name": "Task"},
+                    "body": "Summary:\n- One thing works.\n"},
+                1: {"number": 1, "state": "open", "title": "All", "type": {"name": "Feature"}, "body": ""}}
+        links = {"cards": [{"id": "card", "status": {"name": "Todo"}}], "sub_issues": [], "blocked_by": [],
+                 "pull_requests": []}
+
+        def snapshot(repository):
+            sample = sources(repository)
+            sample["issues"]["data"] = rows
+            sample["issue_details"]["data"] = {7: links | {"parent": parent}, 1: links | {"parent": None}}
+            for name in stale:
+                sample[name]["stale"] = True
+            return sample
+
+        self.enterContext(patch.object(self.poller, "snapshot", snapshot))
+        return self.enterContext(patch.object(self.poller, "issue", side_effect=AssertionError("no GitHub read")))
+
+    def contracts(self):
+        listed = self.request("/api/issues?repo=team/project")[1]["data"]
+        return next(row for row in listed if row["number"] == 7), self.tracking.issue("team/project", 7)["data"]
+
+    def test_list_and_individual_reads_return_the_same_contract_without_a_github_read(self):
+        for repository in ("team/project", "team/other"):
+            with self.subTest(parent=repository):
+                live = self.serve(parent_repository=repository)
+                with patch.object(self.tracking.cards, "usable", return_value=True):
+                    listed, single = self.contracts()
+                self.assertEqual(listed["contract"], single["contract"])
+                self.assertEqual(single["contract"]["summary"], ["One thing works."])
+                self.assertEqual(single["contract"]["parent"], {"status": "ok", "issue": f"{repository}#1"})
+                self.assertIn("Gate", {item["field"] for item in single["contract"]["findings"]})
+                self.assertEqual((listed["state"], listed["card"]["status"]), ("open", {"name": "Todo"}))
+                live.assert_not_called()
+
+    def test_stale_samples_are_inconclusive_on_both_reads(self):
+        self.serve(stale=("issue_details",))
+        with patch.object(self.tracking.cards, "usable", return_value=True):
+            for row in self.contracts():
+                self.assertEqual((row["contract"]["status"], row["contract"]["stale"]), ("inconclusive", ["issue_details"]))
+
+    def test_unreadable_machine_tiers_do_not_break_the_issue_list(self):
+        self.serve()
+        with patch("fleet.tracking.api.ticket_contract.load_machine", side_effect=ConfigError("bad")):
+            status, issues = self.request("/api/issues?repo=team/project")
+        self.assertEqual(status, 200)
+        self.assertIn("tiers", next(row for row in issues["data"] if row["number"] == 7)["contract"]["stale"])

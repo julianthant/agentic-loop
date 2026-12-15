@@ -251,6 +251,52 @@ class TicketCommandTest(unittest.TestCase):
                 self.assertEqual(gh.labels, after | {"tier:normal", "kind:backend"})
 
 
+class TicketAuditTest(unittest.TestCase):
+    def invoke(self, *args, sample):
+        out, err, reads = io.StringIO(), io.StringIO(), []
+
+        def tracking(route, **query):
+            reads.append((route, query))
+            return sample if route == "issues" else TRACKING[route]
+
+        with (patch("fleet.cli.ticket.tracking", tracking),
+              patch("fleet.cli.ticket.load_project", lambda _: {"repository": "team/project"}),
+              patch("fleet.cli.ticket.GitHub", side_effect=AssertionError("the audit writes nothing")),
+              redirect_stdout(out), redirect_stderr(err)):
+            code = main(["ticket", "--audit", *args])
+        return code, out.getvalue(), err.getvalue(), reads
+
+    def sample(self, **changes):
+        contract = {"record": "task", "status": "review", "protected": [], "findings": [
+            {"field": "Gate", "code": "missing", "message": "missing", "scope": "active", "conclusive": True}]}
+        return {"data": [{"number": 7, "title": "One", "state": "open", "card": None, "contract": contract}],
+                "stale": False, "age_seconds": 1, "error": None} | changes
+
+    def test_audit_reports_by_issue_and_field_from_one_list_read(self):
+        for args in ((), ("--project", "project")):
+            code, out, err, reads = self.invoke(*args, sample=self.sample())
+            self.assertEqual((code, err), (0, ""))
+            report = json.loads(out)
+            self.assertEqual((report["repository"], report["needs_review"]), ("team/project", ["team/project#7"]))
+            self.assertEqual(report["active"][0]["findings"][0]["field"], "Gate")
+            self.assertEqual(reads, [("projects", {}), ("issues", {"repo": "team/project"})])
+
+    def test_audit_marks_a_stale_list_and_refuses_an_unusable_one(self):
+        code, out, _, _ = self.invoke(sample=self.sample(stale=True))
+        self.assertEqual((code, json.loads(out)["stale"]), (0, True))
+        for sample, message in ((self.sample(data=None), "issues are not available"),
+                                (self.sample(data=[{"number": 7}]), "restart fleet serve")):
+            code, out, err, _ = self.invoke(sample=sample)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(message, err)
+
+    def test_audit_refuses_options_that_belong_to_writes(self):
+        for args in (("--issue", "7"), ("--blocker", "3"), ("--reason", "done")):
+            code, out, err, reads = self.invoke(*args, sample=self.sample())
+            self.assertEqual((code, out, reads), (1, "", []))
+            self.assertIn("--audit takes only --project", err)
+
+
 class RacingLabels(FakeGh):
     def __init__(self, before, after, **kwargs):
         super().__init__(**kwargs)

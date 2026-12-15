@@ -9,6 +9,7 @@ from tests.cli import test_handoff
 
 class HandoffWorktreeDriftTest(unittest.TestCase):
     setUp = controls.ControlsTest.setUp
+    allow_successor = controls.ControlsTest.allow_successor
     orca_at = controls.ControlsTest.orca_at
     read_usage = controls.ControlsTest.read_usage
     fleet = controls.ControlsTest.fleet
@@ -18,6 +19,7 @@ class HandoffWorktreeDriftTest(unittest.TestCase):
     coder = test_handoff.HandoffTest.coder
 
     def test_a_coder_handoff_on_a_drifted_worktree_starts_no_successor_until_it_recovers(self):
+        self.allow_successor()
         before = self.coder()
         ensure, checkout = self.orca.ensure_worktree, ["spike/a"]
 

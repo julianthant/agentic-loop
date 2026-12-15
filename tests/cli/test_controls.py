@@ -136,6 +136,7 @@ class ControlsTest(ControlsCase):
         self.assertIn("elsewhere", err)
 
     def test_restart_leaves_exactly_one_live_coder(self):
+        self.allow_successor()
         self.fleet("start", "7")
         code, out, err = self.fleet("restart", "7")
         self.assertEqual((code, err), (0, ""))
@@ -211,6 +212,7 @@ class ControlsTest(ControlsCase):
         self.assertIn("out of date", start["brief"])
 
     def test_restart_and_reroute_name_the_loop_terminal_current_at_the_call(self):
+        self.allow_successor()
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.record_terminal("term_second")
@@ -246,6 +248,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(len(self.live_workers()), 1)
 
     def test_an_unknown_start_outcome_joins_on_the_same_request(self):
+        self.allow_successor()
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.orca.fail_next("start_worker", request="orca-join-1")

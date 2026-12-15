@@ -12,6 +12,7 @@ from tests.loop.run.support import drain_relays, quiet_pull
 
 class RestartResidueTest(ControlsCase):
     def strand_handoff(self):
+        self.allow_successor()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [old] = self.leases()
         self.orca.stop_worker(old.session.dispatch, terminal=old.session.terminal)

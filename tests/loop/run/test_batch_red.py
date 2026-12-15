@@ -53,6 +53,18 @@ class BatchRedCase(BatchLandingCase):
         self.enterContext(patch("fleet.github.landing.LandingPulls.find", autospec=True,
                                 side_effect=lambda found: pulls[found.branch]))
 
+    def add_operator(self):
+        self.command("switch", "-c", "task/operator", self.base)
+        head = self.commit_file("operator.txt", "operator\n")
+        self.command("push", "origin", "task/operator")
+        self.command("switch", BRANCH)
+        pin = dict(repository=REPO, issue=None, kind="operator", branch="task/operator", pull=22, node="PR_22",
+                   head=head, base_branch="main", scope=["operator.txt"])
+        with open_project(self.project.database, clock=lambda: 1) as early:
+            self.assertTrue(early.adopt_pull(pin, disarm=False))
+        self.enterContext(patch("fleet.loop.run.batch_admission.operator_problem", return_value=None))
+        return head
+
     def issues(self, batch):
         return [member["issue"] for member in batch["members"]]
 
@@ -196,23 +208,15 @@ class BatchRedTest(BatchRedCase):
         self.assertTrue(state.blocked.startswith("Waiting on: base"))
 
     def test_red_operator_pull_goes_to_the_operator_and_the_other_half_continues(self):
-        self.command("switch", "-c", "task/operator", self.base)
-        head = self.commit_file("operator.txt", "operator\n")
-        self.command("push", "origin", "task/operator")
-        self.command("switch", BRANCH)
-        pin = dict(repository=REPO, issue=None, kind="operator", branch="task/operator", pull=22, node="PR_22",
-                   head=head, base_branch="main", scope=["operator.txt"])
-        with open_project(self.project.database, clock=lambda: 1) as early:
-            self.assertTrue(early.adopt_pull(pin, disarm=False))
-        with patch("fleet.loop.run.batch_admission.operator_problem", return_value=None):
-            self.redden(self.publish(), 201)
-            held = self.redden(self.publish(), 202)
-            self.assertEqual((held["stage"], held["receipts"]["operator_failures"]), ("operator", {"22": head}))
-            self.assertIn("checks", held["blockers"][0])
-            following = self.step("reserved")
-            self.assertEqual(self.issues(following), [1])
-            self.assertEqual([pull["pull"] for pull in landing_status(self.project.database)["returned"]], [22])
-            self.assertEqual(self.store.batch_pulls(REPO), [])
+        head = self.add_operator()
+        self.redden(self.publish(), 201)
+        held = self.redden(self.publish(), 202)
+        self.assertEqual((held["stage"], held["receipts"]["operator_failures"]), ("operator", {"22": head}))
+        self.assertIn("checks", held["blockers"][0])
+        following = self.step("reserved")
+        self.assertEqual(self.issues(following), [1])
+        self.assertEqual([pull["pull"] for pull in landing_status(self.project.database)["returned"]], [22])
+        self.assertEqual(self.store.batch_pulls(REPO), [])
         self.assertEqual(self.store.ticket_round(REPO, 1).state, "push")
 
     def test_infrastructure_failure_reruns_once_per_commit_even_after_a_lost_reply(self):

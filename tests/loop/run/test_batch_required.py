@@ -6,7 +6,7 @@ from .support import REPO
 from .test_batch_red import NO_RUNNER, SETUP, BatchRedCase
 
 
-class BatchRequiredTest(BatchRedCase):
+class BatchRequiredCase(BatchRedCase):
     def green_batch(self, state="BLOCKED"):
         batch = self.publish()
         self.tracking.workflow_runs["201"] = self.batch_run(batch)
@@ -43,6 +43,8 @@ class BatchRequiredTest(BatchRedCase):
         self.assertEqual({(state.state, state.ci_rounds) for state in self.store.ticket_rounds(REPO).values()}, {("push", 0)})
         self.reruns.assert_not_called()
 
+
+class BatchRequiredTest(BatchRequiredCase):
     def hold_unresolved(self, *steps):
         self.add_members(2)
         batch = self.green_batch()

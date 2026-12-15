@@ -271,3 +271,9 @@ class CIReadsTest(TestCase):
                 urlopen(f"{self.url}/api/artifact?repo={REPO}&number=9", timeout=2)
             self.assertEqual(caught.exception.code, expected)
             caught.exception.close()
+
+    def test_fresh_commit_runs_bypass_a_reusable_completed_sample(self):
+        self.rest.side_effect = [Response(200, {}, {"workflow_runs": [RUN]})] * 3
+        for path in ("", "", "&fresh=1"):
+            self.assertEqual(self.request(f"/api/runs?repo={REPO}&sha={SHA}{path}")[0], 200)
+        self.assertEqual(self.rest.call_count, 2)

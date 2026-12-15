@@ -9,10 +9,11 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.cli.start import Controls
 from fleet.loop.run.inputs import TrackingError
-from fleet.store import DecisionsStore, open_project
+from fleet.store import DecisionsStore, LeaseSession, open_project
 from fleet.store.landing import GATE_ROUND
+from fleet.tracking.api import Project, Tracking
 
-from .support import REPO, held_blocker
+from .support import REPO, ROUTE, held_blocker
 from .test_dependency_resume import link
 from .test_rounds import RoundCase, SHA, run
 
@@ -24,6 +25,7 @@ class OperatorDependencyTest(RoundCase):
     def setUp(self):
         super().setUp()
         self.assertEqual(self.invoke("--blocked", HOLD)[0], 0)
+        self.api = Tracking({REPO: Project(self.project.database)}, None, accounts_database=self.accounts.path)
         self.row = self.tracking.rows[0]
         self.row["blocked_by"] = [link(2)]
         self.row["card"]["step"] = {"text": HOLD}
@@ -34,6 +36,7 @@ class OperatorDependencyTest(RoundCase):
             db.execute("UPDATE tickets SET ci_rounds = 2, fix_rounds = 1, resume_rounds = 1")
 
     def redirect(self, expected=HOLD, *, token="private", **env):
+        self.row["round"] = self.api.rounds(REPO).get(1)
         controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
         with (patch.dict(os.environ, {"FLEET_OPERATOR_TOKEN": token, **env}, clear=True),
               patch("fleet.cli.start.controls", return_value=controls),
@@ -51,8 +54,8 @@ class OperatorDependencyTest(RoundCase):
         self.refused(token="wrong")
         self.refused(FLEET_ROLE="coder")
         self.refused(HOLD + " yesterday")
-        with open_project(self.project.database) as store:
-            store.block_round(self.ticket(), "Waiting on: CI")
+        with open_project(self.project.database) as store, store._connection as db:
+            db.execute("UPDATE tickets SET blocked = 'Waiting on: CI'")
         self.refused("Waiting on: CI")
 
     def test_requires_fresh_open_link_and_unclaimed_ticket(self):
@@ -64,9 +67,43 @@ class OperatorDependencyTest(RoundCase):
                 self.refused()
         with patch.dict(self.row["card"], agent={"text": "claim abc mac route tag"}):
             self.refused()
+        with patch.dict(self.row["card"], step={"text": "Waiting on: operator for another reason"}):
+            self.refused()
         with patch.dict(self.dependency, state="closed"):
             self.refused()
         with patch.object(self.tracking, "fresh_issue", side_effect=TrackingError("stale")):
+            self.refused()
+
+    def test_a_round_changed_while_tracking_is_read_is_preserved(self):
+        lookup = self.tracking.fresh_issue
+
+        def change(repo, number):
+            if number == 2:
+                with open_project(self.project.database) as store, store._connection as db:
+                    db.execute("UPDATE tickets SET ci_rounds = 3")
+            return lookup(repo, number)
+
+        before = self.ticket()
+        with patch.object(self.tracking, "fresh_issue", side_effect=change):
+            self.assertEqual(self.redirect()[0], 1)
+        self.assertEqual(self.ticket(), replace(before, ci_rounds=3))
+
+    def test_a_start_reserved_before_a_lease_is_visible_refuses(self):
+        slot = json.dumps([str(self.project.database.resolve()), 1, "coder"])
+        self.accounts.reservations(lambda db: db.execute(
+            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at) "
+            "VALUES ('starting', 'codex', 'acct-mac', ?, ?, ?)", (ROUTE, slot, self.clock.now)))
+        self.refused()
+
+    def test_a_link_removed_during_verification_refuses(self):
+        lookup = self.tracking.fresh_issue
+
+        def unlink(repo, number):
+            if number == 2:
+                self.row["blocked_by"] = []
+            return lookup(repo, number)
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=unlink):
             self.refused()
 
     def test_a_lease_taken_during_verification_wins(self):
@@ -74,7 +111,9 @@ class OperatorDependencyTest(RoundCase):
 
         def racing(repo, number):
             if number == 2 and not self.leases():
-                self.open_lease(age=0)
+                reviewer = LeaseSession("new", "other", "mac", "", ROUTE, "normal")
+                with open_project(self.project.database) as store:
+                    store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=reviewer, commit=SHA)
             return lookup(repo, number)
 
         with patch.object(self.tracking, "fresh_issue", side_effect=racing):
@@ -100,6 +139,9 @@ class OperatorDependencyTest(RoundCase):
             after = self.ticket()
             self.assertEqual(after, replace(before, blocked=WAIT, updated_at=after.updated_at if changed else before.updated_at))
             before = after
+        saved = self.api.rounds(REPO)[1]
+        self.assertFalse(saved["needs_person"])
+        self.assertEqual(saved["waits_on"], [{"repository": REPO, "number": 2}])
         self.assertFalse([d for d in self.check()["decisions"] if d["issue"] == 1])
         self.assertFalse([d for d in DecisionsStore(self.accounts.path).list_decisions() if HOLD in d.subject])
         self.assertEqual(self.row["card"]["stage"]["name"], "Waiting")

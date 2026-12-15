@@ -172,7 +172,7 @@ export function TicketButton({ m, row, note, lead }: { m: Model; row: Row; note:
         <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, second && `${asks ? 'Worker asks: ' : ''}${second}`, head.counters, warned].filter(Boolean).join(', ')}
           className="grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md px-1.5 py-1.5 text-left hover:bg-accent/70 data-[state=open]:bg-accent sm:grid-cols-[16px_minmax(0,1fr)_auto] sm:items-center">
           <Mark kind={kind} className="max-sm:mt-0.5" />
-          <span className="line-clamp-2 text-[13px] font-medium [overflow-wrap:anywhere] sm:truncate"><span className="font-normal text-muted-foreground">#{row.number}</span> {row.title}</span>
+          <span className="text-[13px] font-medium [overflow-wrap:anywhere] sm:truncate"><span className="font-normal text-muted-foreground">#{row.number}</span> {row.title}</span>
           {note && <span className="col-start-2 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:col-start-auto sm:max-w-[min(40vw,11rem)] sm:truncate">{note}</span>}
           {(second || head.counters || warned) && (
             <span className="col-start-2 col-end-[-1] grid min-w-0 gap-0.5 text-left text-xs [overflow-wrap:anywhere]">

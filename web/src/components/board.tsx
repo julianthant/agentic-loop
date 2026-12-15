@@ -227,7 +227,7 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
     <Pop trigger={
       <button type="button" aria-label={`${f.title}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
         <Mark kind={s.kind} />
-        <span className="line-clamp-2 text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
+        <span className="text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
         {total > 0 ? (
           <span className="flex items-center gap-2">
             <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * s.done) / total}%` }} /></span>

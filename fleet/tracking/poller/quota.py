@@ -39,6 +39,8 @@ def never_sent(error):
         return False
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
+    if not getattr(error, "unsent", False):
+        return False
     if isinstance(error, (ConnectionRefusedError, socket.gaierror)):
         return True
     return isinstance(error, OSError) and error.errno in UNCONNECTED

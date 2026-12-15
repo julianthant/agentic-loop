@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from http.client import HTTPSConnection
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .deadline import UNBOUNDED, DeadlineReached
 
@@ -142,6 +143,20 @@ class Response:
         object.__setattr__(self, "headers", {key.lower(): value for key, value in self.headers.items()})
 
 
+class Connection(HTTPSConnection):
+    def connect(self):
+        try:
+            super().connect()
+        except OSError as error:
+            error.unsent = True
+            raise
+
+
+class Connections(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(Connection, req, context=self._context)
+
+
 class NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -157,7 +172,7 @@ class GitHubTransport:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "fleet",
         }
-        self._opener = build_opener(NoRedirects())
+        self._opener = build_opener(NoRedirects(), Connections())
 
     def rest(self, path, etag, deadline=UNBOUNDED):
         headers = {"If-None-Match": etag} if etag else {}

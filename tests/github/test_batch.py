@@ -57,3 +57,32 @@ class BatchTest(TestCase):
         self.assertEqual(self.git("show", ":shared"), "staged")
         self.assertEqual((self.root / "shared").read_text(), "unstaged")
         self.assertEqual((self.root / "scratch").read_text(), "private")
+
+    def test_conflicts_skip_entire_members_and_continue_from_last_clean_tree(self):
+        first = self.member("one", "first")
+        self.member("shared", "against base")
+        base_conflict = self.commit("leak", "must be omitted")
+        self.member("one", "against first")
+        member_conflict = self.commit("other", "also omitted")
+        last = self.member("two", "last")
+        result = build_batch(self.root, self.base, [first, base_conflict, member_conflict, last])
+        self.assertEqual(result.included, (first, last))
+        self.assertEqual([(c.head, c.against, c.paths) for c in result.conflicts], [
+            (base_conflict, "base", ("shared",)),
+            (member_conflict, "member", ("one",)),
+        ])
+        self.assertEqual(self.git("ls-tree", "--name-only", result.head), "one\nshared\ntwo")
+        self.assertEqual(self.git("show", result.head + ":one"), "first")
+        self.assertEqual(self.git("show", result.head + ":shared"), "base")
+        self.assertEqual(self.git("rev-parse", result.head + "^1^2"), first)
+        self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
+
+    def test_empty_or_all_conflicting_batch_has_no_branch(self):
+        conflict = self.member("shared", "against base")
+        for members in ([], [conflict]):
+            result = build_batch(self.root, self.base, members)
+            self.assertIsNone(result.head)
+            self.assertIsNone(result.branch)
+            self.assertEqual(result.included, ())
+            self.assertEqual(len(result.conflicts), len(members))
+        self.assertEqual(self.git("for-each-ref", "refs/heads/landing/"), "")

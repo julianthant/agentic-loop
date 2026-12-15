@@ -210,9 +210,8 @@ planner start for the same issue, or audit, ticket check or findings session on 
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
-The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
-no over-ceiling file shared with a live ticket. A blocker the `Blocked by:` line names counts as open until
-the polled links show it. Both the loop and `fleet start` skip other issue types.
+The loop starts an open Task or Bug in Todo with a milestone, no open blocker (a `Blocked by:` ref counts until polled
+as linked), no live lease and no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it

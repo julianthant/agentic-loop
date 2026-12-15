@@ -21,6 +21,7 @@ from fleet.store.authors import COMMIT
 
 METADATA_WAIT = ("PR metadata failed on the batch pull request. Correct its title or body. "
                  "Fleet waits for the new pull request run.")
+CHANGED = "The batch checks changed while Fleet read their evidence."
 
 
 def advance(loop, project):
@@ -205,13 +206,21 @@ def read_jobs(loop, batch, samples):
     return jobs, found, [ended(sample) for sample in samples if found[sample["id"]] == "unclear"]
 
 
+def read_runs(loop, batch):
+    return {run["id"]: run for run in loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()}
+
+
+def current_runs(loop, project, store, batch, samples):
+    """Return the runs only while the saved batch run and every failed attempt are still the newest."""
+    runs = read_runs(loop, batch)
+    if samples and all(select_run(runs.values(), batch, project.base_branch, workflow=sample["workflow"]) == sample
+                       for sample in (batch["run"], *samples)):
+        return runs
+    block(store, batch, CHANGED)
+
+
 def resolve(loop, project, store, batch, config, pulls, pull, samples):
     """Act on a red batch only when every failed required check has complete, current evidence."""
-    repo, head, base = batch["repository"], batch["built_head"], project.base_branch
-
-    def read_runs():
-        return {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
-
     jobs, found, unclear = read_jobs(loop, batch, samples)
     if unclear:
         return block(store, batch, *unclear)
@@ -219,7 +228,7 @@ def resolve(loop, project, store, batch, config, pulls, pull, samples):
     if pending:
         return block(store, batch, "Fleet waits for the running required checks before it acts on the red batch.")
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
-    required, unresolved = red_runs(batch, base, read_runs(), rows)
+    required, unresolved = red_runs(batch, project.base_branch, read_runs(loop, batch), rows)
     more = [sample for sample in required if sample["id"] not in jobs]
     more_jobs, more_found, unclear = read_jobs(loop, batch, more)
     samples, jobs, found = [*samples, *more], jobs | more_jobs, found | more_found
@@ -228,12 +237,12 @@ def resolve(loop, project, store, batch, config, pulls, pull, samples):
     if unclear or unresolved:
         return block(store, batch, *unclear, *(f"Required check {row['name']} lacks complete evidence from a current run."
                                                for row in unresolved))
-    runs = read_runs()
-    if not samples or any(select_run(runs.values(), batch, base, workflow=sample["workflow"]) != sample
-                          for sample in samples):
-        return block(store, batch, "The batch checks changed while Fleet read their jobs.")
+    runs = current_runs(loop, project, store, batch, samples)
+    if not runs:
+        return
     if red := [sample for sample in samples if found[sample["id"]] == "check"]:
-        return isolate(loop, project, store, batch, [(runs[sample["id"]], jobs[sample["id"]]) for sample in red])
+        return isolate(loop, project, store, batch, samples,
+                       [(runs[sample["id"]], jobs[sample["id"]]) for sample in red])
     known = batch["receipts"].get("metadata_runs", [])
     if repair := [sample["id"] for sample in samples if found[sample["id"]] == "metadata" or sample["id"] in known]:
         if set(repair) - set(known):
@@ -258,7 +267,7 @@ def rerun(project, store, batch, config, sample):
     block(store, batch, f"{ended(sample)} It failed before its checks. The one rerun for {head} is used.")
 
 
-def isolate(loop, project, store, batch, failed):
+def isolate(loop, project, store, batch, samples, failed):
     repo, head = batch["repository"], batch["built_head"]
     for member in batch["members"]:
         if fresh_head(repo, member["branch"]) != member["head"]:
@@ -283,6 +292,8 @@ def isolate(loop, project, store, batch, failed):
     run, jobs = failed[0]
     tested = replace(state, head_sha=head, branch=batch["branch"], landing_base=batch["base"])
     blocked, parked = landing_tracking.park(loop.tracking, tested, project, run=run, jobs=jobs, errors=reports[0][1])
+    if not current_runs(loop, project, store, batch, samples):
+        return
     evidence = rounds.failure_record(state, project.base_branch, [member["pull"]], run=failure["runs"][0], **parked)
     if guarded(project, store, batch, partial(
             store.return_member, failure=failure, evidence=evidence, blocked=blocked,
@@ -314,6 +325,11 @@ def merge(loop, project, store, batch, config):
         if guard(project, store, batch, operation={"ready": pull["number"]}):
             pulls.cli("ready", pull["number"])
         return
+    sample = select_run(read_runs(loop, batch).values(), batch, project.base_branch)
+    if not sample or order(sample) < order(batch["run"]):
+        return block(store, batch, "Tracking does not show the recorded batch run attempt.")
+    if sample != batch["run"]:
+        return store.update_batch(batch, stage="checking", run=sample, blockers=[])
     pending, rows = pulls.required_checks(pull)
     if not pending and any(row["bucket"] in ("fail", "cancel") for row in rows):
         return resolve(loop, project, store, batch, config, pulls, pull, [])

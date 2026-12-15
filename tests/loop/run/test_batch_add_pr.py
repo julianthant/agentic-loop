@@ -93,3 +93,42 @@ class BatchAddTest(LandingCase):
             self.assertEqual(self.add(), 0)
             self.assertEqual(cli.call_count, 1)
         self.assertEqual(len(self.members()), 1)
+
+    def test_ineligible_or_ticket_owned_heads_cannot_enter_the_queue(self):
+        for change in ({"body": "Fixes #42"}, {"mergeable": "CONFLICTING"}, {"reviewDecision": "CHANGES_REQUESTED"},
+                       {"labels": {"nodes": [{"name": "held"}], "pageInfo": {"hasNextPage": False}}}):
+            with self.subTest(change=change), patch.dict(self.pr, change):
+                self.assertEqual(self.add(), 1)
+        with patch.dict(self.tracking.rows[0], body=f"Branch: {self.branch}"):
+            self.assertEqual(self.add(), 1)
+        with patch.object(self, "branch", "feature/uncovered"):
+            self.assertEqual(self.add(), 1)
+        self.runs(run(self.head, self.branch, "success", event="workflow_dispatch"))
+        self.assertEqual(self.add(), 1)
+        self.runs(run(self.head, self.branch, "success", event="push"))
+        self.store.record_owned(1, "pr", "", "16")
+        self.assertEqual(self.add(), 1)
+        self.assertEqual(self.store.batch_pulls(REPO), [])
+
+    def test_operator_outcomes_hold_only_the_pinned_generation(self):
+        from fleet.loop.run.batch_admission import operator_failure
+
+        self.assertEqual(self.add(), 0)
+        [pin] = self.members()
+        leases = self.leases()
+        batch = self.store.start_batch(REPO, self.base, [pin], "cut")
+        self.assertIsNone(operator_failure(self.store, batch, self.base, "conflict"))
+        for reason in ("conflict", "failed checks"):
+            held = operator_failure(self.store, batch, self.head, reason)
+            self.assertIn("operator PR #16", held["blockers"][0])
+            self.assertIn(self.head, held["blockers"][0])
+            self.assertIn(reason, held["blockers"][0])
+            self.assertIsNone(operator_failure(self.store, batch, self.head, reason))
+            self.assertIsNone(admit(self.loop, self.project, self.store, held))
+            batch = held
+        self.assertEqual(self.leases(), leases)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.store.ticket_rounds(REPO), {})
+        self.assertTrue(self.store.finish_batch(batch))
+        self.assertEqual(self.members(), [])
+        self.assertIsNone(self.store.start_batch(REPO, self.base, [pin], "replay"))

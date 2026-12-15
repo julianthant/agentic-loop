@@ -9,6 +9,7 @@ from fleet.loop.escalation import RED
 INFRASTRUCTURE = re.compile(r"Set up job|Run actions/(?:checkout|setup-node|setup-python)@[\w./-]+")
 JOB_LINK = re.compile(r"/actions/runs/[0-9]+/job/([0-9]+)(?:[/?#]|$)")
 PASSED = frozenset({"success", "neutral", "skipped"})
+PASSING = ("pass", "skipping")
 
 
 def failure_kind(job):
@@ -55,18 +56,29 @@ def classify(run, jobs, metadata_check):
 
 
 def red_runs(batch, base_branch, runs, rows):
-    """Match every failed required row to its current red run. Return the rows without one."""
-    found, unresolved = {}, []
+    """Match every settled required row to its current run. Return the red runs behind failed rows, the other
+    red runs behind passing rows, and the rows their run does not support."""
+    failed, beside, unresolved = {}, {}, []
     for row in rows:
-        if row["bucket"] not in ("fail", "cancel"):
+        passing = row["bucket"] in PASSING
+        if passing and row["id"] is None:
             continue
         run = runs.get(row["id"])
         latest = run and select_run(runs.values(), batch, base_branch, workflow=Path(run.get("path") or "").name)
-        if latest and latest["id"] == run["id"] and latest["status"] == "completed" and latest["conclusion"] in RED:
-            found[latest["id"]] = latest
-        else:
+        if not latest or latest["id"] != run["id"] or latest["status"] != "completed":
             unresolved.append(row)
-    return list(found.values()), unresolved
+        elif latest["conclusion"] in RED:
+            (beside if passing else failed)[latest["id"]] = latest
+        elif not passing or latest["conclusion"] not in PASSED:
+            unresolved.append(row)
+    return list(failed.values()), [run for number, run in beside.items() if number not in failed], unresolved
+
+
+def same_rows(before, after):
+    def seen(rows):
+        return Counter((row["name"], row["bucket"], row.get("link")) for row in rows)
+
+    return seen(before) == seen(after)
 
 
 def superseded(runs, polled, head):
@@ -89,10 +101,10 @@ def linked_job(row):
 
 
 def unproven(rows, jobs):
-    """Each failed row needs the one current job its link names. A shared or repeated job proves neither row."""
-    expected = {"fail": RED, "cancel": {"cancelled"}}
-    failed = [row for row in rows if row["bucket"] in expected and row["id"] in jobs]
-    links = Counter((row["id"], linked_job(row)) for row in failed)
+    """Each row of a red run needs the one current job its link names. A shared or repeated job proves neither row."""
+    expected = {"fail": RED, "cancel": {"cancelled"}} | dict.fromkeys(PASSING, PASSED)
+    linked = [row for row in rows if row["bucket"] in expected and row["id"] in jobs]
+    links = Counter((row["id"], linked_job(row)) for row in linked)
 
     def proven(row):
         number = linked_job(row)
@@ -100,7 +112,7 @@ def unproven(rows, jobs):
         return (len(matches) == links[row["id"], number] == 1 and matches[0]["name"] == row["name"]
                 and matches[0]["conclusion"] in expected[row["bucket"]])
 
-    return [row for row in failed if not proven(row)]
+    return [row for row in linked if not proven(row)]
 
 
 def halves(members):

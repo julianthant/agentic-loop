@@ -76,6 +76,12 @@ class TrackingClient:
     def runs(self, repo):
         return self._sample(repo, "runs", dict)
 
+    def polled_runs(self, repo):
+        sample = self._send("GET", "runs", {"repo": repo})
+        if not _fresh(sample, dict) or sample.get("error"):
+            raise TrackingError(_refusal("runs", repo, sample))
+        return sample["data"]
+
     def commit_runs(self, repo, sha):
         sample = self._send("GET", "runs", {"repo": repo, "sha": sha}, timeout=15)
         if sample.get("error") or sample.get("stale") or not isinstance(sample.get("data"), dict):

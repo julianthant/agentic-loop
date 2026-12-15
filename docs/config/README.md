@@ -259,14 +259,16 @@ workflow all match. Fleet never enables auto-merge.
 
 A run is red when a job of its newest attempt failed in a check step or timed out after its
 checks began. Right before any split, return, operator hold, repair record or rerun, and after all
-log reads, Fleet confirms the base, every member's remote head, the saved batch run and every
-failed run. It reads the runs from GitHub again and compares them with the latest repository poll.
-Anything moved, newer or unavailable holds the batch.
+log reads, Fleet confirms the base, every member's remote head, the required checks, the saved batch
+run and every failed run. It reads the checks and runs from GitHub again and compares the runs with
+the latest repository poll. Anything moved, newer or unavailable holds the batch, and so does a failed
+poll or a passing required check whose run started again.
 A failed required check from another pull request workflow follows the same rules at `tested`,
 even while GitHub reports the PR as blocked.
 
 Fleet acts only when no required check is still running and every failed or cancelled one
-matches a current, completed red run and its own linked job there. Every failed job in those runs
+matches a current, completed red run and its own linked job there. A passing one needs a current
+passed run, or its own passed job when another job turned that run red. Every failed job in those runs
 needs named, completed failed steps or a proven timeout. One gap holds the whole batch: no
 split, return, repair record or rerun.
 

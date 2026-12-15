@@ -372,14 +372,17 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 
 - Header: the full-suite **health chip** (a dot and one word: Pass, Red, Running, Breaker or Unavailable, then the short SHA; its popover gives the reason, the red-file count with their tickets and a link to the run's commit), **Check loop** (it names the loop when the loop is down, paused or a host is down), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
-  is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
+  is live; below it, the count of Active tickets and a strip counting Todo, Blocked, Waiting and Held tickets by board
+  status. Each count opens its tickets with the reason: the `wait:*` label and step, the open blockers, the hold label,
+  or the ticket's place in the start queue.
 - **Who** column: a round in task CI or review with no lease reads `Waiting on task CI` or `Waiting on review`. Otherwise the newest lease on two lines, role and short model on top, then account, host,
   lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
-- **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
+- **Active** (the tab the page opens on): **Needs you** lists only open `wait:operator` tickets and open decisions.
+  Below it, the tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight),
+  grouped by milestone in the loop's queue order (issue number), with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
@@ -395,6 +398,6 @@ States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ti
 `waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
 green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
-Below 1024px the page splits into Now, Roadmap and Milestones tabs.
+The page shows Active, Next up, Roadmap, Milestones and Outcomes as tabs.
 
 In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

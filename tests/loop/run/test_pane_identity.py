@@ -27,6 +27,8 @@ class Calls:
 
     def __call__(self, *args, **_options):
         self.calls.append(args)
+        if args[:2] == ("terminal", "close"):
+            self.reply = self.reply | {"terminals": [row for row in self.reply["terminals"] if row.get("handle") != args[3]]}
         return self.reply if args[:2] == ("terminal", "list") else {}
 
     def closes(self):

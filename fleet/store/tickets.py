@@ -12,17 +12,14 @@ from .review_attempts import ReviewAttempts, migrate_attempts
 from .verdicts import VERDICT_STAGE, Verdicts, migrate_verdicts, publication_hold
 
 TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
-    repository TEXT NOT NULL,
-    issue INTEGER NOT NULL,
+    repository TEXT NOT NULL, issue INTEGER NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('coding', 'ci_pending', 'ci_failed', 'ci_green', 'reviewing', 'fix', 'push',
                                             'landing', 'landing_retry', 'landing_check')),
     head_sha TEXT, branch TEXT NOT NULL, worktree TEXT NOT NULL,
     ci_rounds INTEGER NOT NULL, tier TEXT NOT NULL, updated_at REAL NOT NULL,
     host TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
-    blocked TEXT, notes TEXT,
-    fix_rounds INTEGER NOT NULL DEFAULT 0,
-    coder_route TEXT, source TEXT,
-    reviewed_sha TEXT, landing_base TEXT, failure TEXT,
+    blocked TEXT, notes TEXT, fix_rounds INTEGER NOT NULL DEFAULT 0,
+    coder_route TEXT, source TEXT, reviewed_sha TEXT, landing_base TEXT, failure TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
@@ -46,7 +43,6 @@ def migrate_tickets(connection):
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
     migrate_attempts(connection)
-
 
 @dataclass(frozen=True)
 class TicketRound:
@@ -76,14 +72,11 @@ class TicketRound:
     def key(self):
         return self.repository, self.issue
 
-
 class RoundConflict(StoreError):
     pass
 
-
 SETTLING = ("ci_green", "reviewing")
 PUBLISHING = ("ci_pending", *SETTLING)
-
 
 class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, ParkedCoders):
     def ticket_round(self, repo, issue):
@@ -267,9 +260,18 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
         return "released"
 
-    def block_round(self, current, reason):
+    def redirect_wait(self, accounts, database, current, reason):
+        issue = current.issue
+        if accounts.execute("""SELECT 1 FROM seat_reservations WHERE (settled_at IS NULL OR uncertain IS NOT NULL)
+                AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""", (database, issue)).fetchone():
+            raise RoundConflict("A worker start is pending.")
         with self._transaction(immediate=True):
-            if self.match_unleased_round(current):
+            if current.state != "coding" or not self.match_unleased_round(current):
+                raise RoundConflict("The coding round changed or gained a lease.")
+            if (self.release_operation(issue) or self.review_attempt(issue) or self.hold(issue) or self.hold_operations(issue)
+                    or self._connection.execute("SELECT 1 FROM questions WHERE issue = ?", (issue,)).fetchone()):
+                raise RoundConflict("Resolve the outstanding release, review, hold or question first.")
+            if current.blocked != reason:
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
 
@@ -386,14 +388,11 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND owner = 'loop' AND NOT EXISTS "
                                      "(SELECT 1 FROM tickets WHERE repository = ? AND issue = ?)", (issue, repo, issue))
 
-
 def agrees(verdict, legacy):
     return all((found, findings) == (verdict.verdict, verdict.findings.strip()) for found, findings, _ in legacy)
 
-
 def disagreement(sha):
     return f"Trusted comments disagree on the verdict for {sha[:7]}: choose one."
-
 
 def moved(current, head):
     return (f"{current.branch} moved from the handed-off {current.head_sha[:7]} to {head[:7]}. "

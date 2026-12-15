@@ -285,7 +285,8 @@ it dispatches the workflow once on that branch with `fleet_batch` set to the key
 run ID pins the `id`, and a later attempt pins the `attempt`. Fleet adopts a run only when its
 `display_title` contains the saved key, so after a lost reply, a rejected request or a stop
 before sending, a manual run is never taken for Fleet's. Fleet never dispatches the same
-workflow twice in one generation. No matching run, more than one run, a run Fleet did not
+workflow twice in one generation. While any proof is saved, `checking` reads the head's runs
+fresh from GitHub, so recovery and reruns do not depend on the tracking cache. No matching run, more than one run, a run Fleet did not
 dispatch, a run without the key, or a red or cancelled run holds the batch. A rerun's newer
 attempt replaces the pin, and at `tested` it returns the batch to `checking`. The batch
 reaches `tested` only when its PR run and every selected proof are green. Before merging,

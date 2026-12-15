@@ -169,7 +169,8 @@ def watch(loop, project, store, batch, config):
     found = LandingPulls(batch["repository"], batch["branch"], project.base_branch).history()
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
-    runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
+    read = loop.tracking.fresh_runs if batch["checks"] else loop.tracking.commit_runs
+    runs = read(batch["repository"], batch["built_head"]).values()
     proofs = batch_proofs.step(loop, project, store, batch, config, runs, guard)
     if proofs == "acted":
         return

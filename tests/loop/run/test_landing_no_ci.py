@@ -1,3 +1,5 @@
+from fleet.loop.run import landing, rounds
+
 from .test_landing import LandingCase
 from .test_rounds import run
 
@@ -38,3 +40,23 @@ class LandingWithoutCITest(LandingCase):
         self.runs(run(self.head, conclusion="success"))
         self.check()
         self.assertEqual(self.ticket().state, "landing_retry")
+
+    def test_idle_landing_flags_missing_ci_even_without_a_conflict(self):
+        self.pr.update(mergeable="MERGEABLE")
+        self.runs(run(self.reviewed), run(self.head, path=".github/workflows/other.yml", number=102))
+        state = self.ticket()
+        self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS
+        self.check()
+        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])
+        self.clock.now += 1
+        self.check()
+        [flag] = landing.flags(self.loop, self.project, [state])
+        self.assertEqual((flag["issue"], flag["condition"]), (1, "landing"))
+        self.assertIn("no CI run", flag["reason"])
+        self.assertIn(self.head[:10], flag["reason"])
+
+    def test_active_ci_does_not_raise_a_missing_run_decision(self):
+        self.runs(run(self.head, status="in_progress", conclusion=None))
+        self.clock.now += rounds.IDLE_ROUND_SECONDS + 1
+        self.check()
+        self.assertEqual(landing.flags(self.loop, self.project, [self.ticket()]), [])

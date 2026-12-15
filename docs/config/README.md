@@ -276,12 +276,12 @@ even while GitHub reports the PR as blocked.
 - When every failed job stopped at runner setup, checkout or a setup action, Fleet reruns
   the failed jobs once for that commit, also across generations. A lost reply uses the rerun.
   `allow_ci_rerun = false` turns this off.
-- When only the validation step of `PR metadata` failed, correct the batch PR's title
-  or body. The batch keeps its members and waits for a new pull request run. A rerun of the old
-  run does not count.
+- When the validation step of `PR metadata` failed and no other check did, correct the batch
+  PR's title or body. The batch keeps its members and waits for a new pull request run, even if
+  other jobs stopped at setup. A rerun of the old run does not count.
 
 Any other result holds the batch with its members: cancelled or stale runs, missing jobs,
-and failures without a named check step. Rerun or resolve the run on GitHub and Fleet reads the new
+and failures without a named job and check step. Rerun or resolve the run on GitHub and Fleet reads the new
 attempt.
 
 At `tested`, Fleet reads back readiness before retrying a draft and repeats member

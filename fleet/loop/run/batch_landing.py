@@ -19,7 +19,7 @@ from fleet.store import open_project
 from fleet.store.authors import COMMIT
 
 
-METADATA_WAIT = ("Only PR metadata failed on the batch pull request. Correct its title or body. "
+METADATA_WAIT = ("PR metadata failed on the batch pull request. Correct its title or body. "
                  "Fleet waits for the new pull request run.")
 
 

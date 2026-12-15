@@ -24,13 +24,13 @@ def failure_kind(job):
     return "check" if job["conclusion"] == "timed_out" and started and not failed else "unclear"
 
 
-def identified(step):
-    return isinstance(step, dict) and isinstance(step.get("name"), str) and bool(step["name"].strip())
+def identified(row):
+    return isinstance(row, dict) and isinstance(row.get("name"), str) and bool(row["name"].strip())
 
 
 def current(job, run):
     attempt = job.get("run_attempt")
-    return (isinstance(job.get("name"), str) and job.get("run_id") == run["id"] and job.get("head_sha") == run["head"]
+    return (identified(job) and job.get("run_id") == run["id"] and job.get("head_sha") == run["head"]
             and job.get("status") == "completed" and type(attempt) is int
             and (attempt == run["attempt"] or attempt < run["attempt"] and job.get("conclusion") in PASSED))
 
@@ -42,11 +42,9 @@ def classify(run, jobs, metadata_check):
     failed = [(job["name"] == metadata_check, failure_kind(job)) for job in jobs if job.get("conclusion") in RED]
     if (False, "check") in failed:
         return "check"
-    if not failed or any(kind == "unclear" for _, kind in failed):
-        return "unclear"
-    if any(kind == "infrastructure" for _, kind in failed):
-        return "infrastructure"
-    return "metadata" if all(job.get("conclusion") in RED | PASSED for job in jobs) else "unclear"
+    if (True, "check") in failed:
+        return "metadata"
+    return "infrastructure" if {kind for _, kind in failed} == {"infrastructure"} else "unclear"
 
 
 def red_runs(batch, base_branch, runs, rows):

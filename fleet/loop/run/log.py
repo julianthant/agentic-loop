@@ -6,7 +6,11 @@ from threading import Lock
 from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
 from fleet.store.accounts import HOST_TIMEOUT
 
-
+NO_SUCCESSOR = "the incumbent session is stopped and no successor started; the loop restarts the ticket"
+UNCONFIRMED_SUCCESSOR = ("the incumbent session is stopped and its successor's start is unconfirmed; "
+                         "a retry joins that start")
+UNRECORDED_STOP = "the incumbent session may be stopped; its state could not be recorded"
+STOP_NOTES = (NO_SUCCESSOR, UNCONFIRMED_SUCCESSOR, UNRECORDED_STOP)
 SAFE_STATES = frozenset({
     "skipped: another wake is in progress",
     "skipped: host down",
@@ -126,7 +130,14 @@ def safe_suite_reason(reason):
     return None
 
 
+def failure_message(error):
+    return "; ".join((str(error), *getattr(error, "__notes__", ())))
+
+
 def safe_job_message(message):
+    for note in STOP_NOTES:
+        if message.endswith(f"; {note}"):
+            return f"{safe_job_message(message.removesuffix(f'; {note}'))}; {note}"
     if message in SAFE_JOB_MESSAGES or NAMED_READ_TIMEOUT.fullmatch(message):
         return message
     if message == "tracking has no fresh runs" or message.startswith("tracking has no fresh runs for "):

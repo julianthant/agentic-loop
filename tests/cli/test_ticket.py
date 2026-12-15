@@ -106,15 +106,15 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/labels/tier%3Anormal",
-                                      "GET repos/team/project/labels/kind%3Abackend", "POST repos/team/project/issues", "AddSubIssue", "AddCard",
-                                      "CardField", "SetCardField", "AddBlockedBy", "AddBlockedBy"])
+                                      "GET repos/team/project/labels/kind%3Abackend", "POST repos/team/project/issues", "AddSubIssue", "AddBlockedBy",
+                                      "AddBlockedBy", "AddCard", "CardField", "SetCardField"])
         created = gh.calls[3][1]
         self.assertEqual(created["labels"], ["tier:normal", "kind:backend"])
         self.assertEqual((created["title"], created["milestone"], created["type"]),
                          ("area / slice: one complete ticket", 2, "Task"))
         self.assertTrue(created["body"].startswith("Outcome: the slice works."))
         self.assertEqual(gh.calls[4][1], {"parent": "I9", "child": "I41"})
-        self.assertEqual([call[1]["blocker"] for call in gh.calls[-2:]], ["I3", "I4"])
+        self.assertEqual([call[1]["blocker"] for call in gh.calls[5:7]], ["I3", "I4"])
         resolve = gh.calls[0][1]
         self.assertEqual((resolve["owner"], resolve["board"], resolve["r0o"], resolve["r0n"]),
                          ("team", 5, "other", "plans"))
@@ -188,14 +188,16 @@ class TicketCommandTest(unittest.TestCase):
     def test_card_write_failure_reports_the_created_issue(self):
         code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
         report = json.loads(err)
-        self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "label", "parent", "card"]))
+        self.assertEqual((code, report["number"], report["done"]),
+                         (1, 41, ["issue", "label", "parent", "blocked by team/project#3", "blocked by other/plans#4",
+                                  "card"]))
 
     def test_card_the_board_added_first_is_reused(self):
         gh = FakeGh(fail={"AddCard"})
         code, _, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(gh.names()[5:8], ["AddCard", "Cards", "CardField"])
+        self.assertEqual(gh.names()[7:10], ["AddCard", "Cards", "CardField"])
 
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})
@@ -208,21 +210,32 @@ class TicketCommandTest(unittest.TestCase):
         code, out, err = self.invoke(BODY, gh)
         report = json.loads(err)
         self.assertEqual((code, out), (1, ""))
-        self.assertEqual((report["number"], report["done"]), (41, ["issue", "label", "parent", "card", "status"]))
+        self.assertEqual((report["number"], report["done"]), (41, ["issue", "label", "parent"]))
         self.assertIn("--issue 41", report["resume"])
+        self.assertTrue({"AddCard", "SetCardField"}.isdisjoint(gh.names()))
 
         resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
-                   "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]},
-                   "blockedBy": {"nodes": [{"id": "I3"}]}}
+                   "projectItems": {"nodes": []}, "blockedBy": {"nodes": [{"id": "I3"}]}}
         gh = FakeGh(resumed=resumed)
-        gh.status = "Todo"
         code, out, err = self.invoke(BODY, gh, "--issue", "41")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41",
                                       "GET repos/team/project/labels/kind%3Abackend", "GET repos/team/project/labels/tier%3Anormal",
-                                      "POST repos/team/project/issues/41/labels", "CardField", "AddBlockedBy"])
-        self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})
+                                      "POST repos/team/project/issues/41/labels", "AddBlockedBy", "AddCard", "CardField",
+                                      "SetCardField"])
+        self.assertEqual(gh.calls[5][1], {"issue": "I41", "blocker": "I4"})
+
+    def test_a_resumed_link_failure_keeps_the_card_out_of_todo(self):
+        resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
+                   "projectItems": {"nodes": []}, "blockedBy": {"nodes": [{"id": "I3"}]}}
+        gh = FakeGh(fail={"AddBlockedBy"}, resumed=resumed)
+        code, _, err = self.invoke(BODY, gh, "--issue", "41")
+        report = json.loads(err)
+        self.assertEqual((code, report["done"]), (1, ["label"]))
+        self.assertIn("--issue 41", report["resume"])
+        self.assertTrue({"AddCard", "SetCardField"}.isdisjoint(gh.names()))
+        self.assertIsNone(gh.status)
 
     def test_a_resumed_ticket_adds_tier_and_kind_without_overwriting_an_operator_hold_change(self):
         resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},

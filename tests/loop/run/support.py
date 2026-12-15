@@ -65,6 +65,9 @@ class FakeTracking:
     def fresh_issue(self, repo, number):
         return next(row for row in self.rows + self.lookup_rows if row["number"] == number)
 
+    def start_issue(self, repo, number):
+        return self.fresh_issue(repo, number)
+
     def fresh_comments(self, repo, number):
         return self.issue(repo, number).get("comments", [])
 

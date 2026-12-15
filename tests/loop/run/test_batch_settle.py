@@ -14,8 +14,8 @@ class BatchSettleTest(BatchLandingCase):
         tested = self.step("tested")
         self.batch_pulls[0].update(isDraft=False, mergeable="MERGEABLE", mergeStateStatus="CLEAN",
                                    baseRefOid=self.base)
-        self.check = {"name": "checks", "bucket": "pass", "link": "/actions/runs/201/job/1"}
-        self.enterContext(patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [self.check])))
+        self.required = {"name": "checks", "bucket": "pass", "link": "/actions/runs/201/job/1"}
+        self.enterContext(patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [self.required])))
         self.enterContext(patch("fleet.github.landing.LandingPulls.required_contexts", return_value={"checks"}))
         self.cli = self.enterContext(patch("fleet.github.landing.LandingPulls.cli", side_effect=GitHubError("lost")))
         return tested
@@ -25,10 +25,10 @@ class BatchSettleTest(BatchLandingCase):
         extra = self.batch_run(batch, 202, event="workflow_dispatch", path=".github/workflows/package.yml")
         self.tracking.workflow_runs["202"] = extra
         self.store.update_batch(batch, checks={"package.yml": {"id": 202, "attempt": 1}})
-        for data, change in ((self.row, {"labels": [{"name": "held"}]}), (self.check, {"bucket": "fail"}),
-                             (self.check, {"name": "other"}), (self.check, {"link": "/actions/runs/202/job/2"}),
+        for data, change in ((self.row, {"labels": [{"name": "held"}]}), (self.required, {"bucket": "fail"}),
+                             (self.required, {"name": "other"}), (self.required, {"link": "/actions/runs/202/job/2"}),
                              (extra, {"head_sha": self.base}), (extra, {"run_attempt": 2}),
-                             (extra, {"conclusion": "cancelled"}), (self.sample, {"run_attempt": 2})):
+                             (extra, {"conclusion": "cancelled"})):
             with self.subTest(change=change), patch.dict(data, change):
                 self.assertTrue(self.step()["blockers"])
                 self.cli.assert_not_called()
@@ -85,7 +85,6 @@ class BatchSettleTest(BatchLandingCase):
             for m in batch["members"]}
         self.member_writes = []
         return batch
-
 
     def github_query(self, query, variables):
         if pull := getattr(self, "members_by_branch", {}).get(variables.get("branch")):
@@ -174,3 +173,24 @@ class BatchSettleTest(BatchLandingCase):
             self.assertEqual(list(self.store.ticket_rounds(batch["repository"])), [2])
             self.assertIsNone(self.step())
         self.assertEqual(len(self.member_writes), 4)
+
+    def test_new_attempt_goes_back_through_checking_and_cannot_use_previous_green(self):
+        self.tested()
+        self.sample.update(run_attempt=2, status="in_progress", conclusion=None)
+        self.assertEqual(self.step()["stage"], "checking")
+        self.cli.assert_not_called()
+        self.sample.update(status="completed", conclusion="success")
+        self.step("checking")
+        self.assertEqual(self.step("tested")["run"]["attempt"], 2)
+        self.assertEqual(self.step()["stage"], "merging")
+
+    def test_changed_base_while_ready_is_in_flight_rebuilds_after_readback(self):
+        batch = self.tested()
+        self.batch_pulls[0]["isDraft"] = True
+        self.step()
+        self.command("update-ref", "refs/heads/main", self.reviewed, path=self.remote)
+        self.batch_pulls[0].update(isDraft=False, baseRefOid=self.reviewed)
+        self.step()
+        new = self.step("reserved")
+        self.assertGreater(new["generation"], batch["generation"])
+        self.cli.assert_called_once_with("ready", 40)

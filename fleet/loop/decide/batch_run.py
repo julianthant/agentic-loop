@@ -84,9 +84,11 @@ def proofs_pass(batch, base_branch, runs, contexts, rows, extras):
         latest = select_run(runs.values(), batch, base_branch, workflow=Path(run["path"]).name)
         if not green(latest) or latest["id"] != row["id"]:
             return False
-    if not set(extras).issubset(batch["checks"]):
+    if not isinstance(extras, list) or not set(extras).issubset(batch["checks"]):
         return False
     for workflow, pin in batch["checks"].items():
+        if not workflow or any(type(pin[key]) is not int or pin[key] <= 0 for key in ("id", "attempt")):
+            return False
         extra = select_run(runs.values(), batch, base_branch, workflow=workflow, event="workflow_dispatch")
         if not green(extra) or (extra["id"], extra["attempt"]) != (pin["id"], pin["attempt"]):
             return False

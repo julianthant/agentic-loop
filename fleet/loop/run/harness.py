@@ -19,6 +19,7 @@ from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABL
 
 LIMIT_LINES = 15
 FIRST_SCREEN_LINES = 60
+NO_FIRST_TURN = "no first turn"
 QUOTA_HOLD = 60 * 60
 BLOCKED_HOLD = 12 * 60 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
@@ -204,7 +205,7 @@ def flag_no_first_turn(accounts, lease, tail, at, waited):
     screen = "\n".join([line.rstrip() for line in tail if line.strip()][-LIMIT_LINES:]) or "(blank screen)"
     key = account_key(session)
     DecisionsStore(accounts.path).add(Decision(
-        first_screen_decision(lease), "no first turn", lease.repository,
+        first_screen_decision(lease), NO_FIRST_TURN, lease.repository,
         f"#{lease.issue} {session.account} has had no first turn for {int(waited // 60)} min",
         f"{key.agent} on {key.host} account {session.account} shows:\n{screen}\n"
         "Fleet did not recognise this screen, so it held no account and moved no ticket. "
@@ -226,7 +227,8 @@ def finish_blocked_hold(accounts, lease, kind, intent):
         first_screen_decision(lease), "blocked", lease.repository,
         f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
         f"{key.agent} on {key.host} account {session.account} shows:\n{intent['prompt']}\n"
-        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
+        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at),
+        replaces=NO_FIRST_TURN)
     accounts.record_check(kind, {"checked_at": at, "until": until})
     return BLOCKED_AT_PROMPT
 

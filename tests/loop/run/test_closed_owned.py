@@ -1,5 +1,6 @@
 from unittest.mock import Mock, patch
 
+from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
 
@@ -297,3 +298,31 @@ class ClosedOwnedTest(LoopCase):
         self.assertIn("advisor on loop host: checkout still exists", decision.subject)
         self.assertNotIn("unavailable", decision.subject)
         self.assertTrue(checkout.is_dir())
+
+    def test_parked_coder_blocks_cleanup_when_its_host_is_unavailable(self):
+        self.ticket["pull_request"] = None
+        owner = dict(issue=1, dispatch="old", terminal="parked", host="offline", account="acct",
+                     route="codex/sol/medium", tier="normal")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "offline", "parked")
+            store.record_owned(1, "remote_branch", "", "task/a")
+            with store._transaction(immediate=True):
+                store.park_coder(owner, self.clock.now, 1)
+        decision = self.decision_after_retries()
+        self.assertIn("terminal on offline: parked coder host offline is unavailable", decision.subject)
+        self.assertIn("remote_branch task/a: parked coder host offline is unavailable", decision.subject)
+
+    def test_tracking_failure_before_removal_explains_all_remaining_resources(self):
+        self.linked_worktree("MERGED")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a")
+        self.tracking.pulls = Mock(side_effect=TrackingError("pull sample unavailable"))
+        decision = self.decision_after_retries()
+        self.assertIn("worktree on mac: pull sample unavailable", decision.subject)
+        self.assertIn("local_branch task/a: pull sample unavailable", decision.subject)
+
+    def test_failure_reading_merged_head_after_receipt_is_actionable(self):
+        self.linked_worktree("MERGED")
+        self.tracking.pulls = Mock(side_effect=[{}, TrackingError("head lookup failed")] * 4)
+        decision = self.decision_after_retries()
+        self.assertIn("worktree on mac: head lookup failed", decision.subject)

@@ -5,7 +5,7 @@ from fleet.github.client import GitHub, GitHubError, gh
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.issue import decision_issue
-from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
@@ -47,18 +47,18 @@ def posted(comments, body):
                  if (comment.get("body") or "").strip() == body.strip()), None)
 
 
-def publish(tracking, database, verdict, now):
+def publish(read_comments, database, verdict, now):
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
     with host_lock(f"verdict-{retry_id(f'{repo.casefold()}#{issue}')}"):
         with open_project(database) as store:
             current = store.canonical_verdict(repo, issue, sha)
-        return publish_pending(tracking, database, current, now)
+        return publish_pending(read_comments, database, current, now)
 
 
-def publish_pending(tracking, database, verdict, now):
+def publish_pending(read_comments, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    seen = decision_issue(tracking, repo, issue).get("comments") or []
+    seen = read_comments()
     comments = trusted(seen)
     legacy = legacy_verdicts(comments, sha)
     if verdict.url or not agrees(verdict, legacy):
@@ -75,7 +75,7 @@ def publish_pending(tracking, database, verdict, now):
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
     if sent:
-        return decision_issue(tracking, repo, issue).get("comments") or []
+        return read_comments()
     return seen
 
 
@@ -99,16 +99,44 @@ def reconcile_unleased(loop, project, state):
         return reconcile(loop.tracking, project.database, state, loop.clock(), comments=fresh.get("comments") or [])
 
 
-def reconcile(tracking, database, state, now, *, session=None, sha=None, comments=None):
+def finish_review(loop, database, state, lease, report):
+    key = (*state.key, lease.session.dispatch, lease.commit)
+    attempt = loop.verdict_timeouts.pop(key, 0)
+    timeout = "tracking GET issues: HTTP Error 504: issue read timed out waiting for issue details and links"
+    while attempt < 3:
+        try:
+            return reconcile(loop.tracking, database, state, loop.clock(), session=lease.session, sha=lease.commit)
+        except TrackingError as error:
+            if report is None or str(error) not in (timeout, f"{timeout} (#{lease.issue})"):
+                raise
+            attempt += 1
+            loop.jobs.publish({**report, "attempt": attempt, "error_class": "TrackingError",
+                               "state": f"failed: TrackingError: {error}"})
+            if attempt == 1:
+                loop.verdict_timeouts[key] = attempt
+                return
+    with open_project(database) as store:
+        if (state.head_sha != lease.commit or state.blocked
+                or not store.posted_review(*state.key, lease.commit, lease.session)):
+            return
+    return reconcile(loop.tracking, database, state, loop.clock(), session=lease.session, sha=lease.commit,
+                     read_comments=partial(loop.tracking.fresh_comments, *state.key))
+
+
+def reconcile(tracking, database, state, now, *, session=None, sha=None, comments=None, read_comments=None):
+    if read_comments is None:
+        def read_comments():
+            return decision_issue(tracking, *state.key).get("comments") or []
+
     sha = sha or state.head_sha
     if comments is None:
-        comments = decision_issue(tracking, state.repository, state.issue).get("comments") or []
+        comments = read_comments()
     outcome = decide(database, state, None, comments, sha, session)
     if outcome == "publish":
         with open_project(database) as store:
             verdict = store.canonical_verdict(state.repository, state.issue, sha)
         if verdict:
-            comments = publish(tracking, database, verdict, now)
+            comments = publish(read_comments, database, verdict, now)
             outcome = decide(database, state, None, comments, sha, session)
     if outcome == "wait" and (head := fresh_head(state.repository, state.branch)):
         outcome = decide(database, state, head, comments, sha, session)

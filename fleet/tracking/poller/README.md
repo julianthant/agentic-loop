@@ -40,6 +40,14 @@ page without using primary quota. Scheduled issue-detail GraphQL reads use the i
 invalidations. Sub-issues and blockers use conditional REST pages. A REST link failure can retry
 without repeating a successful GraphQL detail read.
 
+For open issues, each poll takes same-repository blocker states from the issue sample,
+including closures and reopens in the final delta. An unchanged issue needs a REST
+recheck only when a blocker belongs to another repository, is absent from the sample,
+or the dependency summary reports more links than were returned. These rechecks run
+at most once every six minutes per dependent. A failed recheck keeps known blockers
+marked stale until the next successful refresh or the sample resolves them all.
+Changes to the issue version, summaries or card revision still refresh links immediately.
+
 Conditional requests still add request traffic. Several active projects on one token can
 trigger GitHub's secondary rate limit even when most REST responses are 304s. The poller honors
 retry instructions and reports a shared cooldown in `status()`.

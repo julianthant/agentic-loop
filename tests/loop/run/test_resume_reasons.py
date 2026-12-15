@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.inputs import TrackingError
 
-from .support import row
+from .support import held_blocker, row
 from .test_rounds import RoundCase
 
 RECORDED = (
@@ -18,7 +18,7 @@ RECORDED = (
 
 class RecordedReasonsTest(RoundCase):
     def assert_resumes(self, reason, *numbers):
-        blockers = [row(number, status="Backlog") for number in numbers]
+        blockers = [held_blocker(number) for number in numbers]
         self.tracking.rows.extend(blockers)
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
         for blocker in blockers:
@@ -58,7 +58,7 @@ class RecordedReasonsTest(RoundCase):
         self.assert_repository_reference_resumes("`other/project#3`")
 
     def assert_repository_reference_resumes(self, detail):
-        blocker = row(3, status="Backlog")
+        blocker = held_blocker(3)
         reason = f"Waiting on: {detail}"
         fresh_issue = self.tracking.fresh_issue
 
@@ -74,7 +74,7 @@ class RecordedReasonsTest(RoundCase):
 
     def test_ambiguous_additional_wait_keeps_the_round_parked(self):
         self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"},
-                                   row(3, status="Backlog"), row(4, status="Backlog")])
+                                   held_blocker(3), held_blocker(4)])
         for detail in ("issue:2. Ticket:3 must close too.",
                        "issue:2 - ticket:3 must close too",
                        "issue:2; also wait for #3 to close",

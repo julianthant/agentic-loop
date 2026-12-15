@@ -40,9 +40,13 @@ class StartBalanceTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["route"], controls.OPUS)
 
-    def test_a_manual_restart_reuses_the_only_seat_its_outgoing_lease_holds(self):
+    def test_a_manual_restart_waits_until_the_only_seat_is_free(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.busy_elsewhere(issue=7, account="acct-claude", route=controls.OPUS)
+        [old] = self.leases()
+        self.assertEqual(self.fleet("restart", "7")[0], 75)
+        self.assertEqual(self.leases()[0].session, old.session)
+        controls.ControlsTest.allow_successor(self)
         code, out, err = self.fleet("restart", "7")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["route"], controls.SOL)

@@ -14,6 +14,9 @@ class FakePoller:
     def issue_snapshot(self, repository, number):
         return self.snapshot(repository), self.seen_revision, 0
 
+    def list_snapshot(self, repository):
+        return self.snapshot(repository), lambda number: self.cached_comments(repository, number)
+
     def snapshot(self, repository):
         issue = {"number": 7, "body": repository, "type": {"name": "Task"}}
         detail = {"cards": [{"id": "card", "stage": {"name": self.stage}}],

@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -9,6 +10,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 SAFE_GITHUB_REASONS = frozenset({
+    "operator_approval_paths must list repository-relative paths",
     "landing requires the ticket's configured task branch",
     "landing worktree does not match the ticket branch",
     "landing worktree has local changes",
@@ -45,6 +47,27 @@ MAKE_DRAFT = """
 mutation LandingDraft($id: ID!) {
   convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
 }"""
+
+
+SAFE_FAILURE_PREFIX = re.compile(
+    r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
+)
+
+
+def failure_reason(detail):
+    if detail.startswith("GitHub GraphQL failed:") and "rate limit" in detail.lower():
+        reset = re.search(r"reset_at=([0-9]{1,10})$", detail)
+        when = datetime.fromtimestamp(int(reset[1]), UTC) if reset else None
+        timing = f"resets at {when:%Y-%m-%d %H:%M:%S} UTC" if when else "reset time unavailable"
+        return f"GitHub GraphQL rate limit reached, {timing}"
+    if detail in SAFE_GITHUB_REASONS:
+        return detail
+    if failure := SAFE_FAILURE_PREFIX.match(detail):
+        return failure[1]
+    if command := re.match(r"git ([a-z-]+) failed:", detail):
+        verb = "merge" if command[1] == "-c" else command[1]
+        return f"git {verb} failed during landing"
+    return "GitHub did not complete a landing request"
 
 
 def conflicting(pull):
@@ -145,6 +168,32 @@ class LandingGit:
         if code not in (0, 1):
             raise GitHubError(f"git merge-base failed: {output}")
         return code == 0
+
+    def approval_diff(self, base, head, paths):
+        return self.checked("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
+                            "--no-ext-diff", base, head, "--", *(f":(top,literal){path}" for path in paths))
+
+    def approved(self, base, head, paths, approvals):
+        if not isinstance(paths, list) or any(
+            not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/")
+            or "\\" in path or "\0" in path for path in paths
+        ):
+            raise GitHubError("operator_approval_paths must list repository-relative paths")
+        if not paths:
+            return True
+        delta = self.approval_diff(base, head, paths)
+        if not delta:
+            return True
+        for sha in approvals:
+            prior = self.checked("rev-parse", f"--disambiguate={sha}")
+            if prior == head:
+                return True
+            if not COMMIT.fullmatch(prior) or self.checked("cat-file", "-t", prior) != "commit":
+                continue
+            code, origin = self.run("merge-base", base, prior)
+            if not code and self.approval_diff(origin.strip(), prior, paths) == delta:
+                return True
+        return False
 
     def equivalent(self, reviewed, base, head, allowed):
         if self.worktree_head() != head or not self.ancestor(base, head):

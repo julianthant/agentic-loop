@@ -30,6 +30,14 @@ class ReleaseTest(ControlsCase):
         tracking.write_card(repo, number, field, value)
         return False
 
+    def test_release_keeps_operator_holds_and_open_blockers_visible(self):
+        ticket = self.tracking.rows[0]
+        ticket["blocked_by"] = [{"number": 8, "state": "OPEN"}]
+        for label, expected in (("held", "Held"), ("later", "Held"), (None, "Blocked")):
+            ticket["labels"] = [{"name": label}] if label else []
+            self.assertEqual(self.fleet(*BASE, "--request", f"release-{label}")[0], 0)
+            self.assertEqual(self.tracking.cards[-1], (7, "status", expected))
+
     def test_release_requeues_a_held_card_whose_sessions_already_ended(self):
         with patch("fleet.cli.release.GitHub", autospec=True) as github:
             code, out, error = self.fleet(*ARGS)

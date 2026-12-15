@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet.github.checkout import git
 from fleet.orca import Orca, OrcaError
-from tests.orca.support import Runner
+from tests.orca.support import Runner, ok
 from tests.orca.test_adapter import NO_WORKTREES
 
 
@@ -26,7 +26,7 @@ class BranchAllocationTest(unittest.TestCase):
 
     def test_a_suffixed_branch_names_requested_and_allocated_branch_refs_and_request(self):
         runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}},
-                                              "orca-request-7"))
+                                              "orca-request-7"), ok({}))
         with self.assertRaises(OrcaError) as caught:
             Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1,
                                          on_create=lambda path: None)
@@ -36,9 +36,10 @@ class BranchAllocationTest(unittest.TestCase):
                                             "remote": self.head, "request": "orca-request-7"})
         for part in ("task/a-2", "orca-request-7", self.head, "local ref none"):
             self.assertIn(part, str(error))
+        self.assertEqual(runner.calls[-1][:5], ["orca", "worktree", "rm", "--worktree", "path:/wt/a-2"])
 
     def test_restart_without_creation_callbacks_still_reports_a_suffixed_branch(self):
         runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "task/a-2"}},
-                                              "restart-request"))
+                                              "restart-request"), ok({}))
         with self.assertRaisesRegex(OrcaError, "allocated task/a-2.*request restart-request"):
             Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1)

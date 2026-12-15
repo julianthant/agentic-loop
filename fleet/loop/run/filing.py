@@ -313,12 +313,12 @@ class _Filing:
             raise
         save_bug(self.database, issue["number"], keys, stage="complete", origin=origin, identity=identity)
 
-    def _create_rest(self, step, identity, method, path, fields=None):
+    def _create_rest(self, step, identity, method, path, fields=None, **options):
         if method == "POST" and path == f"repos/{self.repo}/issues":
             charged, day = charge_create(self.database, self.loop.clock, self.run["id"], step, identity, self.cap)
             if not charged:
                 raise CreateCapReached(day)
-        return self.github.rest(method, path, fields)
+        return self.github.rest(method, path, fields, **options)
 
     def _summary(self, error):
         return text.summary(self.project.root, self.run["sha"], error)

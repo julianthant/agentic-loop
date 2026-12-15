@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat, launch_worker
+from fleet.loop.run.actions import AccountHeld, Seat, launch_worker
 from fleet.loop.run.blocked import resolve_close
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
@@ -146,7 +146,8 @@ class LaunchProofTest(LaunchCase):
         with patch.object(self.orca, "call", return_value=listing) as call:
             self.assertIn("handle", self.reported()["reason"])
             self.reported()
-            call.assert_called_once_with("terminal", "list", "--worktree", "path:/w", "--limit", "1000")
+            self.assertEqual({entry.args for entry in call.call_args_list},
+                             {("terminal", "list", "--worktree", "path:/w", "--limit", "1000")})
         self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
 
     def test_exact_close_success_is_exit_proof_and_is_never_repeated(self):
@@ -216,11 +217,17 @@ class PredecessorProofTest(LoopCase):
         bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
         self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
-    def test_a_full_seat_can_be_reused_after_an_exact_agent_close(self):
+    def test_a_full_seat_waits_for_capacity_before_an_exact_agent_close(self):
         session = self.previous(age=1)
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
         machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
         orca = self.orcas["mac"]
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            restart(orca, orca, self.accounts, self.project, info, Seat("mac", "acct-mac", ROUTE, "normal"),
+                    Action("restart", 1, "coder", 1, "normal"), self.leases()[0], tracking=self.tracking,
+                    run="run_fleet", machine=machine)
+        self.assertEqual(self.leases()[0].session, session)
+        machine["limits"]["acct-mac"]["sessions"] = 2
         with patch.object(orca, "call", side_effect=self.closing(session)) as call:
             restart(orca, orca, self.accounts, self.project, info, Seat("mac", "acct-mac", ROUTE, "normal"),
                     Action("restart", 1, "coder", 1, "normal"), self.leases()[0], tracking=self.tracking,

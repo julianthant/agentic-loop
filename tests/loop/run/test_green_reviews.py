@@ -11,7 +11,7 @@ from .test_rounds import SHA, run
 
 
 class GreenReviewsTest(ReviewCase):
-    def interrupted_review(self):
+    def interrupted_review(self, message="tracking GET issues: timed out"):
         self.push()
         self.runs(run(conclusion="success"))
         self.check()
@@ -20,7 +20,7 @@ class GreenReviewsTest(ReviewCase):
 
         def timeout_after_launch(repo, issue):
             if self.orcas["mac"].workers:
-                raise TrackingError("tracking GET issues: timed out")
+                raise TrackingError(message)
             return fresh(repo, issue)
 
         with patch.object(self.tracking, "fresh_issue", side_effect=timeout_after_launch):
@@ -65,6 +65,16 @@ class GreenReviewsTest(ReviewCase):
         self.check()
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual(len(self.orcas["mac"].workers), 1)
+
+    def test_review_backoff_names_the_tracking_wait_that_timed_out(self):
+        message = "tracking GET issues: HTTP Error 504: issue read timed out waiting for comments (#1)"
+        worker = self.interrupted_review(message)
+        self.accounts.reservations(seats.record_exit, worker["dispatchId"], self.clock(),
+                                   host="mac", terminal="different-terminal")
+        self.check()
+        result = self.check()
+        self.assertIn(f"waiting: TrackingError: {message}",
+                      [a["state"] for a in result["actions"] if a["kind"] == "review" and a["issue"] == 1])
 
     def test_open_blocker_names_the_dependency_in_the_review_action(self):
         self.push()

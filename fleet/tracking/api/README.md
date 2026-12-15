@@ -6,6 +6,19 @@ leases and the machine's `accounts.sqlite3` for account readings (the last one a
 results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
 and Projects boards and write access to their card fields.
 
+After a poll cycle in which issues, issue details and comments all succeeded, at most every 30 seconds, the
+service writes those three answers with their fetch times to `roadmap/tracking-snapshot.json`, which the
+required `roadmap/` ignore keeps out of git. The file holds no credentials, cursors or card revisions and is
+replaced atomically with a schema version; a failed or partial cycle leaves the last file in place. On start,
+serve checks the whole file against one schema and installs it only as an answer cache: the poller starts cold,
+and until it has good data for a source, reads of that source answer from the cache with the original fetch
+time and `restored: true`, so `age_seconds` and `stale` stay true. Ordinary issue and lease reads then need no
+GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes cached
+comments reports the older fetch time and is stale when either part is; issue and list reads that use restored
+details or comments report their fetch time and `restored: true`. Once the poll confirms a source, its cached
+answer is dropped for good. A missing, unreadable, other-version or
+schema-violating file, or one whose details do not match its issue list, logs one `tracking snapshot … unusable` line and starts cold with nothing restored.
+
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
 A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send
 `Authorization: Bearer <token>` on every route, including the stream. Use an encrypted
@@ -20,7 +33,8 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
 | `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, `asking` for an unanswered question, `hold` as `operator`, `question` or `null`, `waits_on` as the `repository` and `number` of each issue the loop reads the reason as waiting on, and `needs_person` for a reason whose wait itself is a person (`Waiting on: operator`, `orchestrator`, `approval`, `ruling`, `permission` or `please decide …` directly after the colon); a person word elsewhere in the reason, such as `Waiting on: issue:2554. Ruling: …`, is not one; the whole field is `null` with no round row), `batch` (for an issue labelled `later`, the batch ticket number the newest trusted `Ruling:` comment or else the body names as `batch #<n>`, `batch (#<n>)`, `batched into #<n>` or `batch ticket #<n>`; otherwise `null`; list rows only, read from cached comments), and `waiting` (unanswered `questions` of live leases as `id` and `text`, and `question_hold` for a question-linked hold; `null` with neither). The page lists no decisions; it uses `waits_on` and `needs_person` to place rounds with no lease in its collapsed **Waiting** section |
-| `/api/issues?repo=…&number=…` | One issue with up to 1,000 comments. Ordinary reads use the poll for up to 30 seconds when the issue has matching details and no pending card change. Identical misses share one live read while it runs against the same issue-list snapshot and pending card revision. Ordinary poll hits include cached comments from the repository feed. A missing or stale feed falls back to conditional REST reads. With `&fresh=1`, concurrent reads share issue details and reuse them for less than three seconds within the same poll observation and card revision. The loop sends `X-Fleet-Caller: loop` to accept a poll only when both the issue list and that issue’s board details are under three seconds old. Each fresh request independently revalidates comments so callers see their own writes |
+| `/api/issues?repo=…&number=…` | One issue with up to 1,000 comments. Ordinary reads use the poll for up to 30 seconds when the issue has matching details. Confirmed card writes overlay the poll until it catches up. An unresolved invalidation still forces a live read. Identical misses share one live read while it runs against the same issue-list snapshot and pending card revision. Ordinary poll hits include cached comments from the repository feed. A missing or stale feed falls back to conditional REST reads. With `&fresh=1`, concurrent reads share issue details and reuse them for less than three seconds within the same poll observation and card revision. The loop sends `X-Fleet-Caller: loop` to accept a poll only when both the issue list and that issue’s board details are under three seconds old. Each fresh request independently revalidates comments so callers see their own writes |
+| `/api/issues?repo=…&number=…&comments=1` | Fresh comment sample only. Verdict stops use this after repeated detail timeouts to check publication and conflicting reviews. |
 | `/api/issue-lookup?repo=…&number=…` | Issue number, title, state and closure timestamp |
 | `/api/issue-lookup?repo=…&title=…` | Same fields for an exact, case-sensitive title |
 | `/api/issue-lookup?repo=…&prefix=…` | An array with those fields for every title starting with the prefix |
@@ -43,7 +57,18 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/events` | Server-sent change events |
 | `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
-Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`, plus `restored: true` while a source still holds the restart snapshot.
+The GraphQL budget in `/api/status` reports `demand_points_last_hour` by source, caller and reason.
+For example, `card_field.loop.retry` counts points spent checking fields on retried loop writes.
+`issue_on_demand` distinguishes ordinary misses before the first successful live issue poll
+(`cold_restart`) from later misses (`poll_miss`), explicit reads (`fresh_read`), and card lookups
+(`card_write` or `retry`). The initiating caller gets the full charge for a shared request.
+Loop card jobs and transport replays mark retries. Unmarked card clients appear as `card`.
+The counters restart with tracking and cover field lookups, including no-ops, but exclude mutations.
+
+Card lookups and field checks wait if reserving the request would take GraphQL below the floor.
+Fresh decisions can still use that allowance. A GitHub rate refusal during a card operation
+returns HTTP 429 with the reset time when supplied. Loop card jobs share the cooldown across projects.
 Budget refusals return HTTP 503 with `error`, `budget` and `retry_at` (Unix seconds).
 The HTTP reason also names the budget and retry time for CLI callers. A fresh scheduled
 sample remains available until stale. The retry time accounts for paid calls leaving
@@ -81,6 +106,7 @@ or force-check conflicts return 409.
 | POST route | Body and response |
 | --- | --- |
 | `/api/cards?repo=…&number=…` | `{"field":"stage","value":"Coding"}` sets a field and returns the updated card. Fields are `status`, `stage`, `step`, `agent` and `area`. Use `null` to clear a field. A `Needs you` stage write may add `question` (a confirmed message ID or its forwarded ID, not an `ask:` receipt) to link the hold to that open question. Each hold write is an operation; ownership changes only when GitHub confirms it, and earlier unconfirmed operations then end. A write that fails before any change reaches GitHub is dropped; one whose outcome is unknown stays unsettled until the same write is repeated, which works even after the question is answered. Until then the confirmed owner stays in effect; with no confirmed owner, an unsettled question link still protects its asker. A `Needs you` write without `question` is an operator hold. Deleting a lease cancels its unsettled links. A stage or step write may add `owner` (`role`, `dispatch`, `terminal`): it returns 409 while the card shows an operator hold, a hold write is unsettled, or the linked question is open or not that session's; the link is retired only after that same session's stage and then step land. `fleet release` adds `release` (its operation ID); the reply is `{"claimed": true}`, with nothing written, once a claim other than the one recorded at the release's start, or a lease other than its original sessions, appears. Release clears that recorded claim before it sets Status `Todo`. |
+| `/api/ci-skips?repo=…&number=…` | Operator only: send `X-Fleet-Operator-Token` (403 otherwise) and `{"reason": "…"}`. For an open non-UI ticket whose round waits on task CI, posts `Task CI skipped for review on <sha>` with the reason on the issue, unless a trusted comment already has that exact heading and a reason, then records the skip for that head. Requests for one ticket run one at a time. Returns `issue`, `sha`, `posted`, the `comment` URL and the published `reason`; a repeat posts nothing and keeps the published reason, even when it sends another one. A UI ticket or a round not waiting on task CI returns 409. |
 | `/api/leases?repo=…&number=…` | A lease action, documented below. Returns the affected lease or `null` after deletion. |
 | `/api/loop/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
 | `/api/loop/result` | `checked_at`, `next_check_at`, `actions` (objects) and `hosts_down` (strings), plus `request_id` for a forced check. Returns the updated request and result. |

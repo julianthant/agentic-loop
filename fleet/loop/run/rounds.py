@@ -3,7 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
-from fleet.loop.decide import DEAD_AGE, Action, base_red, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, gates, landing, landing_tracking, parking, settlement
@@ -17,6 +17,7 @@ from fleet.loop.run.dependency_resume import (RESUME, RESUME_HOLD, fresh_blocker
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
+from fleet.store.ci_skips import ci_skip
 from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
@@ -78,10 +79,11 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if base_red.waiting(state):
             pending.append(state)
             continue
-        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
+        approval_hold = state.state == "landing" and reason == approval.WAIT
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold or approval_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            condition = "landing-gate" if gate_hold else condition
+            condition = "landing-gate" if gate_hold or approval_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:
@@ -215,6 +217,8 @@ def check_ci(loop, project, state):
                 loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal,
                 host=state.host, handoff=(project.database, state)):
             raise OrcaError("waiting for the coder that handed off CI to stop")
+    if skipped := ci_skipped(loop, project, state):
+        return skipped
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
@@ -241,6 +245,18 @@ def check_ci(loop, project, state):
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
                                  notes=notes, blocked=blocked, failure=failure):
             return store.ticket_round(*state.key)
+
+
+def ci_skipped(loop, project, state):
+    with open_project(project.database) as store:
+        if state.state != "ci_pending" or not ci_skip(store, *state.key, state.head_sha):
+            return None
+    _, info = read_ticket(decision_issue(loop.tracking, *state.key), loop.machine["tiers"])
+    if info.kind.casefold() == "ui":
+        return None
+    with open_project(project.database) as store:
+        store.settle_round_ci(state, "ci_green")
+        return store.ticket_round(*state.key)
 
 
 def reconcile_round(loop, project, state, watch_ci):
@@ -358,8 +374,7 @@ def current_head(store, state):
 
 
 def card_updates(ticket, info, lease):
-    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route),
-              ("status", info.status, "In Progress"))
+    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route))
     return [(field, expected) for field, current, expected in fields if current != expected]
 
 

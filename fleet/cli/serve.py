@@ -58,6 +58,7 @@ def projects_at(roots):
             create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
             config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
             config["production_branch"], config.get("pr_ci_workflow"), allow_ci_rerun=allow_ci_rerun,
+            hosts=tuple(config["hosts"]),
         )
     return projects, configs
 

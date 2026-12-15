@@ -15,6 +15,9 @@ from tests.store.test_events import logged
 from .support import MACHINE, ROUTE, LoopCase, row
 
 
+TIMEOUT = "tracking GET issues: HTTP Error 504: issue read timed out waiting for "
+
+
 class DecisionLogTest(LoopCase):
     def test_failed_job_logs_the_exception_class_and_message(self):
         self.loop.log_actions = LoopLog(self.dir).actions
@@ -23,6 +26,14 @@ class DecisionLogTest(LoopCase):
             (7, TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
             (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
+             "TrackingError: message omitted"),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, f"TrackingError: {TIMEOUT}{wait}")
+              for issue, wait in ((9, "a handler"), (10, "issue details and links (#10)"),
+                                  (11, "issue details and links or comments (#11)"), (12, "comments (#12)"))),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, "TrackingError: message omitted")
+              for issue, wait in ((13, "comments (#13) /private/worktree"), (14, "/private/worktree"),
+                                  (15, "a handler\n/private/worktree"))),
+            (16, TrackingError("tracking GET issues: HTTP Error 504: /private/worktree"), True,
              "TrackingError: message omitted"),
         )
 
@@ -144,7 +155,9 @@ class DecisionLogTest(LoopCase):
         full = replace(seat, windows=(UsageWindow("session", 100, None),))
         held = replace(seat, key=AccountKey("mac", "codex", "private-held"), quota_until=now + 100)
         signed_out = replace(seat, key=AccountKey("mac", "codex", "private-signed-out"), reason="sign-in required")
+        timeout = replace(seat, reason="host probe timed out (last good probe: 2026-12-15 01:30:00 UTC)")
         cases += (
+            ("waiting: " + waiting(timeout), "waiting: host probe timed out"),
             ("waiting: " + waiting(full, held, signed_out), "waiting: quota exhausted; quota hold; sign-in required"),
             ("waiting: " + waiting(held, signed_out, tiers=tiers),
              "waiting: quota hold; sign-in required; no configured account"),

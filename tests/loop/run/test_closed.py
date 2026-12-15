@@ -82,7 +82,7 @@ class ClosedTicketTest(ClosedTicketCase):
         self.assertEqual([fields["dispatch"] for name, fields in orca.calls if name == "stop_worker"],
                          ["ctx_advisor", "ctx_reviewer", "ctx_old_1"])
         self.assertIn(("close_terminal", {"terminal": "pane_advisor"}), orca.calls)
-        self.assertEqual(self.tracking.cards, [(1, "stage", None), (1, "agent", None), (1, "status", "Todo")])
+        self.assertEqual(self.tracking.cards, [(1, "stage", None), (1, "agent", None), (1, "status", "Done")])
         self.assertEqual(cli.verbs(), [])
 
     def test_closed_after_merge_finishes_the_card_and_removes_only_proven_worktrees_once(self):

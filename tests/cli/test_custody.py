@@ -106,6 +106,15 @@ class CustodyBudgetCommandTest(TestCase):
         self.assertIn("Run fleet custody started window when measurement begins.", output)
         self.assertIn("Run fleet custody release window when done.", output)
 
+    def test_release_grant_explains_when_starts_resume(self):
+        with (self.root / "fleet.toml").open("a") as config:
+            config.write('quiet_start = "release"\n')
+        code, output, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("until release or budget expiry", output)
+        self.assertNotIn("custody started", output)
+        self.assertIn("Run fleet custody release window when done.", output)
+
     def pin(self, seconds, issue=7):
         moment = 1_700_000_000.0
         real = open_project

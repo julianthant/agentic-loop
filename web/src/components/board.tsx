@@ -40,8 +40,9 @@ const Title = ({ m, row }: { m: Model; row: Row }) => {
   )
 }
 
-export function NowTable({ m }: { m: Model }) {
-  return <>{m.sections.length ? <Active m={m} /> : <Empty>No ticket has work on it right now.</Empty>}</>
+type Section = { name: string; rows: Row[] }
+export function ActiveTable({ m, sections }: { m: Model; sections: Section[] }) {
+  return <>{sections.length ? <Active m={m} sections={sections} /> : <Empty>No ticket is active right now.</Empty>}</>
 }
 
 export function NextUp({ m, note }: { m: Model; note: string | null }) {
@@ -65,12 +66,12 @@ export function NextUp({ m, note }: { m: Model; note: string | null }) {
   )
 }
 
-function Active({ m }: { m: Model }) {
-  const head = (s: Model['sections'][number]) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
+function Active({ m, sections }: { m: Model; sections: Section[] }) {
+  const head = (s: Section) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
   return (
     <>
       <div className="grid gap-4 md:hidden">
-        {m.sections.map((s) => (
+        {sections.map((s) => (
           <section key={s.name} aria-label={s.name}>
             <h3 className="rounded-md bg-muted px-2 py-1.5 text-[13px]">{head(s)}</h3>
             <ul>{s.rows.map((row) => (
@@ -86,7 +87,7 @@ function Active({ m }: { m: Model }) {
           <th className="py-2 pr-3 font-medium">Ticket</th><th className="py-2 pr-3 font-medium">Stage</th>
           <th className="py-2 pr-3 font-medium">Status</th><th className="py-2 font-medium">Who</th>
         </tr></thead>
-        {m.sections.map((s) => (
+        {sections.map((s) => (
           <tbody key={s.name}>
             <tr><th scope="rowgroup" colSpan={4} className="bg-muted px-2 py-1.5 text-left text-[13px]">{head(s)}</th></tr>
             {s.rows.map((row) => (

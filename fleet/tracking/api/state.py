@@ -13,12 +13,11 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
-from fleet.tracking.poller import INTERVAL, issue_deadline
+from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
-
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
 PERSON_WAIT = re.compile(
@@ -38,9 +37,8 @@ def wait_fields(row):
 def question_text(decision, now):
     if decision is None:
         return None
-    if overdue := overdue_question(decision, now):
-        return f"{overdue}. {decision.body}"
-    return decision.body
+    overdue = overdue_question(decision, now)
+    return f"{overdue}. {decision.body}" if overdue else decision.body
 
 
 class APIError(Exception):
@@ -60,6 +58,7 @@ class Project:
     production_branch: str | None = None
     pr_ci_workflow: str | None = None
     allow_ci_rerun: bool = True
+    hosts: tuple[str, ...] = ()
 
     def describe(self):
         return {key: value for key, value in vars(self).items() if key != "database"}
@@ -69,22 +68,21 @@ class Tracking:
     def __init__(self, projects, poller, *, card_writer=None, accounts_database=None):
         self.projects = dict(projects)
         self.poller = poller
-        self.events = Events()
-        self.cards = Cards()
+        self.events, self.cards = Events(), Cards()
         self.lease_locks, self.metadata_locks = {repo: Lock() for repo in self.projects}, {}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
-        self.card_writer = card_writer
-        self._card_mutation, self._card_mutation_lock = local(), Lock()
+        self.card_writer, self._card_mutation, self._card_mutation_lock = card_writer, local(), Lock()
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
         self.event_logs = {repo: ProjectEvents(project.database, repo) for repo, project in self.projects.items()}
-        self.event_marks = {}
-        self.events_pruned_at = {}
+        self.event_marks, self.events_pruned_at = {}, {}
         for repo in self.event_logs:
             try:
                 self.event_marks[repo] = self.event_logs[repo].last_id()
             except StoreError:
                 continue
+        if isinstance(poller, Poller):
+            poller.keep_snapshots({repo: project.database.with_name(SNAPSHOT_NAME) for repo, project in self.projects.items()})
 
     def register_projects(self):
         if self.accounts is not None:
@@ -139,13 +137,14 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         flights = self.poller.issue_flights
-        use_poll = tracked and details is not None and not pending and not sample["stale"]
+        use_poll = tracked and self.cards.usable(repo, number, sample, details, pending, fresh)
         if fresh:
             started = (details or {}).get("detail_poll_start")
             use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
                         and started is not None and 0 <= flights.clock() - started < INTERVAL)
         discussion_sample = sources.get("comments")
-        cached = comments and not fresh and discussion_sample and not discussion_sample["stale"]
+        cached = comments and not fresh and discussion_sample and (
+            not discussion_sample["stale"] or discussion_sample.get("restored") or sample.get("restored"))
         fetch_comments = comments and not fresh and not cached
         if not use_poll:
             def fetch():
@@ -159,7 +158,7 @@ class Tracking:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
         if cached:
-            discussion = discussion_sample["data"]
+            discussion, sample = discussion_sample["data"], with_oldest(sample, discussion_sample)
         elif comments and (use_poll or fresh):
             discussion = flights.read(
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number),
@@ -258,20 +257,20 @@ class Tracking:
         if route == "decisions":
             return self.decision_list()
         if route == "leases":
-            if number is None:
-                return self.leases(repo)
-            return self.issue(repo, number, comments=False, caller="leases")["data"]["leases"]
-        if route == "issues" and number is not None:
-            return self.issue(repo, number)
+            return (self.leases(repo) if number is None else
+                    self.issue(repo, number, comments=False, caller="leases")["data"]["leases"])
         self.project(repo)
         if route == "jobs":
             return self.poller.jobs(repo, number)
         if route == "job-errors":
             return self.poller.job_errors(repo, number)
-        sources = self.poller.snapshot(repo)
-        return self.issue_list(repo, sources, self.leases(repo)) if route == "issues" else sources[route]
+        if route == "issues":
+            if number is not None:
+                return self.issue(repo, number)
+            return self.issue_list(repo, self.leases(repo), *self.poller.list_snapshot(repo))
+        return self.poller.snapshot(repo)[route]
 
-    def issue_list(self, repo, sources, rows):
+    def issue_list(self, repo, rows, sources, comments):
         sample = sources["issues"]
         if sample["data"] is None:
             return sample
@@ -284,7 +283,7 @@ class Tracking:
         return sample | {"data": [
             self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
                            round_state=rounds.get(number), waiting=waiting.get(number))
-            | {"batch": batch_of(row, self.poller.cached_comments(repo, number)) if labelled_later(row) else None}
+            | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}
 
@@ -359,10 +358,11 @@ class Tracking:
             return state
 
     def event_sources(self):
-        snapshots = {repo: self.poller.snapshot(repo) for repo in self.projects}
-        for repo, sources in snapshots.items():
+        snapshots = {}
+        for repo in self.projects:
+            snapshots[repo], comments = self.poller.list_snapshot(repo)
             for name in ("milestones", "pulls", "runs", "heads"):
-                yield (name, repo), sources[name]["data"]
+                yield (name, repo), snapshots[repo][name]["data"]
             try:
                 leases = self.leases(repo)
             except StoreError:
@@ -370,7 +370,7 @@ class Tracking:
                 continue
             yield ("project_health", repo), {"error": None}
             yield ("leases", repo), [stable_lease(lease) for lease in leases]
-            issues = self.issue_list(repo, sources, leases)["data"]
+            issues = self.issue_list(repo, leases, snapshots[repo], comments)["data"]
             yield ("issues", repo), None if issues is None else [
                 row | {"leases": [stable_lease(lease) for lease in row["leases"]]} for row in issues
             ]

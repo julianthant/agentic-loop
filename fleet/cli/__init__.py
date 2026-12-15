@@ -43,16 +43,17 @@ def main(argv=None):
 
     loop.add_parser(verbs)
 
-    from fleet.cli import ticket
+    from fleet.cli import cards, ticket
 
+    cards.add_parser(verbs)
     ticket.add_parser(verbs)
-    from fleet.cli import ask, custody, done, runner, test_slot, track, watch
+    from fleet.cli import ask, custody, done, runner, skip_ci, test_slot, track, watch
 
-    for verb in (track, watch, ask, test_slot, done, custody, runner):
+    for verb in (track, watch, ask, test_slot, done, custody, runner, skip_ci):
         verb.add_parser(verbs)
-    from fleet.cli import audit, findings, force_land, plan, release, reroute, restart, settle_round, start, ticket_check
+    from fleet.cli import audit, findings, force_land, plan, redirect_wait, release, reroute, restart, settle_round, start, ticket_check
 
-    for verb in (start, restart, reroute, release, settle_round, force_land, plan, audit, ticket_check, findings):
+    for verb in (start, restart, reroute, redirect_wait, release, settle_round, force_land, plan, audit, ticket_check, findings):
         verb.add_parser(verbs)
     from fleet.cli import decisions, handoff
 
@@ -85,9 +86,9 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
-    if args.verb == "force-land" and any(os.environ.get(key) for key in (
+    if args.verb in ("force-land", "redirect-wait") and any(os.environ.get(key) for key in (
             "FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID", "ORCA_AGENT_LAUNCH_TOKEN")):
-        print("fleet force-land: use a private operator shell outside a worker session.", file=sys.stderr)
+        print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
         return 1
     if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
         print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
@@ -104,6 +105,8 @@ def main(argv=None):
         return args.run_test_slot(args)
     if args.verb == "custody":
         return args.run_custody(args)
+    if args.verb == "skip-ci":
+        return args.run_skip_ci(args)
     if args.verb == "close-spawned":
         return args.run_close_spawned(args)
     if args.verb == "serve":

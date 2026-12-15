@@ -17,11 +17,12 @@ from .test_review_rounds import ReviewCase
 
 
 def grant(case, project, issue=2, *, quiet=True):
+    mode = '"release"' if quiet == "release" else str(quiet).lower()
     example = Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml"
     write_workflows(project.root, "release.yml")
     (project.root / "fleet.toml").write_text(
         example.read_text() + '\n[hosts.mac]\ncheckout = "/checkouts/mac"\n'
-        f'\n[custody.window]\nhost = "mac"\nquiet_start = {str(quiet).lower()}\n')
+        f'\n[custody.window]\nhost = "mac"\nquiet_start = {mode}\n')
     owner = {"dispatch": f"ctx_old_{issue}", "terminal": f"term_old_{issue}"}
     session = LeaseSession(**owner, host="mac", account="acct-mac", route=ROUTE, tier="normal")
     with open_project(project.database, clock=case.clock) as store:
@@ -115,6 +116,23 @@ class QuietStartTest(LoopCase):
         owner = grant(self, self.project)
         self.clock.now += 1199
         with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(2, "coder", **owner)
+        now = self.clock.now
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ())}, now=now)
+        self.assert_held()
+        self.clock.now += 1
+        self.assertTrue(self.started())
+        with open_project(self.project.database) as store:
+            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 2)
+
+    def test_release_mode_holds_past_started_and_twenty_minutes_until_budget(self):
+        owner = grant(self, self.project, quiet="release")
+        with (self.project.root / "fleet.toml").open("a") as config:
+            config.write("max_minutes = 25\n")
+        self.assert_held()
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+            self.clock.now += 1499
             store.update_lease(2, "coder", **owner)
         now = self.clock.now
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ())}, now=now)
@@ -225,6 +243,21 @@ class QuietConflictTest(LandingCase):
 
 
 class QuietReviewTest(ReviewCase):
+    def test_release_mode_keeps_a_fresh_reviewer_waiting_after_started(self):
+        self.tracking.rows.append(row(2, status="In Progress"))
+        owner = grant(self, self.project, quiet="release")
+        self.orcas["mac"].worker_state.side_effect = lambda dispatch, **kwargs: (
+            {} if dispatch == owner["dispatch"] else self.worker_state(dispatch, **kwargs))
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+        self.green()
+        self.assertEqual(self.reviewers(), [])
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.release(store, "window", 2, **owner)
+        for _ in range(3):
+            self.check()
+        self.assertEqual(len(self.reviewers()), 1)
+
     def test_a_fresh_reviewer_waits_for_the_grant(self):
         self.tracking.rows.append(row(2, status="In Progress"))
         owner = grant(self, self.project)

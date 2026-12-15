@@ -20,6 +20,7 @@ from .authors import (
     valid_route as valid_route,
     write_head_author as write_head_author,
 )
+from .ci_skips import CI_SKIPS_SCHEMA
 from .custody import CUSTODY_SCHEMA, migrate_custody
 from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
@@ -277,7 +278,7 @@ def open_project(path, *, clock=time, accounts=None):
                 for statement in (*SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
-                                  *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA):
+                                  *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA, *CI_SKIPS_SCHEMA):
                     connection.execute(statement)
                 migrate_custody(connection)
                 unconfirmed = connection.execute(
@@ -293,6 +294,9 @@ def open_project(path, *, clock=time, accounts=None):
                 migrate_tickets(connection)
                 for statement in SLOT_SCHEMA:
                     connection.execute(statement)
+                if "held_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(landing_slot)")}:
+                    connection.execute("ALTER TABLE landing_slot ADD COLUMN held_at REAL")
+                    connection.execute("UPDATE landing_slot SET held_at = ? WHERE held = 1", (clock(),))
                 create_outcomes(connection)
                 migrate_releases(connection)
                 if not have_owned:

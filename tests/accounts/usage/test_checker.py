@@ -99,7 +99,7 @@ class CheckerTest(TestCase):
 
         def read(host):
             if host == "local":
-                raise TimeoutError("unreachable")
+                raise ConnectionError("unreachable")
             return {("codex", "example"): UsageReading(25, (UsageWindow("weekly", 54, 80),))}
 
         check_accounts(self.store, self.config, read_host=read, now=30)

@@ -77,8 +77,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open a watcher terminal in the worktree and return.
   The watcher reports CI (up to 3 hours) or the command's exit and runs only while the session exists.
-- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
-  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures); a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
@@ -91,12 +90,13 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
   lease row to the new session keeping its start time, restarts and stage. Reviewer handoffs use the `fleet review` model preference.
-  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it prints `waiting:` and exits 75.
+  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. If `fleet handoff` or `fleet restart` then fails, its error says whether the loop restarts the ticket or a retry joins an unconfirmed start. With no free seat it prints `waiting:` and exits 75.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
   Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
+- `fleet skip-ci <n> --reason <text>` (operator only, with `FLEET_OPERATOR_TOKEN`) clears the ticket's current head for review without waiting for task CI, after posting the reason on the issue once. A new push needs task CI or a new skip; landing CI still runs, and UI tickets are refused ([skipping task CI](docs/skip-ci.md)).
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.
@@ -372,14 +372,14 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 
 - Header: the full-suite **health chip** (a dot and one word: Pass, Red, Running, Breaker or Unavailable, then the short SHA; its popover gives the reason, the red-file count with their tickets and a link to the run's commit), **Check loop** (it names the loop when the loop is down, paused or a host is down), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
-  is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
+  is live; below it, the count of Active tickets and a strip counting Todo, Blocked, Waiting and Held tickets by board status.
+  Each count opens its tickets with the reason: the `wait:*` label and step, the open blockers, the hold label, or the ticket's place in the start queue.
 - **Who** column: a round in task CI or review with no lease reads `Waiting on task CI` or `Waiting on review`. Otherwise the newest lease on two lines, role and short model on top, then account, host,
   lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
-- **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
+- **Active** (the tab the page opens on): **Needs you** lists only open `wait:operator` tickets and open decisions; below it, tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight), by milestone in the loop's queue order (issue number), with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
@@ -395,6 +395,6 @@ States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ti
 `waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
 green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
-Below 1024px the page splits into Now, Roadmap and Milestones tabs.
+The page shows Active, Next up, Roadmap, Milestones and Outcomes as tabs.
 
 In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

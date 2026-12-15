@@ -57,35 +57,34 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Save the continuation point in `progress.md` and run
-`fleet done --blocked "Waiting on: issue:<n>"` when a round discovers a dependency.
-`ticket:<n>` also works. Fleet releases the coder lease on handoff, links each
-confirmed open dependency in GitHub, and sets the card to Waiting with the
-blocker in Step. Once the blockers close, a coder resumes from the saved
-progress in the same worktree. The roadmap shows dependency waits, seat waits
-and custody queues as Waiting. A wait on the operator appears as Needs you.
+Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
+when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
+links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
+Once the blockers close, a coder resumes from the saved progress in the same worktree.
+The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
-Other `fleet done --blocked` reasons can put the round on the decision list.
-A coder whose session disappears before `fleet done` can
-be restarted in the same round. The loop restarts a coder at the next check once
-Orca confirms its session exited. An open operator question holds that restart until
-the answer arrives, and the answer restarts it. A coder that
-ends its turn is prompted once. If it then stays idle for 15 minutes after that
-prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
-with an overdue tool restarts after 15 quiet minutes from the single interrupt attempt,
-even if Orca refuses it or the worker has no Dispatch. A live coder queued for custody or waiting on an open
-question is still left alone. Tickets using the existing workflow keep
-their coder lease until the coder explicitly hands off the round.
+After resolving an operator wait, link the open blocker in the same repository. From the project checkout
+in a [private operator shell](#resource-custody), supply the exact saved `round.blocked` text and blocker number.
+For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to choose a window" --dependency 57`.
+The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
+`changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
+A changed hold, lease, claim, pending start, release or open question prevents the redirect.
+The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
 
-An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
-without progress if it has no lease, flag, open blocker, pending CI or landing
-wait, or planned action. The idle flag clears when the round moves or gets a
-lease. A round parked for an operator decision keeps its existing reason.
+Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
+`fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question
+defers restart until the answer arrives. The loop prompts a coder once when its turn ends and restarts it
+after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers
+a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker
+has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
+Tickets using the existing workflow keep their coder lease until explicit handoff.
+
+After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
+pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.
 
 ## Resource custody
 
-Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true`.
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
@@ -110,13 +109,14 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
-starts on the resource's host across projects. Other hosts remain eligible.
-Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
-The command is safe to repeat during the grant. The hold ends at the first of
-that mark, release, or 20 minutes from the grant. Each promotion gets its own
-hold. The grant's time budget continues to run from the grant.
+Both quiet modes hold fresh automatic coder and reviewer starts across projects on the resource's host.
+Other hosts, running sessions, prompts, wakes and replacements for existing leases continue.
+Each promotion gets a new hold and budget, both timed from the grant.
+
+- `quiet_start = "release"` holds starts until release or budget expiry (`max_minutes`, default 60), whichever comes first.
+  `fleet custody started` leaves the hold intact. Budget expiry allows starts while the holder keeps custody.
+- `quiet_start = true` holds starts until the first of measurement start, release or 20 minutes.
+  Mark measurement start with `fleet custody started <resource>` (add `--operator` for operator grants). Repeating it is safe.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff
@@ -201,11 +201,7 @@ verdict once: FIX starts a coder round in the same worktree with `progress.md` a
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.
 
-Every routing step reads the task branch head from GitHub first: reviewer
-admission and replacement, binding a reviewer after a slow start, UI clearance,
-consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
-round. An unavailable head defers the step. A moved head holds the round with one
-decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
@@ -220,17 +216,20 @@ The loop opens or updates the draft PR with the saved body and closing keyword b
 base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
+### Operator approval before auto-merge
+
+Set `operator_approval_paths = [".github/", "scripts/ci/", "scripts/test/ci-files.ts"]` at the top level of `fleet.toml`. Paths are literal and repository-relative. Omit the setting or use an empty list to leave landing unchanged.
+If the PR changes a listed file or directory, Fleet keeps it in draft, shows `waiting: operator approval` on the round and raises one decision. Fleet rechecks automatically.
+An owner, member or collaborator records approval on the issue with `Ruling: operator approved <sha>.` on the first line. Use the landing SHA or a unique prefix of at least seven hex digits.
+Approval of an earlier head carries only for a byte-identical protected diff. Fleet compares each head against its merge base with the landing base using paths, modes and full old and new Git object IDs. Changes elsewhere do not invalidate approval.
+
 ### Same-head PR metadata recheck
 
-In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
-if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
-Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red. Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
 ### Failed metadata during landing
 
-A failed required `PR metadata` check on the landing head opens a counted landing round with
-the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
-GitHub decides whether the check passes, including after partial reruns.
+A failed required `PR metadata` check on the landing head opens a counted landing round with the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress. GitHub decides whether the check passes, including after partial reruns.
 
 Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
 Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.
@@ -386,7 +385,7 @@ Each issue POST charges the UTC day at the time of the write. A create with an
 uncertain reply keeps its charge for that day and is checked for an existing Bug
 before retrying.
 
-A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
+A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. On each pass the supervisor sends one wake for the newest pending trip and one for the newest pending not-run escalation, if present. Each wake counts any older pending entries of its kind. Once Orca accepts a wake, Fleet marks all entries it covers as delivered. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
 
 When the newest `[full_suite].not_run_escalation` runs (default 2) are all `not run`, Fleet sends the registered orchestrator one red-run alert and publishes one `full suite not run` item on the Needs a decision list (`/api/decisions`) with the first and latest SHAs, the reason, both log paths and the latest log's last lines. Another `not run` with the same reason adds nothing; a different reason sends a new alert and replaces the item. A pass or fail removes the item and restarts the count. Fleet reads each recorded verdict once, in order, and keeps the count and reason across run pruning, so a wake retry never skips a verdict. The item stays on the list without being forwarded as mail.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A

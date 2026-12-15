@@ -4,8 +4,13 @@ from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 
 from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
+from fleet.store.accounts import HOST_TIMEOUT
 
-
+NO_SUCCESSOR = "the incumbent session is stopped and no successor started; the loop restarts the ticket"
+UNCONFIRMED_SUCCESSOR = ("the incumbent session is stopped and its successor's start is unconfirmed; "
+                         "a retry joins that start")
+UNRECORDED_STOP = "the incumbent session may be stopped; its state could not be recorded"
+STOP_NOTES = (NO_SUCCESSOR, UNCONFIRMED_SUCCESSOR, UNRECORDED_STOP)
 SAFE_STATES = frozenset({
     "skipped: another wake is in progress",
     "skipped: host down",
@@ -52,6 +57,8 @@ SAFE_REASONS = frozenset({
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 SAFE_JOB_MESSAGES = SAFE_REASONS | {"database is locked", "tracking GET issues: timed out"}
+NAMED_READ_TIMEOUT = re.compile(r"tracking GET issues: HTTP Error 504: issue read timed out waiting for "
+                                r"(?:a handler|(?:issue details and links(?: or comments)?|comments)(?: \(#[0-9]+\))?)")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
                           "released", "resting", "running", "skipped", "started", "starting", "waiting"})
 SWITCH_LABELS = frozenset({"idle", "queued", "running", "started", "waiting"})
@@ -62,6 +69,8 @@ PERCENT = r"[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%"
 def safe_reason(blocker):
     if blocker in SAFE_REASONS:
         return blocker
+    if blocker.startswith(HOST_TIMEOUT):
+        return HOST_TIMEOUT
     for reason in ("usage stale", "usage read failing", "usage read failed"):
         if blocker.startswith(reason + ": "):
             return reason
@@ -121,8 +130,15 @@ def safe_suite_reason(reason):
     return None
 
 
+def failure_message(error):
+    return "; ".join((str(error), *getattr(error, "__notes__", ())))
+
+
 def safe_job_message(message):
-    if message in SAFE_JOB_MESSAGES:
+    for note in STOP_NOTES:
+        if message.endswith(f"; {note}"):
+            return f"{safe_job_message(message.removesuffix(f'; {note}'))}; {note}"
+    if message in SAFE_JOB_MESSAGES or NAMED_READ_TIMEOUT.fullmatch(message):
         return message
     if message == "tracking has no fresh runs" or message.startswith("tracking has no fresh runs for "):
         return "tracking has no fresh runs"
@@ -176,6 +192,8 @@ def action_state(state, *, error_class=None, kind=None):
 
 def action_line(row):
     state = action_state(row["state"], error_class=row.get("error_class"), kind=row.get("kind"))
+    if row["kind"] == "verdict stop" and type(row.get("attempt")) is int and row.get("error_class"):
+        state += f" (attempt {row['attempt']})"
     return f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}"
 
 

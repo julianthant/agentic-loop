@@ -5,7 +5,8 @@ from fleet.store import lease_occupied
 
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
-HOLD_LABEL = "later"
+HOLD_LABEL = "held"
+HOLD_LABELS = frozenset({HOLD_LABEL, "later"})
 HOLD_STATE = "Needs you"
 TICKET_TYPES = ("Task", "Bug")
 
@@ -79,12 +80,12 @@ def _ready(ticket, taken, busy_files):
 
 
 def held_or_nonwork(ticket, linked=frozenset()):
-    return (ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels
+    return (ticket.type not in TICKET_TYPES or not HOLD_LABELS.isdisjoint(ticket.labels)
             or ticket.agent_state == HOLD_STATE and ticket.issue not in linked)
 
 
 def release_reason(ticket):
-    if not ticket.open or ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels:
+    if not ticket.open or ticket.type not in TICKET_TYPES or not HOLD_LABELS.isdisjoint(ticket.labels):
         return "hold"
     return "needs you" if ticket.agent_state == HOLD_STATE else None
 

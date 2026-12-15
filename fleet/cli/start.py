@@ -17,6 +17,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.binding import coordinator, require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
+from fleet.loop.run.log import failure_message
 from fleet.loop.run.seating import fleet_leases, reserved_claim, seatable, unreserved_off_host_claim
 from fleet.orca import Orca
 from fleet.store import open_project
@@ -92,13 +93,13 @@ def guarded(args, action):
     try:
         result = action(args, controls(args))
     except actions.SignInRefused as error:
-        print(f"fleet {args.verb}: {error}", file=sys.stderr)
+        print(f"fleet {args.verb}: {failure_message(error)}", file=sys.stderr)
         return 1
     except (Waiting, actions.AccountHeld) as waiting:
-        print(f"fleet {args.verb}: waiting: {waiting}", file=sys.stderr)
+        print(f"fleet {args.verb}: waiting: {failure_message(waiting)}", file=sys.stderr)
         return WAITING
     except (RuntimeError, OSError, ValueError) as error:
-        print(f"fleet {args.verb}: {error}", file=sys.stderr)
+        print(f"fleet {args.verb}: {failure_message(error)}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0

@@ -78,6 +78,7 @@ checkout = "checkout"
             project = service.read("projects", None, None)[0]
             self.assertEqual(project["repository"], "team/project")
             self.assertIs(project["allow_ci_rerun"], expected)
+            self.assertEqual(list(project["hosts"]), ["local"])
             self.assertEqual(service.projects["team/project"].database, root / "roadmap" / "project.sqlite3")
             server.return_value.__enter__.return_value.serve_forever.assert_called_once()
             poller.return_value.run.assert_called_once()

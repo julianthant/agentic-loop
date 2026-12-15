@@ -217,3 +217,16 @@ class ClosedOwnedTest(LoopCase):
             self.assertEqual(git.call_args.args[-4:], ("rev-parse", "--verify", "--quiet", "refs/heads/task/a"))
         for kind in ("worktree", "local_branch"):
             self.assertEqual(sum(f"forgot {kind} " in line for line in self.logs), 1)
+
+    def test_cleanup_decision_explains_a_refusal_and_its_dependents(self):
+        self.linked_worktree("MERGED")
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "mac", "busy")
+        with patch("fleet.loop.run.ownership.guarded_close", side_effect=OrcaError("worker identity has a competing claim")):
+            for _ in range(4):
+                self.check()
+                self.clock.now += 900
+        [decision] = DecisionsStore(self.accounts.path).list_decisions()
+        self.assertIn("terminal on mac: worker identity has a competing claim", decision.subject)
+        self.assertIn("worktree on mac: terminal cleanup refused", decision.subject)
+        self.assertNotIn("unavailable", decision.subject)

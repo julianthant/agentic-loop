@@ -47,6 +47,16 @@ class LandingBatchTest(unittest.TestCase):
             self.assertEqual(store.landing_batch(1), checking)
             self.assertEqual(store.landing_batch(), next_batch)
 
+    def test_the_cut_pins_its_workflow(self):
+        with open_project(self.path) as store:
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut", workflow="batch.yml")
+            self.assertEqual(batch["workflow"], "batch.yml")
+            self.assertIsNone(store.start_batch(REPO, "a" * 40, MEMBERS, "cut", workflow="other.yml"))
+            with self.assertRaises(ValueError):
+                store.update_batch(batch, workflow="other.yml")
+        with open_project(self.path) as store:
+            self.assertEqual(store.landing_batch(), batch)
+
     def test_upgrade_preserves_serial_owner_and_batch_excludes_serial_and_force(self):
         with open_project(self.path) as store, store._connection as db:
             db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 1, 'push', ?, 'task/1', '/w', "

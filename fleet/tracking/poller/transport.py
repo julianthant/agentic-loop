@@ -2,12 +2,14 @@ import json
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass
+from http.client import HTTPSConnection
 from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .deadline import UNBOUNDED, DeadlineReached
+from .quota import ATTEMPT
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-Z\\-_])")
 FAILURE = re.compile(
@@ -132,6 +134,24 @@ class Response:
         object.__setattr__(self, "headers", {key.lower(): value for key, value in self.headers.items()})
 
 
+class Connection(HTTPSConnection):
+    def connect(self):
+        attempt = ATTEMPT.get()
+        try:
+            super().connect()
+        except OSError as error:
+            if attempt is not None:
+                attempt.failed(error)
+            raise
+        if attempt is not None:
+            attempt.connected = True
+
+
+class Connections(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(Connection, req, context=self._context)
+
+
 class NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -147,7 +167,7 @@ class GitHubTransport:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "fleet",
         }
-        self._opener = build_opener(NoRedirects())
+        self._opener = build_opener(NoRedirects(), Connections())
 
     def rest(self, path, etag, deadline=UNBOUNDED):
         headers = {"If-None-Match": etag} if etag else {}

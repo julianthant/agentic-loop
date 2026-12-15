@@ -339,6 +339,27 @@ class ClosedOwnedTest(LoopCase):
         self.assertIn("local_branch task/a: git rev-parse timed out", decision.subject)
         self.assertEqual(sum("forgot terminal" in line for line in self.logs), 1)
 
+    def test_remote_removal_timeout_explains_the_branch_and_retained_receipt(self):
+        self.linked_worktree("MERGED")
+        self.tracking.pull_requests["9"] = self.ticket["pull_request"]
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+            store.record_owned(1, "pr", "", "9")
+        with patch("fleet.finish.owned._credentials", return_value=()), patch(
+            "fleet.finish.owned.git", side_effect=GitTimeout(["git", "ls-remote"], 30)
+        ):
+            decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["remote_branch", "pr"])
+        self.assertIn("remote_branch task/a: git ls-remote timed out", decision.subject)
+        self.assertIn("pr 9: merge proof needed until cleanup finishes", decision.subject)
+
+    def test_unexpected_failure_after_counting_an_attempt_is_actionable(self):
+        self.record()
+        self.tracking.pulls = Mock(side_effect=ValueError("malformed pull sample"))
+        decision = self.decision_after_retries()
+        self.assertIn("pr 2: malformed pull sample", decision.subject)
+        self.assertIn("remote_branch task/a: malformed pull sample", decision.subject)
+
     def test_restart_preserves_cleanup_decision_until_the_next_probe(self):
         self.ticket["pull_request"] = None
         self.tracking.branch_heads["task/a"] = "a" * 40

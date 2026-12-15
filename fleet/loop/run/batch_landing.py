@@ -76,20 +76,22 @@ def build(loop, project, store, batch, config):
 
 
 def route_conflicts(loop, project, store, batch, conflicts):
-    held, moved = split_conflicts(batch, conflicts)
-    if not moved:
-        return hold_conflicts(store, batch, held)
-    returned = [(member, conflict) for member, conflict in moved if conflict.against == "base"]
-    for member, _ in returned:
+    for member in batch["members"]:
         if fresh_head(batch["repository"], member["branch"]) != member["head"]:
             return block(store, batch, f"{label(member)} head moved or is unavailable. Rebuild before routing its conflict.")
-    split = partial(store.split_batch, conflicts=[conflict_evidence(batch, *pair) for pair in moved],
-                    notes={member["issue"]: coder_notes(batch, conflict) for member, conflict in returned},
-                    request=uuid4().hex)
+    outcomes = split_conflicts(batch, conflicts)
+    if not outcomes["coder"] and not outcomes["deferred"]:
+        if current := guard(project, store, batch):
+            hold_conflicts(store, current, outcomes["operator"])
+        return
+    split = partial(store.split_batch, request=uuid4().hex,
+                    conflicts=[conflict_evidence(batch, *pair) for pairs in outcomes.values() for pair in pairs],
+                    notes={member["issue"]: coder_notes(batch, conflict) for member, conflict in outcomes["coder"]},
+                    failures={str(member["pull"]): member["head"] for member, _ in outcomes["operator"]})
     if guarded(project, store, batch, split):
-        for member, conflict in moved:
-            outcome = "returned to its coder" if conflict.against == "base" else "deferred"
-            loop.log(f"{batch['repository']} batch {batch['generation']}: {conflict_reason(member, conflict)}; {outcome}")
+        for outcome, pairs in outcomes.items():
+            for pair in pairs:
+                loop.log(f"{batch['repository']} batch {batch['generation']}: {conflict_reason(*pair)}; next: {outcome}")
 
 
 def hold_conflicts(store, batch, conflicts):

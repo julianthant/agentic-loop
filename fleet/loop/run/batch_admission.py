@@ -32,13 +32,13 @@ def candidates(loop, project, store, base):
     members = []
     for state in ready(store.ticket_rounds(repo).values()):
         try:
-            if result := inspect(loop, project, store, base, state):
+            if (result := inspect(loop, project, store, base, state)) and not deferral(loop, project, store, result[0]):
                 members.append(result[0])
         except UNAVAILABLE:
             continue
     for pin in store.batch_pulls(repo):
         try:
-            problem = operator_problem(loop, project, store, base, pin)
+            problem = operator_problem(loop, project, store, base, pin) or deferral(loop, project, store, pin)
         except UNAVAILABLE:
             problem = "admission evidence unavailable"
         if problem:
@@ -46,6 +46,20 @@ def candidates(loop, project, store, base):
         else:
             members.append(pin)
     return sorted(members, key=lambda member: member["ready_at"])
+
+
+def deferral(loop, project, store, member):
+    for conflict in store.batch_conflicts(project.repository, "member", member["head"]):
+        if awaiting(loop, project, conflict["earlier"]):
+            return "waits for an earlier conflicting member to land"
+
+
+def awaiting(loop, project, earlier):
+    repo = project.repository
+    if earlier["issue"] is not None:
+        return landing_tracking.fresh_issue(loop.tracking, repo, earlier["issue"]).get("state") != "closed"
+    pulls = LandingPulls(repo, earlier["branch"], project.base_branch).history()
+    return not any(pull["number"] == earlier["pull"] and pull["state"] in ("CLOSED", "MERGED") for pull in pulls)
 
 
 def review_ok(store, state, info, git, base, config):
@@ -56,7 +70,8 @@ def review_ok(store, state, info, git, base, config):
             return False
         head = state.reviewed_sha
         if (not COMMIT.fullmatch(head or "") or state.landing_base != base or head == state.head_sha
-                or not git.equivalent(head, base, state.head_sha, config.get("landing_allow_paths", []))):
+                or not git.equivalent(head, base, state.head_sha, config.get("landing_allow_paths", []),
+                                      pathless=store.batch_returned(state))):
             return False
         verdict = store.canonical_verdict(*state.key, head)
     legacy = legacy_verdicts(trusted(info.comments), head)

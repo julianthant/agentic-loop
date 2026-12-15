@@ -32,6 +32,14 @@ def saved_pulls(db, generation, repo=None):
         "AND ready_at IS NOT NULL ORDER BY ready_at, rowid", (generation, repo, repo))]
 
 
+def returned_pulls(db):
+    rows = db.execute("SELECT p.pin, b.progress FROM batch_pulls p JOIN landing_batches b ON b.generation = p.generation "
+                      "WHERE p.generation NOT IN (SELECT -issue FROM landing_slot WHERE repository = '' AND held = 1) "
+                      "ORDER BY p.generation, p.rowid")
+    pulls = [(json.loads(pin), json.loads(progress)["receipts"].get("operator_failures", {})) for pin, progress in rows]
+    return [pin for pin, failed in pulls if failed.get(str(pin["pull"])) == pin["head"]]
+
+
 class LandingBatches:
     def landing_batch(self, generation=None):
         if generation is None:
@@ -154,11 +162,13 @@ class LandingBatches:
                     return None
             return self.update_batch(current, **changes)
 
-    def split_batch(self, current, states, *, conflicts, notes, request):
+    def split_batch(self, current, states, *, conflicts, notes, failures, request):
         with self._transaction(immediate=True):
-            found = current["receipts"].get("conflicts", []) + conflicts
+            found = {"conflicts": current["receipts"].get("conflicts", []) + conflicts}
+            if failures:
+                found["operator_failures"] = current["receipts"].get("operator_failures", {}) | failures
             closed = self.guard_batch(current, states, stage="split", blockers=[],
-                                      receipts=current["receipts"] | {"conflicts": found})
+                                      receipts=current["receipts"] | found)
             if not closed or not self.finish_batch(closed):
                 return False
             for state in states:
@@ -168,8 +178,18 @@ class LandingBatches:
             clean = [member for member in current["members"] if member["head"] not in removed]
             if clean:
                 batch = self.start_batch(current["repository"], current["base"], clean, request, current["workflow"])
-                self.update_batch(batch, receipts={"conflicts": found})
+                self.update_batch(batch, receipts=found)
             return True
+
+    def batch_conflicts(self, repo, against, head):
+        return [json.loads(row[0]) for row in self._connection.execute(
+            "SELECT c.value FROM landing_batches b, json_each(b.progress, '$.receipts.conflicts') c "
+            "WHERE json_extract(b.snapshot, '$.repository') = ? AND json_extract(c.value, '$.against') = ? "
+            "AND json_extract(c.value, '$.head') = ? ORDER BY b.generation", (repo, against, head))]
+
+    def batch_returned(self, state):
+        return any(row["base"] == state.landing_base
+                   for row in self.batch_conflicts(state.repository, "base", state.reviewed_sha))
 
     def finish_batch(self, current):
         with self._transaction(immediate=True):
@@ -200,6 +220,8 @@ def landing_status(path):
                 queued = saved_pulls(db, None)
                 if queued:
                     view["queued"] = queued
+                if "landing_batches" in tables and (returned := returned_pulls(db)):
+                    view["returned"] = returned
             owner = db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1").fetchone()
             if owner is None:
                 return view

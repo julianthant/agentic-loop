@@ -195,7 +195,7 @@ class LandingGit:
                 return True
         return False
 
-    def equivalent(self, reviewed, base, head, allowed):
+    def equivalent(self, reviewed, base, head, allowed, *, pathless=False):
         if self.worktree_head() != head or not self.ancestor(base, head):
             return False
         origin = self.checked("merge-base", reviewed, base)
@@ -204,7 +204,7 @@ class LandingGit:
                               *scope)
         if any(not re.match(r"^\s*\d+:\s+\S+\s+=\s+\d+:", line) for line in stages.splitlines()):
             return False
-        tree, _ = self.merge_tree(reviewed, base, pathless=True)
+        tree, _ = self.merge_tree(reviewed, base, pathless=pathless)
         return not self.checked("diff", "--no-ext-diff", "--name-only", tree, head, *scope)
 
     def push(self, prior, head):

@@ -32,17 +32,19 @@ def conflict_reason(member, conflict):
 
 def split_conflicts(batch, conflicts):
     members = {member["head"]: member for member in batch["members"]}
-    held, moved = [], []
+    outcomes = {"coder": [], "operator": [], "deferred": []}
     for conflict in conflicts:
         member = members[conflict.head]
-        group = held if member["issue"] is None and conflict.against == "base" else moved
-        group.append((member, conflict))
-    return held, moved
+        outcome = "deferred" if conflict.against == "member" else "operator" if member["issue"] is None else "coder"
+        outcomes[outcome].append((member, conflict))
+    return outcomes
 
 
 def conflict_evidence(batch, member, conflict):
+    earlier = next(({key: row[key] for key in ("issue", "pull", "branch", "head")}
+                    for row in batch["members"] if row["head"] == conflict.earlier), None)
     return dict(issue=member["issue"], pull=member["pull"], head=conflict.head, base=batch["base"],
-                against=conflict.against, paths=list(conflict.paths))
+                against=conflict.against, paths=list(conflict.paths), earlier=earlier)
 
 
 def coder_notes(batch, conflict):

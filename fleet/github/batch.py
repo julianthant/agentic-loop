@@ -13,6 +13,7 @@ class Conflict:
     head: str
     against: str
     paths: tuple[str, ...]
+    earlier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ def build_batch(root, base, members):
         current = base
         included = []
         conflicts = []
+        merged = []
         for member in members:
             tree, conflicted, paths = _preview(checkout, env, base, member)
             if conflicted:
@@ -70,7 +72,8 @@ def build_batch(root, base, members):
             if current != base:
                 tree, conflicted, paths = _preview(checkout, env, current, member)
                 if conflicted:
-                    conflicts.append(Conflict(member, "member", paths))
+                    earlier = next(head for head, step in merged if _preview(checkout, env, step, member)[1])
+                    conflicts.append(Conflict(member, "member", paths, earlier))
                     continue
             date = run("show", "-s", "--format=%cI", member)
             env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
@@ -83,6 +86,7 @@ def build_batch(root, base, members):
                 raise GitHubError("batch checkout does not match the merged tree")
             included.append(member)
             current = head
+            merged.append((member, head))
     if not included:
         return Batch(None, None, (), tuple(conflicts))
     branch = f"landing/{current}"

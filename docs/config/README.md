@@ -231,14 +231,17 @@ landing stays serial even with both batch keys set. Without them it does nothing
   head and conflicting paths. After the resolution, the ticket needs green task CI on the
   new head. It needs a fresh review unless only `landing_allow_paths` changed.
 - A member that conflicts with an earlier member is deferred. It keeps its round or queue
-  place, and Fleet reconsiders it at the next cut, on the base the earlier member landed on.
+  place. Fleet leaves that head out of every cut, also after a release or restart, until the
+  earlier ticket or operator PR closes. It then reconsiders the member on the current base.
 - The remaining members move to a new generation on the same base, in the same order, and
   are admitted again. If none remain, Fleet frees the slot and publishes nothing.
-- An operator PR that conflicts with the base moves its batch to `operator`.
+- An operator PR that conflicts with the base moves its batch to `operator`. When other
+  members are routed in the same step, that PR leaves the batch instead and
+  `fleet landing status` lists it under `returned` until it is added again.
 
 Routing, deferral and the new cut are saved together, so a restart does not repeat them.
-Both generations keep the evidence under `receipts.conflicts`. A moved base, a changed
-member head or an unclear Git result holds the batch and routes nothing.
+Both generations keep the evidence under `receipts.conflicts`. A moved base, any
+moved member branch or an unclear Git result holds the batch and routes nothing.
 
 The cut pins the base branch and `landing_batch_workflow`. If either setting changes while a
 batch is active, the batch holds with its saved PR and run until the setting is restored.

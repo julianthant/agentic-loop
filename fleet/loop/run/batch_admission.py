@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 
+from fleet.github.checkout import GitTimeout
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.github.scope import path_problem
@@ -18,7 +19,7 @@ from fleet.store.authors import COMMIT
 from fleet.store.tickets import agrees
 from fleet.store.verdicts import legacy_verdicts
 
-UNAVAILABLE = (GitHubError, TrackingError, OrcaError, OSError, ValueError, KeyError, TypeError, AttributeError)
+UNAVAILABLE = (GitHubError, GitTimeout, TrackingError, OrcaError, OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def candidates(loop, project, store, base):

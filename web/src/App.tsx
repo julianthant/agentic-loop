@@ -5,6 +5,7 @@ import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
 import { ActiveTable, Milestones, RoadmapGrid } from './components/board.tsx'
 import { StaleSince } from './components/details.tsx'
+import { Toast } from './components/toast.tsx'
 import { Region, card, cn } from './components/ui.tsx'
 import { activeView } from './lib/active.ts'
 import { openingProject } from './lib/model.ts'
@@ -24,7 +25,7 @@ const JUMPS = [
   { href: '#h-outcomes', label: 'Outcomes' },
 ]
 export default function App() {
-  const { projects, info, store, leases, live, error, errors, samples, check } = useFeed()
+  const { projects, info, store, leases, live, error, errors, samples, check, toast, dismissToast } = useFeed()
   const [picked, setPicked] = useState<string | null>(() => localStorage.getItem(PICK))
   const pick = (name: string) => {
     localStorage.setItem(PICK, name)
@@ -107,6 +108,7 @@ export default function App() {
           </div>
         </>
       )}
+      <Toast toast={toast} onDismiss={dismissToast} />
     </main>
     </StaleSince>
   )

@@ -84,7 +84,7 @@ export const loopNotes = (result: LoopResult) => [
 ]
 
 export function loopTrouble(loop: LoopState | null, error: string | undefined, now: number) {
-  const notes = error ? [`Loop check failed: ${error}`] : []
+  const notes = error ? ['Loop status could not load'] : []
   if (!loop) return notes
   const health = loopHealth(loop, now)
   if (!health.up) notes.push(`Loop down · ${health.why}`)

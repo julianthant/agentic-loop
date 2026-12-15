@@ -177,8 +177,12 @@ class LaunchedGoneTerminalTest(EvidenceTests, GoneTerminalCase):
     def test_the_lease_is_a_launched_worker(self):
         self.assertTrue(self.old.dispatch.startswith("launch-"))
 
-    def test_a_list_scoped_to_the_recorded_host_without_the_worker_settles_it(self):
+    def test_a_handle_alone_cannot_exclude_the_worker_after_a_show_timeout(self):
         self.rows = [PEER, {"handle": "term_unknown"}]
+        self.stays(seats.BLOCKED_CLOSE, TIMEOUT)
+
+    def test_a_list_scoped_to_the_recorded_host_without_the_worker_settles_it(self):
+        self.rows = [PEER, {"handle": "term_unknown", "tabId": "tab_old", "leafId": "leaf_other"}]
         self.settles(seats.BLOCKED_CLOSE, TIMEOUT)
 
     def test_removed_worktree_allows_a_blocked_round_to_resume_on_the_first_check(self):

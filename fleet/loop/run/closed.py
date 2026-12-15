@@ -8,7 +8,7 @@ from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.closed_resources import RETRY_INTERVAL, cleanup_flags, finished, forget_absent
+from fleet.loop.run.closed_resources import RETRY_INTERVAL, cleanup_attempt, cleanup_flags, finished, forget_absent
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release, requeue_card
@@ -94,7 +94,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
         reopened()
         settled_cleanup(project, number, tracking, orcas, down, log, accounts=accounts)
         return
-    with advisor_lock(repo, number):
+    with advisor_lock(repo, number), cleanup_attempt(project, number, reasons) as kept:
         row = decision_issue(tracking, repo, number)
         if row.get("state") != "closed":
             reopened()
@@ -170,16 +170,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 with open_project(project.database, accounts=accounts) as store:
                     store.hold_round(round_state, MISMATCH, replace=round_state.blocked)
             return
-        kept = {}
-
-        def remember():
-            if kept:
-                reasons[key] = kept
-            else:
-                reasons.pop(key, None)
-
         if action == "open" and (round_state or registered or leases):
-            reasons[key] = {item: f"PR #{pull['number']} is open" for item in resources}
+            kept.update({item: f"PR #{pull['number']} is open" for item in resources})
             pending.pop(key, None)
             return
         if round_state and action == "none" and registered - {
@@ -193,6 +185,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             if parked and store.parked_coder(number) == parked and not ("coder" in leases and parked.wake_request):
                 host = parked.session.host
                 if host in down() or host not in orcas:
+                    kept.update({item: f"parked coder host {host} is unavailable" for item in store.owned(number)})
                     return
                 parking.close(store, orcas[host], parked, database=project.database, accounts=check_store)
                 store.forget_parked_coder(parked)
@@ -203,8 +196,6 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             except TrackingError as error:
                 log(f"fleet loop: {repo}#{number}: {error}")
                 raise
-            finally:
-                remember()
         else:
             if owned and needs_finish(row):
                 finish_card(partial(tracking.write_card, repo, number), row["card"])
@@ -214,7 +205,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                     if round_state or leases:
                         store.attempt_cleanup(number, ticket.tier, now)
                     forget_absent(store, project, row, pulls, tracking, orcas, down(), log, kept)
-                    remember()
+        if not kept:
+            reasons.pop(key, None)
         pending.pop(key, None)
 
 

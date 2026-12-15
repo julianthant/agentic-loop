@@ -41,3 +41,23 @@ class PushAlertTest(unittest.TestCase):
         self.states[2].host = "gone"
         [error] = self.flags(1, 2, 3)
         self.assertEqual(error["reason"], "the landing worktree host is unavailable")
+
+    def test_one_alert_counts_waiters_when_an_inactive_holder_is_not_released(self):
+        for status in ("closed", "blocked", "missing ticket", "missing round", "blocked round"):
+            with self.subTest(status=status):
+                self.tickets[1] = Ticket(1, status != "closed", None, None, type="Task",
+                                         open_blockers=(9,) if status == "blocked" else ())
+                if status == "missing ticket":
+                    del self.tickets[1]
+                if status == "blocked round":
+                    self.states[1].blocked = "blocked"
+                with patch.dict(self.states):
+                    if status == "missing round":
+                        del self.states[1]
+                    self.clock.now = 10_899
+                    self.assertEqual(self.flags(2, 3), [])
+                    self.clock.now += 1
+                    [alert] = self.flags(2, 3)
+                    self.assertEqual((alert["issue"], alert["at"]), (1, 10_000))
+                    self.assertIn("#1", alert["reason"])
+                    self.assertIn("2 tickets waiting", alert["reason"])

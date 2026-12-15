@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.github.client import GitHubError
 from fleet.loop.run.batch_admission import admit, candidates, operator_failure
+from fleet.loop.run.batch_landing import advance
 from fleet.store import open_project
 from fleet.store.landing_batch import landing_status
 
@@ -182,3 +183,40 @@ class BatchAddTest(LandingCase):
         self.assertEqual(self.store.landing_batch(), batch)
         self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
         self.assertEqual(self.store.batch_pulls(REPO), [])
+
+    def advance(self, *stages):
+        for stage in stages:
+            advance(self.loop, self.project)
+            batch = self.store.landing_batch()
+            self.assertEqual((batch["stage"], batch["blockers"]), (stage, []))
+        return batch
+
+    def test_batch_run_publishes_an_operator_member_and_names_its_pull(self):
+        self.assertEqual(self.add(), 0)
+        batch = self.advance("reserved", "admitted", "built", "published")
+        self.assertEqual(self.remote_sha(batch["branch"]), batch["built_head"])
+        with (patch("fleet.github.landing.LandingPulls.history", return_value=[]),
+              patch("fleet.github.landing.LandingPulls.create") as create):
+            advance(self.loop, self.project)
+        create.assert_called_once()
+        title, body = create.call_args.args
+        self.assertTrue(title.endswith(": operator PR #16"))
+        self.assertIn(f"1. operator PR #16 at `{self.head}`", body)
+        self.assertNotIn("None", body)
+
+    def test_batch_run_returns_a_conflicting_operator_head_to_the_operator(self):
+        self.command("switch", "-C", self.branch, f"{self.base}^")
+        self.head = self.commit_file("shared.txt", "conflicting extra\n")
+        self.command("push", "--force", "origin", self.branch)
+        self.pr.update(headRefOid=self.head)
+        self.review.update(commit={"oid": self.head})
+        self.runs(run(self.head, self.branch, "success", event="push"))
+        self.assertEqual(self.add(scope="shared.txt"), 0)
+        self.advance("reserved", "admitted")
+        advance(self.loop, self.project)
+        held = self.store.landing_batch()
+        self.assertEqual((held["stage"], held["built_head"], held["branch"]), ("operator", None, None))
+        self.assertEqual(held["blockers"], ["operator PR #16 conflicts with the base: shared.txt"])
+        self.assertEqual(held["receipts"], {"operator_failures": {"16": self.head}})
+        advance(self.loop, self.project)
+        self.assertEqual(self.store.landing_batch(), held)

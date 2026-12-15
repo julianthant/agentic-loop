@@ -251,3 +251,28 @@ class ClosedOwnedTest(LoopCase):
         [decision] = decisions.list_decisions()
         self.assertIn("worktree listing failed", decision.subject)
         self.assertNotIn("local_branch", decision.subject)
+
+    def test_sampled_merged_pr_without_a_head_only_retires_the_pr(self):
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "MERGED"}
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "pr", "", "2")
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(sum("forgot pr 2" in line for line in self.logs), 1)
+
+    def test_cleanup_decision_drops_resolved_resources_while_another_is_still_waiting(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        decisions = DecisionsStore(self.accounts.path)
+        for _ in range(3):
+            self.check()
+            self.clock.now += 900
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "closed"}
+        self.check()
+        [before] = decisions.list_decisions()
+        self.assertIn("pr 2: pull request closure unconfirmed", before.subject)
+        self.check()
+        [after] = decisions.list_decisions()
+        self.assertNotIn("pr 2", after.subject)
+        self.assertIn("remote_branch task/a: no matching merge proof", after.subject)

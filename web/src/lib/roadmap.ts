@@ -1,4 +1,4 @@
-import { ago, parkedReason, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
+import { ago, parkedReason, span, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { awaitsOperator, isMerged, isOpen, personWait, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 import { nextUp } from './next-up.ts'
 
@@ -55,11 +55,10 @@ export function whoParts(l: LiveLease, now: number, coder = l, queued?: string |
   const item = (text: string | false | null | undefined, warn = false) => (text ? [{ text, warn }] : [])
   const items = [
     ...item(l.session?.account?.replace(new RegExp(`^${agent}-`), '')), ...item(l.session?.host),
-    ...item(l.started_at != null && `Assigned ${ago(l.started_at, now)}`),
-    ...item(queued),
+    ...item(l.started_at != null && `On ticket ${span(now - l.started_at)}`),
     ...item(worker && (resting ? 'Waiting' : WORKER_STATE[worker.state] ?? capital(worker.state)), !!worker && ['exited', 'dead', 'tool call overdue'].includes(worker.state)),
     ...item(!queued && `Last lease update ${active === updated ? 'and activity ' : ''}${updated}`, !resting && now - l.updated_at > STALE_LEASE),
-    ...item(active && (queued || active !== updated) && `Last activity ${active}`),
+    ...item(active ? (queued || active !== updated) && `Last activity ${active}` : 'Last activity unknown'),
     ...item(l.same_model_fallback && 'Same-model fallback'),
     ...item(coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`),
     ...item(!!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`),

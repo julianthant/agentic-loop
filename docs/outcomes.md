@@ -51,4 +51,4 @@ The roadmap page shows an Outcomes panel for the selected project in its Outcome
 seconds. For the last 7 or 30 days it shows one row per tier and final coder route with the tickets
 closed, the median red CI rounds, the median FIX verdicts and the median time from the first coder
 session to the close. A ticket with no recorded tier is grouped under `no tier`. With no ticket closed
-in the window it says so.
+in the window it says so. Below the medium breakpoint each tier and route is a card that shows its own metrics, so the route stays beside its numbers on a phone.

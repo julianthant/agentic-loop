@@ -26,7 +26,23 @@ export function OutcomesPanel({ outcomes, error, now }: { outcomes: Outcome[] | 
       {!outcomes ? !error && <p role="status" className="text-sm text-muted-foreground">Loading outcomes…</p>
         : !lines.length ? <Empty>No ticket a coder worked on closed in the last {days} days.</Empty>
         : (
-          <div className="overflow-x-auto">
+          <>
+          <ul aria-label={`Closed tickets by tier and final coder route, last ${days} days`} className="grid md:hidden">
+            {lines.map((line) => (
+              <li key={`${line.tier} ${line.route}`} className="grid gap-1.5 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
+                <p className="text-[13px] [overflow-wrap:anywhere]">
+                  <span className={cn('font-medium', line.tier === 'no tier' && 'font-normal text-muted-foreground')}>{line.tier}</span>
+                  <span className="text-muted-foreground"> · </span><span className="font-mono text-xs">{line.route}</span>
+                </p>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  {([['Closed', line.closed], ['Red CI rounds', line.ci], ['FIX verdicts', line.fixes], ['First session to close', line.time]] as const).map(([term, value]) => (
+                    <div key={term} className="flex min-w-0 justify-between gap-2"><dt className="text-muted-foreground">{term}</dt><dd className="tabular-nums">{value}</dd></div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <div className="overflow-x-auto max-md:hidden">
             <table className="w-full min-w-[600px] border-collapse text-[13px]">
               <caption className="sr-only">Closed tickets by tier and final coder route, last {days} days, with medians per ticket</caption>
               <thead><tr className="border-b text-left text-xs text-muted-foreground">
@@ -50,6 +66,7 @@ export function OutcomesPanel({ outcomes, error, now }: { outcomes: Outcome[] | 
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </Region>

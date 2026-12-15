@@ -294,6 +294,9 @@ def open_project(path, *, clock=time, accounts=None):
                 migrate_tickets(connection)
                 for statement in SLOT_SCHEMA:
                     connection.execute(statement)
+                if "held_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(landing_slot)")}:
+                    connection.execute("ALTER TABLE landing_slot ADD COLUMN held_at REAL")
+                    connection.execute("UPDATE landing_slot SET held_at = ? WHERE held = 1", (clock(),))
                 create_outcomes(connection)
                 migrate_releases(connection)
                 if not have_owned:

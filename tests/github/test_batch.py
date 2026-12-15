@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -118,3 +119,12 @@ class BatchTest(TestCase):
         with self.assertRaises(GitHubError):
             build_batch(self.root, self.base, [member])
         self.assertEqual(self.git("rev-parse", result.branch), self.base)
+
+    def test_inherited_git_variables_cannot_redirect_the_private_checkout(self):
+        member = self.member("one", "first")
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(self.root / ".git/index"),
+                        GIT_WORK_TREE=str(self.root), GIT_DIR=str(self.root / ".git")):
+            result = build_batch(self.root, self.base, [member])
+        self.assertEqual(result.included, (member,))
+        self.assertEqual(self.git("rev-parse", "HEAD"), member)
+        self.assertEqual(self.git("status", "--porcelain"), "")

@@ -21,9 +21,9 @@ class FakeRun:
 class DispatchTest(TestCase):
     def test_dispatch_sends_the_correlation_key_on_the_batch_branch_and_returns_the_run_id(self):
         run = FakeRun({"workflow_run_id": 300})
-        self.assertEqual(dispatch(REPO, "package.yml", "landing/batch/1-abc", "k" * 32, GitHub(run)), 300)
+        self.assertEqual(dispatch(REPO, "package.yml", "landing/batch/1-abc", {"fleet_batch": "k" * 32}, GitHub(run)), 300)
         self.assertEqual(run.calls, [("POST", PATH, {"ref": "landing/batch/1-abc", "inputs": {"fleet_batch": "k" * 32},
                                                      "return_run_details": True})])
         for body in ({}, {"workflow_run_id": "300"}, {"workflow_run_id": 0}):
             with self.subTest(body=body):
-                self.assertIsNone(dispatch(REPO, "package.yml", "landing/batch/1-abc", "k" * 32, GitHub(FakeRun(body))))
+                self.assertIsNone(dispatch(REPO, "package.yml", "landing/batch/1-abc", {"fleet_batch": "k" * 32}, GitHub(FakeRun(body))))

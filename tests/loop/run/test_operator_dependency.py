@@ -9,7 +9,8 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.cli.start import Controls
 from fleet.loop.run.inputs import TrackingError
-from fleet.store import DecisionsStore, LeaseSession, open_project
+from fleet.store import DecisionsStore, LeaseSession, open_project, seats
+from fleet.store.accounts import AccountKey, UsageReading
 from fleet.store.landing import GATE_ROUND
 from fleet.tracking.api import Project, Tracking
 
@@ -88,11 +89,36 @@ class OperatorDependencyTest(RoundCase):
             self.assertEqual(self.redirect()[0], 1)
         self.assertEqual(self.ticket(), replace(before, ci_rounds=3))
 
+    def test_last_admitted_coder_can_redirect_immediately_after_blocking(self):
+        slot = (str(self.project.database.resolve()), 1, "coder")
+        key = AccountKey("mac", "codex", "acct-mac")
+        session = LeaseSession("admitted", "worker", key.host, key.account, ROUTE, "normal")
+        reason = self.accounts.reservations(
+            seats.admit, "last", key, ROUTE, UsageReading(self.clock.now, ()), now=self.clock.now, slot=slot,
+            occupancy=lambda *_: ([], set()), decide=lambda *_: None)
+        self.assertIsNone(reason)
+        self.accounts.reservations(seats.note_dispatch, "last", session.dispatch,
+                                   host=session.host, terminal=session.terminal)
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            store.complete_round(REPO, 1, dispatch=session.dispatch, terminal=session.terminal,
+                                 branch="task/a", worktree=str(self.worktree), blocked=HOLD)
+        self.assertEqual(self.leases(), [])
+        self.assertIn(session.dispatch, self.accounts.reservations(seats.unresolved))
+        code, output = self.redirect()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.ticket().blocked, WAIT)
+
     def test_a_start_reserved_before_a_lease_is_visible_refuses(self):
         slot = json.dumps([str(self.project.database.resolve()), 1, "coder"])
         self.accounts.reservations(lambda db: db.execute(
-            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at) "
-            "VALUES ('starting', 'codex', 'acct-mac', ?, ?, ?)", (ROUTE, slot, self.clock.now)))
+            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at, replacement) "
+            "VALUES ('starting', 'codex', 'acct-mac', ?, ?, ?, 'replacement')", (ROUTE, slot, self.clock.now)))
+        self.refused()
+        self.accounts.reservations(seats.note_dispatch, "starting", "never-leased")
+        self.refused()
+        self.accounts.reservations(seats.note_dispatch, "starting", self.ticket().dispatch)
+        self.assertTrue(self.accounts.reservations(seats.flag_replacement, "starting", "uncertain launch"))
         self.refused()
 
     def test_a_link_removed_during_verification_refuses(self):

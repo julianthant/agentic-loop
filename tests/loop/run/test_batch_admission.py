@@ -143,6 +143,7 @@ class BatchAdmissionTest(LandingCase):
         self.open_lease(age=0)
         self.assertIsNone(self.check_batch(tested))
         self.assertEqual(self.store.landing_batch()["members"], batch["members"])
+
     def test_git_timeout_isolated_during_selection_and_holds_each_admission_pass(self):
         self.add_second_member()
         fetch = LandingGit.fetch_base
@@ -224,3 +225,34 @@ class BatchAdmissionTest(LandingCase):
         self.assertIsNone(self.check_batch(batch))
         self.store.settle_hold(1, operation, True)
         self.assertIsNone(self.check_batch(self.store.landing_batch()))
+
+    def test_base_drift_before_or_during_inspection_requires_rebuild_in_both_passes(self):
+        fetch = LandingGit.fetch_base
+
+        def advance_base():
+            self.command("switch", "main")
+            self.commit_file("advance.txt", self.base)
+            self.command("push", "origin", "main")
+            self.command("switch", BRANCH)
+
+        def advance_during_fetch(git, base):
+            advance_base()
+            return fetch(git, base)
+
+        for stage in ("reserved", "tested"):
+            for timing in ("before", "during"):
+                with self.subTest(stage=stage, timing=timing):
+                    self.base = self.remote_sha("main")
+                    batch = self.store.start_batch(REPO, self.base, self.members(), f"{stage}-{timing}")
+                    if stage == "tested":
+                        batch = self.store.update_batch(self.check_batch(batch), stage=stage, built_head="a" * 40)
+                    if timing == "before":
+                        advance_base()
+                    with patch.object(LandingGit, "fetch_base", autospec=True, side_effect=advance_during_fetch) as read:
+                        self.assertIsNone(self.check_batch(batch))
+                        self.assertEqual(read.call_count, int(timing == "during"))
+                    held = self.store.landing_batch()
+                    self.assertEqual(held["stage"], stage)
+                    self.assertEqual(held["members"], batch["members"])
+                    self.assertEqual(held["blockers"], ["Base moved or unavailable. Rebuild before landing."])
+                    self.assertTrue(self.store.finish_batch(held))

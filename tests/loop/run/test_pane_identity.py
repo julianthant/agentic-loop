@@ -5,6 +5,7 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.ownership import fence
 from fleet.loop.run.terminal_proof import STALE_HANDLE
+from fleet.orca import OrcaError
 from fleet.store import open_project, seats
 
 from . import test_launch_proof as proof
@@ -70,6 +71,25 @@ class OrphanPaneTest(LaunchCase):
         self.revoke(replace(self.owner.session, dispatch="ctx_new", terminal="term_new"))
         self.assertEqual(self.leases(), [])
         self.assert_recovered(self.settle(listing("term_1")))
+
+    def test_incomplete_rows_keep_a_flagged_orphan_uncertain_without_an_exit(self):
+        self.receipt(self.lost(), executionHostId="host-a", paneKey=PANE)
+        exact = listing("term_1")
+        for extra in ({}, {"handle": "term_moved", "tabId": "tab_goal"}):
+            reply = exact | {"terminals": exact["terminals"] + [extra]}
+            for _ in range(2):
+                self.assertEqual(self.settle(reply).closes(), [])
+                self.assertEqual(self.worker()["uncertain"], STALE_HANDLE)
+        stale = OrcaError("stale", "terminal_handle_stale")
+        with patch.object(self.orca, "show_terminal", side_effect=stale):
+            for extra in ({}, {"handle": "term_moved", "tabId": "tab_goal"}):
+                for _ in range(2):
+                    self.assertEqual(self.settle(exact | {"terminals": [extra]}).closes(), [])
+                    self.assertEqual(self.worker()["uncertain"], STALE_HANDLE)
+        dispatch = self.worker()["dispatch"]
+        self.assertNotIn(dispatch, self.accounts.reservations(seats.exits))
+        self.assertIn(dispatch, self.accounts.reservations(seats.unresolved))
+        self.assertEqual(self.leases()[0].session.terminal, "term_new")
 
     def test_a_flagged_orphan_never_clears_another_claim(self):
         self.receipt(self.lost(), executionHostId="host-a", paneKey=PANE)

@@ -2,11 +2,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 from fleet.orca import OrcaError
-from fleet.orca.launch import listing_absent, pane_verified, stopped
+from fleet.loop.run.terminal_proof import Verdict, worker_verdict
+from fleet.orca.launch import WorkerTerminalGone, listing_absent, pane_verified, stopped, worker_terminal
 
 PANE = "tab_a:leaf_a"
 ROW = {"handle": "term_a", "tabId": "tab_a", "leafId": "leaf_a", "executionHostId": "host-a"}
 PEER = {"handle": "term_b", "tabId": "tab_b", "leafId": "leaf_b", "executionHostId": "host-a"}
+INCOMPLETE = ({}, {"handle": "term_new", "tabId": "tab_a"}, {"handle": " "}, {"handle": "term_b", "recordedPaneKey": ""})
 
 
 def listing(*rows, **changes):
@@ -33,6 +35,8 @@ class PaneVerifiedTest(unittest.TestCase):
             "duplicate handle": listing(ROW, PEER | {"handle": "term_a"}),
             "pane under a peer key": listing(ROW, PEER | {"recordedPaneKey": PANE}),
             "malformed row": listing(ROW, None),
+            "empty row": listing(ROW, {}),
+            "half pane": listing(ROW, {"handle": "term_new", "tabId": "tab_a"}),
             "colon in tab": listing(ROW | {"tabId": "tab:a", "leafId": "a"}),
             "blank leaf": listing(ROW | {"leafId": " "}),
             "missing leaf": listing({key: value for key, value in ROW.items() if key != "leafId"}),
@@ -72,3 +76,40 @@ class PaneAbsenceTest(unittest.TestCase):
             orca.call.return_value = listing(PEER)
             self.assertFalse(stopped(orca, "/w", "term_a", PANE, None))
             self.assertTrue(stopped(orca, "/w", "term_a", PANE, "host-a"))
+
+    def test_incomplete_rows_never_prove_absence_or_a_stop(self):
+        gone = OrcaError("gone", "terminal_not_found")
+        orca = Mock()
+        for row in INCOMPLETE:
+            with self.subTest(row=row):
+                self.assertFalse(listing_absent(listing(row), "term_a", PANE, "host-a", None))
+                self.assertFalse(listing_absent(listing(PEER, row), "term_a", PANE, "host-a", "launch-a"))
+                orca.call.return_value = listing(row)
+                with patch("fleet.loop.run.ownership.guarded_close", side_effect=gone):
+                    self.assertFalse(stopped(orca, "/w", "term_a", PANE, "host-a"))
+
+    def test_a_stale_worker_beside_incomplete_rows_is_never_gone(self):
+        worker = {"dispatch": "launch-a", "host": "mac", "terminal": "term_a", "pane": PANE, "worktree": "/w",
+                  "execution_host": "host-a"}
+        orca = Mock()
+        orca.show_terminal.side_effect = OrcaError("stale", "terminal_handle_stale")
+        for row in INCOMPLETE:
+            with self.subTest(row=row):
+                orca.call.return_value = listing(row)
+                self.assertIs(worker_verdict(orca, worker), Verdict.UNKNOWN)
+        orca.call.return_value = listing(PEER | {"dispatchId": "ctx_b"})
+        self.assertIs(worker_verdict(orca, worker), Verdict.GONE)
+
+
+class HostlessLaunchTest(unittest.TestCase):
+    def test_a_hostless_launch_keeps_the_strict_dispatch_check(self):
+        started = {"dispatch": "launch-a", "terminal": "term_a", "pane": PANE, "execution_host": None}
+        orca = Mock()
+        orca.call.return_value = listing(PEER, hostScope={"hostIds": ["host-b"]})
+        with self.assertRaises(OrcaError) as raised, worker_terminal(orca, "/w", started):
+            raise OrcaError("gone", "terminal_not_found")
+        self.assertNotIsInstance(raised.exception, WorkerTerminalGone)
+        self.assertEqual(raised.exception.code, "pane_unconfirmed")
+        orca.call.return_value = listing(PEER | {"dispatchId": "ctx_b"}, hostScope={"hostIds": ["host-b"]})
+        with self.assertRaises(WorkerTerminalGone), worker_terminal(orca, "/w", started):
+            raise OrcaError("gone", "terminal_not_found")

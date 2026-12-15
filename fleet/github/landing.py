@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -54,6 +55,11 @@ SAFE_FAILURE_PREFIX = re.compile(
 
 
 def failure_reason(detail):
+    if detail.startswith("GitHub GraphQL failed:") and "rate limit" in detail.lower():
+        reset = re.search(r"reset_at=([0-9]{1,10})$", detail)
+        when = datetime.fromtimestamp(int(reset[1]), UTC) if reset else None
+        timing = f"resets at {when:%Y-%m-%d %H:%M:%S} UTC" if when else "reset time unavailable"
+        return f"GitHub GraphQL rate limit reached, {timing}"
     if detail in SAFE_GITHUB_REASONS:
         return detail
     if failure := SAFE_FAILURE_PREFIX.match(detail):

@@ -92,6 +92,7 @@ class SlowPollTest(TestCase):
         self.github.rest = slow
         for _ in range(4):
             self.clock.now += 3
+            poller.invalidate_card(self.repo, 1)
             poller.poll()
         self.assertEqual(checks, [(17, 200, None)] * 4)
 
@@ -110,6 +111,7 @@ class SlowPollTest(TestCase):
             return rest(path, tag, deadline)
 
         self.github.rest = slow
+        poller.invalidate_card(self.repo, 1)
         poller.poll()
         failed = poller.snapshot(self.repo)["issues"]
         self.assertEqual(failed["last_good_at"], before["last_good_at"])

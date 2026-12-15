@@ -45,6 +45,8 @@ class BatchSettleTest(BatchLandingCase):
         new = self.step("reserved")
         self.assertEqual((new["base"], new["members"], new["run"]), (base, old["members"], None))
         self.assertGreater(new["generation"], old["generation"])
+        retired = self.store.landing_batch(old["generation"])
+        self.assertEqual(retired["receipts"]["cleanup"], {"branch": old["branch"], "head": old["built_head"], "pull": 40})
         self.step("admitted")
         built = self.step("built")
         self.assertNotEqual(built["built_head"], old["built_head"])
@@ -60,11 +62,10 @@ class BatchSettleTest(BatchLandingCase):
         self.batch_pulls[0].update(state="MERGED", mergeCommit={"oid": sha})
         return sha
 
-    def test_lost_merge_reply_waits_for_the_exact_tree_and_parents_without_retry(self):
+    def test_late_merge_after_open_readback_requires_the_exact_tree_and_parents(self):
         batch = self.tested()
         self.step()
-        for _ in range(2):
-            self.assertEqual(self.step()["stage"], "merging")
+        self.assertIsNone(self.step("tested")["operation"])
         self.receipt(batch, wrong_tree=True)
         self.assertTrue(self.step()["blockers"])
         self.assertEqual(self.row["state"], "open")
@@ -138,6 +139,8 @@ class BatchSettleTest(BatchLandingCase):
             self.assertEqual([call.args[2].issue for call in retry.call_args_list], [2])
         self.assertEqual(len(self.member_writes), 4)
         self.assertEqual(self.cli.call_count, 1)
+        finished = self.store.landing_batch(batch["generation"])
+        self.assertEqual(finished["receipts"]["cleanup"], {"branch": batch["branch"], "head": batch["built_head"]})
 
     def test_unproved_member_ancestry_does_not_block_the_other_member(self):
         batch = self.merge_pair()
@@ -147,18 +150,20 @@ class BatchSettleTest(BatchLandingCase):
         self.assertEqual(held["receipts"]["members"], {"17": "quarantined", "16": "done"})
         self.assertEqual(list(self.store.ticket_rounds(batch["repository"])), [2])
 
-    def test_ready_once_and_wait_for_configured_proof_before_merge(self):
+    def test_retry_ready_after_draft_readback_and_wait_for_configured_proof(self):
         self.tested()
         self.batch_pulls[0]["isDraft"] = True
         self.step()
         self.step()
         self.cli.assert_called_once_with("ready", 40)
+        self.step()
+        self.assertEqual(self.cli.call_count, 2)
         self.batch_pulls[0]["isDraft"] = False
         self.step("tested")
         path = self.project.root / "fleet.toml"
         path.write_text('landing_batch_extra_workflows = ["package.yml"]\n' + path.read_text())
         self.assertTrue(self.step()["blockers"])
-        self.cli.assert_called_once_with("ready", 40)
+        self.assertEqual([c.args for c in self.cli.call_args_list], [("ready", 40)] * 2)
 
     def test_lost_issue_close_reply_reconciles_without_a_duplicate_close(self):
         batch = self.merge_pair()
@@ -232,3 +237,30 @@ class BatchSettleTest(BatchLandingCase):
             self.store.settle_hold(2, op, False)
             self.assertIsNone(self.step())
         self.assertEqual(len(self.member_writes), 4)
+
+    def test_refused_merge_requires_exact_open_readback_and_fresh_checks(self):
+        batch = self.tested()
+        self.step()
+        for change in ({"id": "other"}, {"headRefOid": self.base}, {"state": "CLOSED"},
+                       {"mergeCommit": {"oid": self.base}}):
+            with patch.dict(self.batch_pulls[0], change):
+                self.assertEqual(self.step()["stage"], "merging")
+        self.assertIsNone(self.step("tested")["operation"])
+        with patch.dict(self.required, bucket="fail"):
+            self.assertTrue(self.step()["blockers"])
+        self.assertEqual(self.cli.call_count, 1)
+        self.step()
+        self.assertEqual(self.cli.call_count, 2)
+        self.receipt(batch)
+        self.step("merged")
+
+    def test_refused_merge_then_moved_base_rebuilds_before_retry(self):
+        batch = self.tested()
+        self.step()
+        self.command("update-ref", "refs/heads/main", self.reviewed, path=self.remote)
+        self.batch_pulls[0].update(baseRefOid=self.reviewed)
+        self.step("tested")
+        new = self.step("reserved")
+        self.assertGreater(new["generation"], batch["generation"])
+        self.assertEqual((new["base"], new["run"]), (self.reviewed, None))
+        self.assertEqual(self.cli.call_count, 1)

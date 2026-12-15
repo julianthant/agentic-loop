@@ -185,9 +185,20 @@ class BatchProofTest(BatchProofCase):
 
 
 class StaleRunCacheTest(BatchProofCase):
+    def merge_once(self):
+        self.batch_pulls[0].update(isDraft=False, mergeCommit=None, mergeable="MERGEABLE", mergeStateStatus="CLEAN",
+                                   baseRefOid=self.base)
+        required = {"name": "checks", "bucket": "pass", "link": "/actions/runs/201/job/1"}
+        with patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [required])), \
+                patch("fleet.github.landing.LandingPulls.required_contexts", return_value={"checks"}), \
+                patch("fleet.github.landing.LandingPulls.cli", side_effect=GitHubError("lost")) as cli:
+            self.assertEqual(self.step()["stage"], "merging")
+            cli.assert_called_once_with("merge", 40, "--merge", "--match-head-commit", self.store.landing_batch()["built_head"])
+
     def split(self, cached, fresh):
-        self.tracking.commit_runs = lambda repo, sha: {str(item["id"]): item for item in cached}
-        self.tracking.fresh_runs = lambda repo, sha: {str(item["id"]): item for item in fresh}
+        task = run(self.reviewed, conclusion="success", event="push")
+        self.tracking.commit_runs = lambda repo, sha: {str(item["id"]): item for item in (task, *cached)}
+        self.tracking.fresh_runs = lambda repo, sha: {str(item["id"]): item for item in (task, *fresh)}
 
     def test_lost_reply_recovers_from_fresh_runs_the_cache_never_shows(self):
         batch = self.reach("checking")
@@ -197,12 +208,17 @@ class StaleRunCacheTest(BatchProofCase):
         self.step()
         proof = self.manual(batch, 301, status="in_progress", conclusion=None)
         self.split([pr_run], [pr_run, proof])
+        with patch.object(self.tracking, "fresh_runs", side_effect=TrackingError("stale")):
+            held = self.step()
+        self.assertEqual((held["checks"]["package.yml"]["id"], held["blockers"]),
+                         (None, ["Evidence for the checking batch is unavailable."]))
         recovered = self.step("checking")["checks"]["package.yml"]
         self.assertEqual((recovered["id"], recovered["attempt"]), (301, 1))
         for _ in range(2):
             self.assertEqual(self.step("checking")["stage"], "checking")
         self.split([pr_run], [pr_run, proof | {"status": "completed", "conclusion": "success"}])
         self.step("tested")
+        self.merge_once()
         self.assertEqual(len(self.dispatches), 1)
 
     def test_cached_red_attempt_does_not_hide_a_fresh_rerun(self):
@@ -214,4 +230,5 @@ class StaleRunCacheTest(BatchProofCase):
         self.assertEqual(self.step("checking")["stage"], "checking")
         self.split([self.pr_run, red], [self.pr_run, red | {"run_attempt": 2}])
         self.step("tested")
+        self.merge_once()
         self.assertEqual(len(self.dispatches), 1)

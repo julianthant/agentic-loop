@@ -57,10 +57,13 @@ def contributors(heads, conflict):
         if group in seen or found.keys() >= set(group) or check(group) is None:
             continue
         seen.add(group)
+        if check(group) is False:
+            pending.extend(tuple(other for other in group if other != head) for head in group)
+            continue
         smallest = group
         for head in group:
             rest = tuple(other for other in smallest if other != head)
-            if check(rest) is not None:
+            if isinstance(check(rest), tuple):
                 smallest = rest
         for head in smallest:
             found[head] = tuple(dict.fromkeys((*found.get(head, ()), *check(smallest))))
@@ -74,7 +77,7 @@ def _earlier(checkout, env, base, included, member):
         for head in heads:
             tree, conflicted, _ = _preview(checkout, env, current, head)
             if conflicted:
-                return None
+                return False
             current = _checked(checkout, "-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
                                "commit-tree", tree, "-p", current, "-p", head, "-m", f"Compare {head}", env=env)
         _, conflicted, paths = _preview(checkout, env, current, member)

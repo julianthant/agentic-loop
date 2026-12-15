@@ -198,12 +198,12 @@ class LandingBatches:
                 self.update_batch(batch, receipts=found)
             return True
 
-    def batch_conflicts(self, repo, head):
+    def batch_conflicts(self, repo, member):
         return [json.loads(row[0]) for row in self._connection.execute(
             "SELECT c.value FROM landing_batches b, json_each(b.progress, '$.receipts.conflicts') c "
             "WHERE json_extract(b.snapshot, '$.repository') = ? "
             "AND json_extract(c.value, '$.against') = 'member' AND json_extract(c.value, '$.head') = ? "
-            "ORDER BY b.generation", (repo, head))]
+            "AND json_extract(c.value, '$.pull') = ? ORDER BY b.generation", (repo, member["head"], member["pull"]))]
 
     def batch_returned(self, state):
         return bool(self._connection.execute(

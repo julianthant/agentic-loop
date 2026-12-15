@@ -57,7 +57,7 @@ def candidates(loop, project, store, base):
 
 
 def deferral(project, store, base, member):
-    for conflict in store.batch_conflicts(project.repository, member["head"]):
+    for conflict in store.batch_conflicts(project.repository, member):
         for earlier in conflict["earlier"]:
             if not landed(project, base, earlier):
                 name = f"operator PR #{earlier['pull']}" if earlier["issue"] is None else f"#{earlier['issue']}"

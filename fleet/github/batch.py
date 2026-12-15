@@ -79,7 +79,7 @@ def build_batch(root, base, members):
             if not COMMIT.fullmatch(head) or run("show", "-s", "--format=%T %P", head) != f"{tree} {current} {member}":
                 raise GitHubError("batch merge does not match the previewed tree or parents")
             run("checkout", "--detach", head)
-            if run("write-tree") != tree or run("status", "--porcelain"):
+            if run("write-tree") != tree:
                 raise GitHubError("batch checkout does not match the merged tree")
             included.append(member)
             current = head

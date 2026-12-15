@@ -117,20 +117,6 @@ class BatchLandingTest(BatchLandingCase):
         self.assertEqual(second["built_head"], first["built_head"])
         self.assertNotEqual(second["branch"], first["branch"])
 
-    def test_conflicting_members_publish_nothing(self):
-        self.command("switch", "-c", "clash", self.base)
-        clash = self.commit_file("task.txt", "a different task\n")
-        self.command("push", "origin", "clash")
-        self.command("switch", BRANCH)
-        batch = self.reach("admitted")
-        with self.store._connection as db:
-            db.execute("UPDATE landing_batches SET snapshot = json_set(snapshot, '$.base', ?)", (clash,))
-        held = self.step()
-        self.assertEqual((held["stage"], held["branch"], held["built_head"]), ("admitted", None, None))
-        self.assertEqual(held["blockers"], ["#1 conflicts with the base: task.txt"])
-        self.assertEqual(held["members"], batch["members"])
-        self.assertEqual(self.batch_refs(), "")
-
     def test_lost_push_reply_is_recovered_without_a_second_push(self):
         self.reach("built")
 

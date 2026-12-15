@@ -1,10 +1,11 @@
 from .authors import NOW, record_session_base
-from .landing_batch import BATCH_SCHEMA, LandingBatches
+from .landing_batch import BATCH_SCHEMA, RESOLUTION_SCHEMA, LandingBatches
 
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
     BATCH_SCHEMA,
+    *RESOLUTION_SCHEMA,
     """CREATE TABLE IF NOT EXISTS batch_pulls (
         repository TEXT NOT NULL, pull INTEGER NOT NULL, pin TEXT NOT NULL, ready_at REAL,
         generation INTEGER, PRIMARY KEY(repository, pull))""",

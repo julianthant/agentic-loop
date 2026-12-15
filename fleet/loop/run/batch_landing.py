@@ -1,11 +1,12 @@
+from functools import partial
 from uuid import uuid4
 
 from fleet.github.batch import batch_tree, build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import ensure_commit
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, proofs_pass,
-                                         pull_problem, select_run)
+from fleet.loop.decide.batch_run import (branch_name, coder_notes, conflict_evidence, conflict_reason, describe, drifted,
+                                         identity, label, order, proofs_pass, pull_problem, select_run, split_conflicts)
 from fleet.loop.run import batch_settle, metadata
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
 from fleet.loop.run.settlement import fresh_head
@@ -57,14 +58,18 @@ def block(store, batch, *reasons):
 
 
 def guard(project, store, batch, **changes):
+    return guarded(project, store, batch, partial(store.guard_batch, blockers=[], **changes))
+
+
+def guarded(project, store, batch, write):
     if fresh_head(batch["repository"], project.base_branch) != batch["base"]:
         return block(store, batch, "Base moved or unavailable. Rebuild before landing.")
     rounds = store.ticket_rounds(batch["repository"])
     states = ready(rounds[member["issue"]] for member in batch["members"] if member["issue"] in rounds)
-    guarded = store.guard_batch(batch, states, blockers=[], **changes)
-    if not guarded:
+    written = write(batch, states)
+    if not written:
         block(store, batch, "Reserved rounds changed or are no longer ready.")
-    return guarded
+    return written
 
 
 def reserve(loop, project, store, batch, config):
@@ -77,18 +82,36 @@ def build(loop, project, store, batch, config):
         return block(store, batch, "Pinned commits are unavailable for the batch build.")
     built = build_batch(project.root, batch["base"], members)
     if built.conflicts:
-        return hold_conflicts(store, batch, [(members[conflict.head], conflict) for conflict in built.conflicts])
+        return route_conflicts(loop, project, store, batch, built.conflicts)
     guard(project, store, batch, stage="built", built_head=built.head,
           branch=branch_name(config["landing_batch_prefix"], batch))
+
+
+def route_conflicts(loop, project, store, batch, conflicts):
+    for member in batch["members"]:
+        if fresh_head(batch["repository"], member["branch"]) != member["head"]:
+            return block(store, batch, f"{label(member)} head moved or is unavailable. Rebuild before routing its conflict.")
+    outcomes = split_conflicts(batch, conflicts)
+    if not outcomes["coder"] and not outcomes["deferred"]:
+        if current := guard(project, store, batch):
+            hold_conflicts(store, current, outcomes["operator"])
+        return
+    split = partial(store.split_batch, request=uuid4().hex,
+                    conflicts=[conflict_evidence(batch, *pair) for pairs in outcomes.values() for pair in pairs],
+                    notes={member["issue"]: coder_notes(batch, conflict) for member, conflict in outcomes["coder"]},
+                    failures={str(member["pull"]): member["head"] for member, _ in outcomes["operator"]})
+    if guarded(project, store, batch, split):
+        for outcome, pairs in outcomes.items():
+            for pair in pairs:
+                loop.log(f"{batch['repository']} batch {batch['generation']}: {conflict_reason(*pair)}; next: {outcome}")
 
 
 def hold_conflicts(store, batch, conflicts):
     reasons = [conflict_reason(member, conflict) for member, conflict in conflicts]
     for (member, conflict), reason in zip(conflicts, reasons):
-        if member["issue"] is None:
-            batch = operator_failure(store, batch, conflict.head, reason)
-            if not batch:
-                return
+        batch = operator_failure(store, batch, conflict.head, reason)
+        if not batch:
+            return
     block(store, batch, *reasons)
 
 

@@ -17,6 +17,7 @@
 - Only Grok's launch prompt opens with `/goal`; every other agent's brief starts with its plain goal line.
 - Fleet reads Orca's account usage at every seat choice and loop check; the 5-minute checker, `fleet accounts check`, the Refresh button and `/api/accounts/check` are gone.
 - The loop restarts a live coder whose account is at its limit on a free account, before it starts new tickets.
+- When `fleet handoff` or `fleet restart` stops the incumbent and the successor does not start, the error says so, the coder's exit is recorded at once and the loop is asked to restart the ticket. If the start is unconfirmed, the error says a retry joins it.
 
 ## 0.1.0
 

@@ -15,7 +15,7 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
-from fleet.loop.run.restart import clear_replacement_decisions, replacement_failed, seat_refused
+from fleet.loop.run.restart import clear_replacement_decisions, report_replacement, seat_refused
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.worktree_drift import held_worktree
 from fleet.orca.worker_environment import lease_environment
@@ -116,15 +116,13 @@ def transfer(c, info, number, role, dispatch, handoff):
         return launch_with_base(orca, c.accounts, c.machine, seat, **launch, replacement_locked=True,
                                 prepare=lambda: worktree_head(orca, worktree) if stop_old() else None)
 
-    with open_project(c.project.database) as store:
+    with (report_replacement(c.accounts, c.project.database, lease, request),
+          open_project(c.project.database) as store):
         with custody.preserve_handoff(store, number, old) if role == "coder" else nullcontext():
             try:
                 session, base = successor()
-            except (RuntimeError, OSError) as error:
-                if role == "coder":
-                    replacement_failed(c.accounts, c.project, lease, error)
-                    raise
-                if not isinstance(error, AccountHeld) or not same_host or seat.account != old.account or not seat_full(error):
+            except AccountHeld as error:
+                if role == "coder" or not same_host or seat.account != old.account or not seat_full(error):
                     raise
                 if store.reserve_replacement(number, role, request) != old.dispatch or not stop_old():
                     store.cancel_replacement(request)

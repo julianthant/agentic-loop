@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from threading import Lock, Thread
 from time import monotonic, time
 
-from fleet.loop.run.log import action_line, safe_job_message
+from fleet.loop.run.log import action_line, failure_message, safe_job_message
 
 CARD_RETRY = ContextVar("card_retry", default=False)
 RETRY_DELAYS = (60, 120, 240, 480)
@@ -96,7 +96,7 @@ class Jobs:
             result = work()
         except Exception as error:
             error_class = type(error).__name__
-            message = str(error)
+            message = failure_message(error)
             reason = f"{error_class}: {message}"
             if report is not None:
                 report = {**report, "error_class": error_class}

@@ -11,11 +11,11 @@ from .support import Clock, REPO
 class PushAlertTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock(10_000)
-        self.loop = SimpleNamespace(clock=self.clock, _down=set, orcas={"local": None},
+        self.loop = SimpleNamespace(clock=self.clock, _down=set, orcas={"local": None}, missing_landing_ci={},
                                     jobs=SimpleNamespace(error=lambda key: None))
         self.project = SimpleNamespace(repository=REPO, database="unused", hosts={"local": None})
         self.tickets = {i: Ticket(i, True, None, None, type="Task") for i in range(1, 5)}
-        self.states = {i: SimpleNamespace(repository=REPO, issue=i, tier="normal", updated_at=1,
+        self.states = {i: SimpleNamespace(repository=REPO, issue=i, key=(REPO, i), tier="normal", updated_at=1,
                                           state="push", blocked=None, host="local", head_sha="abc", dispatch="d")
                        for i in self.tickets}
         self.times = {1: 10_000, 2: None, 3: None}

@@ -1,14 +1,17 @@
+from contextlib import contextmanager
 from functools import partial
 from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
 from fleet.loop.run.custody import gone, recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.fenced import report_stopped
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
+from fleet.loop.run.log import NO_SUCCESSOR, UNCONFIRMED_SUCCESSOR
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.orca.launch import launched
-from fleet.store import Decision, DecisionsStore, events, lease_activity, open_project, record_session_base, seats
+from fleet.store import Decision, DecisionsStore, lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
 
@@ -48,19 +51,24 @@ def seat_refused(accounts, lease, error):
                                f"#{lease.issue} no successor seat: {error}", time()))
 
 
-def replacement_failed(accounts, project, lease, error):
-    if lease.role != "coder":
-        return
-    old = lease.session
-    if not accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal):
+@contextmanager
+def report_replacement(accounts, database, lease, request):
+    try:
+        with report_stopped(accounts, database, lease, request):
+            yield
+    except (RuntimeError, OSError) as error:
+        if lease.role == "coder":
+            replacement_failed(accounts, lease, error)
+        raise
+
+
+def replacement_failed(accounts, lease, error):
+    notes = getattr(error, "__notes__", ())
+    pending = UNCONFIRMED_SUCCESSOR in notes
+    if not pending and NO_SUCCESSOR not in notes:
         if isinstance(error, AccountHeld) and getattr(error, "fleet_issued", None):
             seat_refused(accounts, lease, error)
         return
-    with open_project(project.database) as store:
-        if not any(row.issue == lease.issue and row.role == lease.role and row.session == old
-                   for row in store.list_leases()):
-            return
-        pending = store.replacement_request(old.dispatch)
     reason = "successor unconfirmed" if pending else "successor start failed"
     subject = f"#{lease.issue} {reason} after the coder stopped"
     decisions = DecisionsStore(accounts.path)
@@ -68,8 +76,6 @@ def replacement_failed(accounts, project, lease, error):
     decisions.resolve(seat)
     decisions.resolve(failed if pending else uncertain)
     decisions.add(Decision(uncertain if pending else failed, "replacement", lease.repository, subject, f"{subject}: {error}", time()))
-    if not pending and events.confirm_exit(project.database, old.dispatch, time(), host=old.host, terminal=old.terminal):
-        accounts.request_check("loop", follow_up=True)
 
 
 def queue_publications(loop, project, store, leases):
@@ -118,13 +124,10 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tra
                     or lease_activity(current.harness, now()) != "idle"):
                 return "skipped: worker is live or its exit is unconfirmed"
         info = fresh_coder_info(tracking, project, info)
-        try:
+        with report_replacement(accounts, project.database, lease, restart_request_key(accounts, project, action, lease)):
             return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
                             now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
                             committed=committed, cleanup_failed=cleanup_failed)
-        except (RuntimeError, OSError) as error:
-            replacement_failed(accounts, project, lease, error)
-            raise
 
 
 def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,

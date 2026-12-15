@@ -239,10 +239,16 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
 
     def redirect_wait(self, accounts, database, current, reason):
         issue = current.issue
-        if accounts.execute("""SELECT 1 FROM seat_reservations WHERE (settled_at IS NULL OR uncertain IS NOT NULL)
-                AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""", (database, issue)).fetchone():
-            raise RoundConflict("A worker start is pending.")
+        pending = accounts.execute("""
+            SELECT json_extract(slot, '$[2]'), dispatch, uncertain FROM seat_reservations
+            WHERE (settled_at IS NULL OR uncertain IS NOT NULL)
+              AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""", (database, issue))
         with self._transaction(immediate=True):
+            for role, dispatch, uncertain in pending:
+                if uncertain is not None or not self._connection.execute(
+                        "SELECT 1 FROM prior_lease_seats WHERE (issue, role, dispatch) = (?, ?, ?)",
+                        (issue, role, dispatch)).fetchone():
+                    raise RoundConflict("A worker start is pending.")
             if current.state != "coding" or not self.match_unleased_round(current):
                 raise RoundConflict("The coding round changed or gained a lease.")
             if (self.release_operation(issue) or self.review_attempt(issue) or self.hold(issue) or self.hold_operations(issue)

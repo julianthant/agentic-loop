@@ -90,6 +90,7 @@ class BoardTest(LoopCase):
 
     def test_start_and_recheck_on_a_legacy_board_write_the_existing_option_once(self):
         from fleet.github.cards import CardWriter
+        from fleet.loop.run.inputs import TrackingClient
         from fleet.tracking.poller import Response
 
         names = ("Todo", "Blocked", "In Progress", "Waiting", "Held", "Done")
@@ -110,9 +111,16 @@ class BoardTest(LoopCase):
 
         writer, write = CardWriter(read, mutate), self.tracking.write_card
         self.tracking.status_options = list(names)
+        client = TrackingClient(self.tracking.url)
+        self.tracking.active_status = client.active_status
 
         def checked(repo, number, field, value):
-            write(repo, number, field, writer("item", field, value) if field == "status" else value)
+            def send(*args, **kwargs):
+                write(repo, number, field, writer("item", field, value) if field == "status" else value)
+                return card
+
+            client._send = send
+            return client.write_card(repo, number, field, value)
 
         self.tracking.write_card = checked
         self.assertTrue(self.started(issue=1))

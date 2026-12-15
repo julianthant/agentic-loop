@@ -55,11 +55,11 @@ class LandingSlotTest(unittest.TestCase):
         self.assertFalse(self.take(2))
         self.release(1)
         with open_project(self.path, clock=lambda: 5000) as store:
-            self.assertEqual(store.landing_times(REPO), {2: None})
+            self.assertEqual(store.landing_snapshot(REPO)[0], {2: None})
             self.assertTrue(store.take_landing_slot(store.ticket_round(REPO, 2)))
         self.assertTrue(self.take(2))
         with open_project(self.path) as store:
-            self.assertEqual(store.landing_times(REPO), {2: 5000})
+            self.assertEqual(store.landing_snapshot(REPO)[0], {2: 5000})
 
     def test_take_and_release_repeat_safely_across_a_restart(self):
         self.add(1)
@@ -120,7 +120,7 @@ class LandingSlotTest(unittest.TestCase):
         with open_project(self.path) as store, store._connection as db:
             db.execute("ALTER TABLE landing_slot DROP COLUMN held_at")
         with open_project(self.path, clock=lambda: 6000) as store:
-            self.assertEqual(store.landing_times(REPO), {1: 6000, 2: None})
+            self.assertEqual(store.landing_snapshot(REPO)[0], {1: 6000, 2: None})
         self.assertEqual(self.slot(), [(REPO, 1, True), (REPO, 2, False)])
 
     def test_upgrade_from_version_7_adds_the_slot(self):
@@ -133,3 +133,19 @@ class LandingSlotTest(unittest.TestCase):
         self.assertTrue(self.take(1))
         self.update(1, state="landing_retry")
         self.assertEqual(self.slot(), [])
+
+    def test_unheld_snapshot_keeps_release_time_and_ready_order_across_restarts(self):
+        self.add(1)
+        self.add(2, ready=7)
+        self.add(3, ready=6)
+        self.assertTrue(self.take(1))
+        self.assertFalse(self.take(2))
+        self.assertFalse(self.take(3))
+        self.update(1, state="landing_retry")
+        with open_project(self.path) as store:
+            times, released = store.landing_snapshot(REPO)
+            self.assertEqual(list(times.items()), [(3, None), (2, None)])
+            self.assertGreater(released, 7)
+        self.release(2)
+        with open_project(self.path) as store:
+            self.assertEqual(store.landing_snapshot(REPO), ({3: None}, released))

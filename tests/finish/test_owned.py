@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.finish.owned import remove_rows
+from fleet.github.checkout import PINNED, GitTimeout
 from fleet.orca import OrcaError
 from fleet.store import open_project
 
@@ -27,3 +28,36 @@ class RemovalTest(TestCase):
         self.assertEqual(sum("competing claim" in message for message, _ in results), 3)
         with open_project(database) as store:
             self.assertEqual({row.identity for row in store.owned(1)}, {"busy", "away", "/task", "task/a"})
+
+    def test_earlier_remote_branch_only_clears_with_proof_of_absence(self):
+        sha = "a" * 40
+        ref = "refs/heads/task/old"
+        cases = [
+            ((0, ""), None),
+            ((0, f"{sha}\t{ref}"), "the owned branch does not match the merged pull"),
+            ((1, "offline"), "remote branch proof failed: offline"),
+            (GitTimeout(["git", "ls-remote"], 30), "git ls-remote timed out"),
+        ]
+        for reply, reason in cases:
+            with self.subTest(reason=reason), TemporaryDirectory() as root:
+                project = SimpleNamespace(root=Path(root), database=Path(root) / "project.sqlite3")
+                with open_project(project.database) as store:
+                    store.record_owned(1, "remote_branch", "", "task/old")
+                    store.record_owned(1, "pr", "", "9")
+                reasons = {}
+                with patch("fleet.finish.owned._credentials", return_value=()), patch(
+                    "fleet.finish.owned.git", side_effect=[reply]
+                ) as git:
+                    results = remove_rows(project, 1, lambda row: ("task/new", sha), {}, set(),
+                                          act=True, reasons=reasons)
+                git.assert_called_once_with(project.root, *PINNED, "ls-remote", "--refs", "origin", ref)
+                with open_project(project.database) as store:
+                    remaining = {row.kind: row for row in store.owned(1)}
+                if reason is None:
+                    self.assertEqual(results, [("removed remote_branch task/old", False)])
+                    self.assertEqual(remaining, {})
+                    self.assertEqual(reasons, {})
+                else:
+                    self.assertEqual(results, [(f"keep remote_branch task/old: {reason}", True)])
+                    self.assertEqual(set(remaining), {"remote_branch", "pr"})
+                    self.assertEqual(reasons[remaining["remote_branch"]], reason)

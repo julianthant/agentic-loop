@@ -52,6 +52,9 @@ class ClosedOwnedTest(LoopCase):
     def test_surviving_branch_backs_off_and_raises_one_decision_until_gone(self):
         self.record()
         self.tracking.branch_heads["task/a"] = "a" * 40
+        self.assert_branch_retry()
+
+    def assert_branch_retry(self):
         decisions = DecisionsStore(self.accounts.path)
         self.check()
         self.assertEqual(self.kinds(), ["remote_branch"])
@@ -129,3 +132,22 @@ class ClosedOwnedTest(LoopCase):
         self.ticket["pull_requests"] = [{"number": 2, "state": "CLOSED", "repository": {"nameWithOwner": REPO}}]
         self.check()
         self.assertIn("pr", self.kinds())
+
+    def test_branch_only_outside_the_issue_sample_is_forgotten_once(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.ticket["pull_request"] = None
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.assertEqual(sum("forgot remote_branch task/a" in line for line in self.logs), 1)
+
+    def test_branch_only_with_a_different_batch_head_backs_off_until_absent(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.ticket["pull_request"]["head"] = {"ref": "task/batch", "sha": "b" * 40, "repo": {"full_name": REPO}}
+        self.tracking.rows = [self.ticket]
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        self.assert_branch_retry()

@@ -1,9 +1,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fleet.github.batch import build_batch
 from fleet.github.checkout import git
+from fleet.github.client import GitHubError
 
 
 class BatchTest(TestCase):
@@ -86,3 +88,33 @@ class BatchTest(TestCase):
             self.assertEqual(result.included, ())
             self.assertEqual(len(result.conflicts), len(members))
         self.assertEqual(self.git("for-each-ref", "refs/heads/landing/"), "")
+
+    def test_missing_noncommit_and_unpinned_inputs_never_leave_a_partial_branch(self):
+        first = self.member("one", "first")
+        for invalid in ("f" * 40, "main", self.base[:10], self.git("rev-parse", "HEAD^{tree}")):
+            for base, members in ((invalid, [first]), (self.base, [first, invalid])):
+                with self.subTest(base=base, members=members), self.assertRaises(GitHubError):
+                    build_batch(self.root, base, members)
+        self.assertEqual(self.git("for-each-ref", "refs/heads/landing/"), "")
+
+    def test_ambiguous_preview_or_wrong_commit_never_becomes_a_conflict_or_a_branch(self):
+        member = self.member("one", "first")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        for command, reply in (("merge-tree", (1, tree + "\0")), ("merge-tree", (128, "failed")),
+                               ("merge-tree", (0, tree + "\0unexpected\0")), ("commit-tree", (0, member))):
+            def fail(path, *args, **kwargs):
+                if command in args:
+                    return reply
+                return git(path, *args, **kwargs)
+
+            with self.subTest(reply=reply), patch("fleet.github.batch.git", fail), self.assertRaises(GitHubError):
+                build_batch(self.root, self.base, [member])
+        self.assertEqual(self.git("for-each-ref", "refs/heads/landing/"), "")
+
+    def test_moved_landing_ref_is_never_overwritten(self):
+        member = self.member("one", "first")
+        result = build_batch(self.root, self.base, [member])
+        self.git("branch", "-f", result.branch, self.base)
+        with self.assertRaises(GitHubError):
+            build_batch(self.root, self.base, [member])
+        self.assertEqual(self.git("rev-parse", result.branch), self.base)

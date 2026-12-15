@@ -7,9 +7,8 @@ from contextvars import ContextVar
 from threading import Lock
 from urllib.error import HTTPError, URLError
 
-from .transport import ATTEMPT, Attempt
-
 CARD_ORIGIN = ContextVar("card_origin", default=("card", "card_write"))
+ATTEMPT = ContextVar("attempt", default=None)
 DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
 RESERVES = {"rest": 1, "graphql": 10}
 UNCONNECTED = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL}
@@ -34,6 +33,16 @@ def _header_int(headers, name):
         return int(headers[name])
     except (KeyError, TypeError, ValueError):
         return None
+
+
+class Attempt:
+    def __init__(self):
+        self.connected = False
+        self.failure = None
+
+    def failed(self, error):
+        if not self.connected and self.failure is None:
+            self.failure = error
 
 
 def never_sent(error, failure):

@@ -6,8 +6,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
 from fleet.tracking.poller import GitHubTransport, Poller, Response
-from fleet.tracking.poller.quota import BudgetReached, Quota
-from fleet.tracking.poller.transport import ATTEMPT
+from fleet.tracking.poller.quota import ATTEMPT, BudgetReached, Quota
 
 from .test_poller import PROJECT, Clock, FakeGitHub
 

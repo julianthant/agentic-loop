@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .deadline import UNBOUNDED, DeadlineReached
+from .quota import ATTEMPT
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-Z\\-_])")
 FAILURE = re.compile(
@@ -26,7 +27,6 @@ ARTIFACT_LIMIT = 512 * 1024 * 1024
 LOG_LIMIT = 64 * 1024 * 1024
 STOPS = (DeadlineReached, TimeoutError)
 ISSUE_DEADLINE = ContextVar("issue_deadline", default=UNBOUNDED)
-ATTEMPT = ContextVar("attempt", default=None)
 
 
 def chunks(response, deadline):
@@ -132,16 +132,6 @@ class Response:
 
     def __post_init__(self):
         object.__setattr__(self, "headers", {key.lower(): value for key, value in self.headers.items()})
-
-
-class Attempt:
-    def __init__(self):
-        self.connected = False
-        self.failure = None
-
-    def failed(self, error):
-        if not self.connected and self.failure is None:
-            self.failure = error
 
 
 class Connection(HTTPSConnection):

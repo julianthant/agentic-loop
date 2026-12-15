@@ -23,7 +23,7 @@ handoff commands.
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
 | `landing_batch_prefix` | no | Branch prefix such as `landing/batch/`. Set both batch keys together or omit both. |
-| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair is validated only. Landing stays serial. |
+| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. Landing stays serial: the loop does not run the [batch steps](#batch-run) yet. |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | One workflow file such as `"release.yml"` or a list such as `["staging.yml", "production.yml", "codeql.yml"]`. All names must be distinct, existing `.yml` or `.yaml` files in the project’s `.github/workflows`. An empty list fails to load. One name in either form keeps branch alerts only. With two or more names the service also [alerts on failed runs on open pull requests](../install.md) into staging or production. |
@@ -174,3 +174,27 @@ Run `batch_admission.admit` off the loop thread with the current record for both
 Use only the returned revision. A missing result means stop and reread landing status.
 Never remove a failing member from a tested tree. A task CI skip permits review of that
 one head only. It supplies no admission evidence.
+
+### Batch run
+
+`batch_landing.advance` takes one saved step per call. The live loop does not call it, so
+landing stays serial even with both batch keys set. Without them it does nothing.
+
+| Stage | Next step |
+| --- | --- |
+| no batch | Cut the eligible members in readiness order if the landing slot is free. |
+| `reserved` | Run member admission. |
+| `admitted` | Build from the pinned heads. Any conflict holds before publishing. |
+| `built` | Push `<landing_batch_prefix><generation>-<request hash>`. |
+| `published` | Open one draft PR into `base_branch`. Its body has no closing keywords. |
+| `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. |
+
+A run counts only when its repository, PR, base, branch, head, `pull_request` event and
+workflow all match. The step never merges or turns on auto-merge.
+
+Fleet saves the push or open operation before sending it, then reads GitHub for the exact
+branch head or PR. If it cannot confirm the result, the batch holds and Fleet does not send
+it again. The batch continues when a later read shows the exact result. If the write never
+reached GitHub, push `built_head` to the saved branch or open the PR by hand, using the values
+from `fleet landing status`. A moved branch, a closed or second PR, or auto-merge turned on
+also holds.

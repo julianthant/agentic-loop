@@ -11,20 +11,27 @@ from fleet.tracking.poller.quota import BudgetReached, Quota
 from .test_poller import PROJECT, Clock, FakeGitHub
 
 
+def connecting(error):
+    (error.reason if isinstance(error, URLError) else error).unsent = True
+    return error
+
+
 def unsent():
-    return (
+    return tuple(map(connecting, (
         URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
         URLError(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")),
         URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
         URLError(OSError(errno.EHOSTUNREACH, "No route to host")),
         ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
-    )
+    )))
 
 
 SENT = (
     TimeoutError("The read operation timed out"),
     URLError(TimeoutError("timed out")),
     ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"),
+    URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
+    connecting(URLError(TimeoutError("timed out"))),
 )
 
 
@@ -153,7 +160,7 @@ class OutageRecoveryTest(unittest.TestCase):
         limit = 20
         poller = Poller([PROJECT], github, clock=clock, hourly_limits={"rest": limit, "graphql": 200}, floor=0)
         repository = PROJECT["repository"]
-        refused = URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
+        refused = connecting(URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")))
         attempts = []
         rest, graphql = github.rest, github.graphql
 

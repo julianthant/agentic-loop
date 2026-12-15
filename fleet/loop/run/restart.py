@@ -13,23 +13,39 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
 
 
-def replacement_id(lease):
-    return f"{lease.repository}#{lease.issue}:replacement:{lease.session.dispatch}"
+def replacement_ids(lease):
+    key = f"{lease.repository}#{lease.issue}:replacement:{lease.session.dispatch}"
+    return key, f"{key}:pending", f"{key}:launch"
 
 
-def replacement_flags(path, leases):
-    coders = {replacement_id(row): row for row in leases if row.role == "coder"}
-    for decision in DecisionsStore(path).list_decisions():
+def clear_replacement_decisions(accounts, lease):
+    decisions = DecisionsStore(accounts.path)
+    for key in replacement_ids(lease):
+        decisions.resolve(key)
+
+
+def replacement_flags(path, project_leases, now):
+    decisions = DecisionsStore(path)
+    coders = {key: row for leases in project_leases.values() for row in leases if row.role == "coder"
+              for key in replacement_ids(row)}
+    for decision in decisions.list_decisions():
+        if decision.kind != "replacement":
+            continue
         if lease := coders.get(decision.message_id):
             yield {"repository": lease.repository, "issue": lease.issue, "tier": lease.session.tier,
                    "condition": "coder-replacement", "reason": decision.body, "at": decision.received_at}
+        elif decision.sender in project_leases and decision.received_at < now:
+            decisions.resolve(decision.message_id)
 
 
 def seat_refused(accounts, lease, error):
-    if lease.role == "coder":
-        DecisionsStore(accounts.path).add(Decision(
-            replacement_id(lease), "replacement", lease.repository, f"#{lease.issue} no successor seat",
-            f"#{lease.issue} no successor seat: {error}", time()))
+    if lease.role != "coder":
+        return
+    decisions = DecisionsStore(accounts.path)
+    seat, pending, launch = replacement_ids(lease)
+    if not any(row.message_id in (pending, launch) for row in decisions.list_decisions()):
+        decisions.add(Decision(seat, "replacement", lease.repository, f"#{lease.issue} no successor seat",
+                               f"#{lease.issue} no successor seat: {error}", time()))
 
 
 def replacement_failed(accounts, project, lease, error):
@@ -37,7 +53,7 @@ def replacement_failed(accounts, project, lease, error):
         return
     old = lease.session
     if not accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal):
-        if isinstance(error, AccountHeld):
+        if isinstance(error, AccountHeld) and getattr(error, "fleet_issued", None):
             seat_refused(accounts, lease, error)
         return
     with open_project(project.database) as store:
@@ -45,13 +61,13 @@ def replacement_failed(accounts, project, lease, error):
                    for row in store.list_leases()):
             return
         pending = store.replacement_request(old.dispatch)
-    # A lost reply can leave a live successor. Preserve custody until its receipt is reconciled.
     reason = "successor unconfirmed" if pending else "successor start failed"
     subject = f"#{lease.issue} {reason} after the coder stopped"
     decisions = DecisionsStore(accounts.path)
-    key = replacement_id(lease)
-    decisions.resolve(key)
-    decisions.add(Decision(key, "replacement", lease.repository, subject, f"{subject}: {error}", time()))
+    seat, uncertain, failed = replacement_ids(lease)
+    decisions.resolve(seat)
+    decisions.resolve(failed if pending else uncertain)
+    decisions.add(Decision(uncertain if pending else failed, "replacement", lease.repository, subject, f"{subject}: {error}", time()))
     if not pending and events.confirm_exit(project.database, old.dispatch, time(), host=old.host, terminal=old.terminal):
         accounts.request_check("loop", follow_up=True)
 
@@ -154,7 +170,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             if old_orca is not None and old.dispatch != session.dispatch:
                 if not retire_predecessor(old_orca, accounts, machine["accounts"], project.database, lease, request):
                     cleanup_failed("predecessor exit could not be confirmed")
-            DecisionsStore(accounts.path).resolve(replacement_id(lease))
+            clear_replacement_decisions(accounts, lease)
 
     stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,

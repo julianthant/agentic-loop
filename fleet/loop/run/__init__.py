@@ -191,7 +191,7 @@ class Loop:
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        decisions = [*model_drift(self._live, now), *restart.replacement_flags(self.accounts.path, self._live)]
+        decisions = [*model_drift(self._live, now), *restart.replacement_flags(self.accounts.path, project_leases, now)]
         decisions.extend([*restart_mail_flags(self.accounts.path, self._live), *worktree_drift.flags(self.accounts.path)])
         self.jobs.join(("mail",), MAIL_JOIN)
         for project, rows in prepared:

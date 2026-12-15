@@ -15,11 +15,11 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
-from fleet.loop.run.restart import replacement_failed, replacement_id, seat_refused
+from fleet.loop.run.restart import clear_replacement_decisions, replacement_failed, seat_refused
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.worktree_drift import held_worktree
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import DecisionsStore, custody, open_project, record_session_base, seats
+from fleet.store import custody, open_project, record_session_base, seats
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.events import by_hand
 
@@ -139,7 +139,7 @@ def transfer(c, info, number, role, dispatch, handoff):
             record_session_base(store, number, session.dispatch, base)
     try:
         if role == "coder":
-            DecisionsStore(c.accounts.path).resolve(replacement_id(lease))
+            clear_replacement_decisions(c.accounts, lease)
             c.tracking.write_card(c.project.repository, number, "agent", session.route)
     finally:
         if old.dispatch != session.dispatch:

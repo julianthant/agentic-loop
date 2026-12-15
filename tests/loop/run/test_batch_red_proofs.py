@@ -52,8 +52,10 @@ class BatchRedProofTest(BatchProofCase, BatchRedCase):
         batch = self.reach("checking")
         self.runs(self.batch_run(batch, run_attempt=2, conclusion="failure"))
         self.step("checking")
-        for runs in ((), (self.batch_run(batch),), (self.batch_run(batch, 200),)):
-            with self.subTest(runs=[(run["id"], run["run_attempt"]) for run in runs]):
+        running = {"status": "in_progress", "conclusion": None}
+        for runs in ((), (self.batch_run(batch),), (self.batch_run(batch, 200),), (self.batch_run(batch, run_attempt=2),),
+                     (self.batch_run(batch, run_attempt=2, **running),)):
+            with self.subTest(runs=[(run["id"], run["run_attempt"], run["conclusion"]) for run in runs]):
                 self.runs(*runs)
                 for _ in range(2):
                     self.assert_no_proof(self.step(), "does not show the recorded batch run attempt")

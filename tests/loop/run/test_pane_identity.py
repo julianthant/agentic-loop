@@ -75,14 +75,16 @@ class OrphanPaneTest(LaunchCase):
     def test_incomplete_rows_keep_a_flagged_orphan_uncertain_without_an_exit(self):
         self.receipt(self.lost(), executionHostId="host-a", paneKey=PANE)
         exact = listing("term_1")
-        for extra in ({}, {"handle": "term_moved", "tabId": "tab_goal"}):
+        moved = {"handle": "term_moved", "executionHostId": "host-a"}
+        incomplete = ({}, {"handle": "term_moved", "tabId": "tab_goal"}, moved, moved | {"tabId": None, "leafId": None})
+        for extra in incomplete:
             reply = exact | {"terminals": exact["terminals"] + [extra]}
             for _ in range(2):
                 self.assertEqual(self.settle(reply).closes(), [])
                 self.assertEqual(self.worker()["uncertain"], STALE_HANDLE)
         stale = OrcaError("stale", "terminal_handle_stale")
         with patch.object(self.orca, "show_terminal", side_effect=stale):
-            for extra in ({}, {"handle": "term_moved", "tabId": "tab_goal"}):
+            for extra in incomplete:
                 for _ in range(2):
                     self.assertEqual(self.settle(exact | {"terminals": [extra]}).closes(), [])
                     self.assertEqual(self.worker()["uncertain"], STALE_HANDLE)

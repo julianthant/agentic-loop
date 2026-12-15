@@ -8,7 +8,11 @@ from fleet.orca.launch import WorkerTerminalGone, listing_absent, pane_verified,
 PANE = "tab_a:leaf_a"
 ROW = {"handle": "term_a", "tabId": "tab_a", "leafId": "leaf_a", "executionHostId": "host-a"}
 PEER = {"handle": "term_b", "tabId": "tab_b", "leafId": "leaf_b", "executionHostId": "host-a"}
-INCOMPLETE = ({}, {"handle": "term_new", "tabId": "tab_a"}, {"handle": " "}, {"handle": "term_b", "recordedPaneKey": ""})
+HANDLE_ONLY = {"handle": "term_new", "executionHostId": "host-a"}
+INCOMPLETE = (
+    {}, {"handle": "term_new", "tabId": "tab_a"}, {"handle": " "}, {"handle": "term_b", "recordedPaneKey": ""},
+    HANDLE_ONLY, HANDLE_ONLY | {"tabId": None, "leafId": None},
+)
 
 
 def listing(*rows, **changes):
@@ -77,11 +81,17 @@ class PaneAbsenceTest(unittest.TestCase):
             self.assertFalse(stopped(orca, "/w", "term_a", PANE, None))
             self.assertTrue(stopped(orca, "/w", "term_a", PANE, "host-a"))
 
+    def test_opaque_panes_and_distinct_dispatches_keep_their_legacy_proof(self):
+        self.assertTrue(listing_absent(listing(HANDLE_ONLY), "term_a", "opaque", "host-a", None))
+        peer = listing(HANDLE_ONLY | {"dispatchId": "ctx_other"})
+        self.assertTrue(listing_absent(peer, "term_a", PANE, None, "launch-a", require_identity=True))
+
     def test_incomplete_rows_never_prove_absence_or_a_stop(self):
         gone = OrcaError("gone", "terminal_not_found")
         orca = Mock()
         for row in INCOMPLETE:
             with self.subTest(row=row):
+                self.assertFalse(pane_verified(listing(ROW, row), "term_a", PANE, "host-a"))
                 self.assertFalse(listing_absent(listing(row), "term_a", PANE, "host-a", None))
                 self.assertFalse(listing_absent(listing(PEER, row), "term_a", PANE, "host-a", "launch-a"))
                 orca.call.return_value = listing(row)

@@ -220,7 +220,7 @@ landing stays serial even with both batch keys set. Without them it does nothing
 | --- | --- |
 | no batch | Cut the eligible members in readiness order if the landing slot is free. |
 | `reserved` | Run member admission. |
-| `admitted` | Build from the pinned heads. Any conflict holds before publishing. |
+| `admitted` | Build from the pinned heads. Any conflict holds before publishing, and an operator PR's conflict moves the batch to `operator`. |
 | `built` | Push `<landing_batch_prefix><generation>-<request hash>`. |
 | `published` | Open one draft PR into `base_branch`. Its body has no closing keywords. |
 | `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. |

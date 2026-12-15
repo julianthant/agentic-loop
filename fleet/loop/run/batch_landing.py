@@ -4,9 +4,10 @@ from fleet.github.batch import build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import ensure_commit
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_run import branch_name, describe, drifted, identity, order, pull_problem, select_run
+from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, pull_problem,
+                                         select_run)
 from fleet.loop.run import metadata
-from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates
+from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 
@@ -59,16 +60,24 @@ def reserve(loop, project, store, batch, config):
 
 
 def build(loop, project, store, batch, config):
-    heads = {member["head"]: member["issue"] for member in batch["members"]}
-    if not all(ensure_commit(project.root, sha) for sha in (batch["base"], *heads)):
+    members = {member["head"]: member for member in batch["members"]}
+    if not all(ensure_commit(project.root, sha) for sha in (batch["base"], *members)):
         return block(store, batch, "Pinned commits are unavailable for the batch build.")
-    built = build_batch(project.root, batch["base"], heads)
-    if built.conflicts or built.included != tuple(heads):
-        return block(store, batch, *(
-            f"#{heads[conflict.head]} conflicts with {'the base' if conflict.against == 'base' else 'an earlier member'}: "
-            + (", ".join(conflict.paths) or "no paths reported") for conflict in built.conflicts))
+    built = build_batch(project.root, batch["base"], members)
+    if built.conflicts:
+        return hold_conflicts(store, batch, [(members[conflict.head], conflict) for conflict in built.conflicts])
     guard(project, store, batch, stage="built", built_head=built.head,
           branch=branch_name(config["landing_batch_prefix"], batch))
+
+
+def hold_conflicts(store, batch, conflicts):
+    reasons = [conflict_reason(member, conflict) for member, conflict in conflicts]
+    for (member, conflict), reason in zip(conflicts, reasons):
+        if member["issue"] is None:
+            batch = operator_failure(store, batch, conflict.head, reason)
+            if not batch:
+                return
+    block(store, batch, *reasons)
 
 
 def write_once(project, store, batch, operation, read, write, record):

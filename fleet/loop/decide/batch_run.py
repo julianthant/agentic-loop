@@ -11,12 +11,21 @@ def drifted(batch, base_branch, config):
     return len(branches) != 1 or batch["workflow"] != config.get("landing_batch_workflow")
 
 
+def label(member):
+    return f"operator PR #{member['pull']}" if member["issue"] is None else f"#{member['issue']}"
+
+
 def describe(batch):
     members = batch["members"]
-    title = f"Landing batch {batch['generation']}: " + ", ".join(f"#{member['issue']}" for member in members)
-    lines = [f"{place}. #{member['issue']} from #{member['pull']} at `{member['head']}`"
-             for place, member in enumerate(members, 1)]
+    title = f"Landing batch {batch['generation']}: " + ", ".join(map(label, members))
+    lines = [f"{place}. {label(member)}" + ("" if member["issue"] is None else f" from #{member['pull']}")
+             + f" at `{member['head']}`" for place, member in enumerate(members, 1)]
     return title, "\n".join((f"Fleet built this branch on `{batch['base']}` from these heads, in order.", "", *lines))
+
+
+def conflict_reason(member, conflict):
+    against = "the base" if conflict.against == "base" else "an earlier member"
+    return f"{label(member)} conflicts with {against}: " + (", ".join(conflict.paths) or "no paths reported")
 
 
 def identity(pull):

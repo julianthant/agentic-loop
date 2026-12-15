@@ -84,8 +84,7 @@ pending CI or landing wait, or planned action. Moving or leasing the round clear
 
 ## Resource custody
 
-Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true`.
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
@@ -110,13 +109,14 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
-starts on the resource's host across projects. Other hosts remain eligible.
-Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
-The command is safe to repeat during the grant. The hold ends at the first of
-that mark, release, or 20 minutes from the grant. Each promotion gets its own
-hold. The grant's time budget continues to run from the grant.
+Both quiet modes hold fresh automatic coder and reviewer starts across projects on the resource's host.
+Other hosts, running sessions, prompts, wakes and replacements for existing leases continue.
+Each promotion gets a new hold and budget, both timed from the grant.
+
+- `quiet_start = "release"` holds starts until release or budget expiry (`max_minutes`, default 60), whichever comes first.
+  `fleet custody started` leaves the hold intact. Budget expiry allows starts while the holder keeps custody.
+- `quiet_start = true` holds starts until the first of measurement start, release or 20 minutes.
+  Mark measurement start with `fleet custody started <resource>` (add `--operator` for operator grants). Repeating it is safe.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff
@@ -201,11 +201,7 @@ verdict once: FIX starts a coder round in the same worktree with `progress.md` a
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.
 
-Every routing step reads the task branch head from GitHub first: reviewer
-admission and replacement, binding a reviewer after a slow start, UI clearance,
-consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
-round. An unavailable head defers the step. A moved head holds the round with one
-decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
@@ -220,17 +216,20 @@ The loop opens or updates the draft PR with the saved body and closing keyword b
 base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
+### Operator approval before auto-merge
+
+Set `operator_approval_paths = [".github/", "scripts/ci/", "scripts/test/ci-files.ts"]` at the top level of `fleet.toml`. Paths are literal and repository-relative. Omit the setting or use an empty list to leave landing unchanged.
+If the PR changes a listed file or directory, Fleet keeps it in draft, shows `waiting: operator approval` on the round and raises one decision. Fleet rechecks automatically.
+An owner, member or collaborator records approval on the issue with `Ruling: operator approved <sha>.` on the first line. Use the landing SHA or a unique prefix of at least seven hex digits.
+Approval of an earlier head carries only for a byte-identical protected diff. Fleet compares each head against its merge base with the landing base using paths, modes and full old and new Git object IDs. Changes elsewhere do not invalidate approval.
+
 ### Same-head PR metadata recheck
 
-In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
-if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
-Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red. Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
 ### Failed metadata during landing
 
-A failed required `PR metadata` check on the landing head opens a counted landing round with
-the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
-GitHub decides whether the check passes, including after partial reruns.
+A failed required `PR metadata` check on the landing head opens a counted landing round with the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress. GitHub decides whether the check passes, including after partial reruns.
 
 Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
 Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.

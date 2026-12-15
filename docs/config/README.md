@@ -80,6 +80,14 @@ there is no periodic checker. The last reading is kept in `accounts.sqlite3` in 
 configuration directory, where the Usage popover shows it. A reading older than 15 minutes, or a
 failed read, makes the account unavailable as `usage stale: <age>`.
 
+If the whole `orca account list` probe times out, Fleet records one host failure and retries
+on the next check (normally within 60 seconds). A timeout leaves each account's usage and
+holds intact. Fleet can seat from a reading up to 10 minutes old, the usual limit for new
+starts. Repeated timeouts never extend that age. After 10 minutes, `fleet start` and the
+Usage lock tooltip show `host probe timed out` with the last successful probe time in UTC,
+or `never` if there was none. Network errors inside a successful response still apply to
+the affected accounts.
+
 Set `accounts.local_host` to the name used for the current host in account lists. It defaults
 to `local`. Other names in each account's `hosts` list are SSH aliases. Remote reads require
 noninteractive SSH and `orca` on the remote command path. Every host is read once per pass.

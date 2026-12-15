@@ -94,6 +94,8 @@ def _granted(resource, result, operator):
     instructions = f"Run fleet custody release {resource}{flag} when done."
     if result.get("quiet_start") is True:
         instructions = f"Run fleet custody started {resource}{flag} when measurement begins. {instructions}"
+    elif result.get("quiet_start") == "release":
+        instructions = f"Fresh automatic starts on the resource's host wait until release or budget expiry. {instructions}"
     if not {"budget", "elapsed", "left", "over"} <= result.keys():
         return f"{resource} granted. The time budget is unavailable from this tracking service. {instructions}"
     budget = result["budget"]

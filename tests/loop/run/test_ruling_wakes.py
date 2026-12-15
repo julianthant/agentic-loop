@@ -73,6 +73,18 @@ class RulingWakesTest(ParkedCase):
         self.ruled_wait({"kind": "stop"})
         self.clock.now += 2
         self.ruling("OWNER", self.clock.now, number=1)
+        submit = self.jobs.submit
+        pending = []
+
+        def defer_wake(key, work, **options):
+            if key == (self.project.repository, "wait wake", 1):
+                pending.append(work)
+                return True
+            return submit(key, work, **options)
+
+        with patch.object(self.jobs, "submit", defer_wake):
+            self.check()
+        [wake] = pending
         read_ticket = backstop.read_ticket
         starts = []
 
@@ -82,7 +94,7 @@ class RulingWakesTest(ParkedCase):
             return read_ticket(row)
 
         with patch.object(backstop, "read_ticket", side_effect=start_turn_during_read):
-            self.check()
+            wake()
         self.assertEqual(len(starts), 1)
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [])

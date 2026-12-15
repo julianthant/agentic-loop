@@ -155,7 +155,9 @@ class DecisionLogTest(LoopCase):
         full = replace(seat, windows=(UsageWindow("session", 100, None),))
         held = replace(seat, key=AccountKey("mac", "codex", "private-held"), quota_until=now + 100)
         signed_out = replace(seat, key=AccountKey("mac", "codex", "private-signed-out"), reason="sign-in required")
+        timeout = replace(seat, reason="host probe timed out (last good probe: 2026-12-15 01:30:00 UTC)")
         cases += (
+            ("waiting: " + waiting(timeout), "waiting: host probe timed out"),
             ("waiting: " + waiting(full, held, signed_out), "waiting: quota exhausted; quota hold; sign-in required"),
             ("waiting: " + waiting(held, signed_out, tiers=tiers),
              "waiting: quota hold; sign-in required; no configured account"),

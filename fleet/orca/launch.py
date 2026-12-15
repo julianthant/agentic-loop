@@ -186,13 +186,15 @@ def row_pane(row):
     return None
 
 
-def row_identified(row):
+def row_identified(row, pane, *, require_dispatch=False):
     handle, key = row.get("handle"), row.get("recordedPaneKey")
     if not isinstance(handle, str) or not handle.strip():
         return False
     if key is not None and (not isinstance(key, str) or not key.strip()):
         return False
-    return row.get("tabId") is None and row.get("leafId") is None or row_pane(row) is not None
+    if row.get("tabId") is not None or row.get("leafId") is not None:
+        return row_pane(row) is not None
+    return key is not None or require_dispatch or not pane or ":" not in pane
 
 
 def names_pane(row, handle, pane):
@@ -216,7 +218,7 @@ def pane_verified(listing, handle, pane, host):
     rows = listing.get("terminals")
     if not isinstance(rows, list) or listing.get("truncated"):
         return False
-    if not all(isinstance(row, dict) and row_identified(row) for row in rows):
+    if not all(isinstance(row, dict) and row_identified(row, pane) for row in rows):
         return False
     matches = [row for row in rows if names_pane(row, handle, pane)]
     if len(matches) != 1 or (matches[0].get("handle"), matches[0].get("executionHostId")) != (handle, host):
@@ -246,7 +248,9 @@ def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=Fa
     if not host and (omitted or scope.get("omittedHostSelectors")):
         return False
     for row in rows:
-        if not isinstance(row, dict) or not row_identified(row) or names_pane(row, handle, pane):
+        if not isinstance(row, dict) or not row_identified(row, pane, require_dispatch=require_identity):
+            return False
+        if names_pane(row, handle, pane):
             return False
         identity = row.get("dispatchId")
         if dispatch and identity == dispatch:

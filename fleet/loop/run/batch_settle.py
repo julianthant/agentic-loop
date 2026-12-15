@@ -15,23 +15,33 @@ from fleet.loop.run.settlement import fresh_head
 from fleet.store import StoreError
 
 
-def confirm(loop, project, store, batch, config):
+def confirm(project, store, batch):
+    """Only an exact open readback permits another admission or rebuild."""
     repo = project.repository
     pulls = LandingPulls(repo, batch["branch"], project.base_branch).history()
     if len(pulls) == 1:
         [pull] = pulls
-        sha = (pull.get("mergeCommit") or {}).get("oid")
-        if (identity(pull) == batch["pull"] and pull["state"] == "MERGED"
-                and pull["headRefName"] == batch["branch"] and pull["headRefOid"] == batch["built_head"]
-                and pull["baseRefName"] == project.base_branch
-                and verified_merge(project.root, batch, sha, fresh_head(repo, project.base_branch))):
-            return store.update_batch(batch, stage="merged", operation=None, blockers=[],
-                                      receipts=batch["receipts"] | {"merge": sha})
+        if (identity(pull) == batch["pull"] and pull["headRefName"] == batch["branch"]
+                and pull["headRefOid"] == batch["built_head"] and pull["baseRefName"] == project.base_branch):
+            if pull["state"] == "OPEN" and pull["mergeCommit"] is None:
+                if batch["stage"] != "merging":
+                    return False
+                store.update_batch(batch, stage="tested", operation=None, blockers=[])
+                return True
+            sha = (pull.get("mergeCommit") or {}).get("oid")
+            if pull["state"] == "MERGED" and verified_merge(
+                    project.root, batch, sha, fresh_head(repo, project.base_branch)):
+                store.update_batch(batch, stage="merged", operation=None, blockers=[],
+                                   receipts=batch["receipts"] | {"merge": sha})
+                return True
     store.update_batch(batch, blockers=["Batch merge unconfirmed. Waiting for the exact merge receipt."])
+    return True
 
 
 def member_pull(pulls, member):
     found = [pull for pull in pulls.history() if pull["number"] == member["pull"]]
+    if not found:
+        raise GitHubError("member pull not visible")
     if len(found) == 1:
         [pull] = found
         if (pull["id"] == member["node"] and pull["headRefOid"] == member["head"]

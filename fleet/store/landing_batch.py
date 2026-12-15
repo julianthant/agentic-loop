@@ -167,6 +167,11 @@ class LandingBatches:
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:
                 return False
+            if current["branch"] and current["receipts"].get("push") == current["built_head"]:
+                cleanup = {"branch": current["branch"], "head": current["built_head"]}
+                if current["stage"] != "merged" and current["pull"]:
+                    cleanup["pull"] = current["pull"]["number"]
+                self.update_batch(current, receipts=current["receipts"] | {"cleanup": cleanup})
             if current["stage"] != "merged":
                 failed = current["receipts"].get("operator_failures", {})
                 self._connection.executemany(

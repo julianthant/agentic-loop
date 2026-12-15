@@ -13,7 +13,7 @@ class BatchSettleTest(BatchLandingCase):
         self.tracking.workflow_runs["201"] = self.sample
         self.step("checking")
         tested = self.step("tested")
-        self.batch_pulls[0].update(isDraft=False, mergeable="MERGEABLE", mergeStateStatus="CLEAN",
+        self.batch_pulls[0].update(isDraft=False, mergeCommit=None, mergeable="MERGEABLE", mergeStateStatus="CLEAN",
                                    baseRefOid=self.base)
         self.required = {"name": "checks", "bucket": "pass", "link": "/actions/runs/201/job/1"}
         self.enterContext(patch("fleet.github.landing.LandingPulls.required_checks", return_value=(False, [self.required])))

@@ -22,16 +22,22 @@ def advance(loop, project):
         batch = store.landing_batch()
         if not batch:
             cut(loop, project, store, config)
-        elif batch["repository"] == project.repository and (step := STEPS.get(batch["stage"])):
+        elif batch["repository"] == project.repository:
             try:
                 if drifted(batch, project.base_branch, config):
                     return block(store, batch, "The configured base branch or batch workflow changed after the cut.")
+                if batch["stage"] == "merging":
+                    return batch_settle.confirm(project, store, batch)
+                if batch["stage"] in ("checking", "tested", "merge_ready") and "tree" in batch["receipts"]:
+                    if batch_settle.confirm(project, store, batch):
+                        return
                 if (batch["stage"] in ("checking", "tested", "merge_ready")
                         or batch["stage"] in ("reserved", "admitted", "built", "published") and batch["blockers"]):
                     base = fresh_head(project.repository, project.base_branch)
                     if COMMIT.fullmatch(base or "") and base != batch["base"] and not batch["operation"]:
                         return store.rebuild_batch(batch, base, uuid4().hex)
-                step(loop, project, store, batch, config)
+                if step := STEPS.get(batch["stage"]):
+                    step(loop, project, store, batch, config)
             except UNAVAILABLE:
                 block(store, batch, f"Evidence for the {batch['stage']} batch is unavailable.")
 
@@ -162,8 +168,6 @@ def merge(loop, project, store, batch, config):
         return block(store, batch, "Batch pull or base changed before landing.")
     pull = found[0]
     if batch["operation"] == {"ready": pull["number"]}:
-        if pull["isDraft"]:
-            return block(store, batch, "Waiting for ready confirmation.")
         return store.update_batch(batch, operation=None, blockers=[])
     if pull.get("baseRefOid") != batch["base"] or batch["operation"] is not None:
         return block(store, batch, "Batch base or pending operation changed before landing.")
@@ -207,4 +211,4 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
 
 
 STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
-         "tested": merge, "merge_ready": merge, "merging": batch_settle.confirm, "merged": batch_settle.reconcile}
+         "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile}

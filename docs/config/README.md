@@ -232,7 +232,7 @@ Fleet opens the PR only while the remote batch branch still points at `built_hea
 A run counts only when its repository, PR, base, branch, head, `pull_request` event and
 workflow all match. Fleet never enables auto-merge.
 
-At `tested`, Fleet marks the draft ready once, reads back readiness and repeats member
+At `tested`, Fleet reads back readiness before retrying a draft and repeats member
 admission. It checks the ordered parents, branch heads, required PR checks and saved run
 attempt against the current generation. A new attempt returns to `checking`. A moved base
 starts a new generation with the same members and no inherited results.
@@ -242,12 +242,20 @@ the batch's `checks` keyed by filename with the exact run `id` and `attempt`. Fl
 each manual run on the same batch head. A missing receipt holds the batch. This step does
 not dispatch workflows. A manual run cannot satisfy a required PR check.
 
-At `merging`, Fleet waits for the recorded PR's merge commit without repeating the request.
+At `merging`, Fleet checks the recorded PR first. Only an exact open, unmerged PR at
+the pinned head returns to `tested` for fresh checks or a rebuild. Fleet looks for a late
+merge receipt before either step. Missing or contradictory evidence holds the batch.
 It verifies the tested tree, both parents and ancestry on the current base before saving
 `receipts.merge`. At `merged`, Fleet closes each matching PR and ticket as needed, finishes
 the card and round, and retries remaining owned resources independently. Operator PRs keep
 their branches. See `receipts.members` for each PR's progress. A changed head or unproved
-ancestry leaves the member quarantined and the slot held for inspection.
+ancestry leaves the member quarantined and the slot held for inspection. Temporary holds
+and leases retry. When closed-ticket reconciliation already ended the round, Fleet verifies
+the closed issue and pinned PR before completing the card and cleanup.
+
+After a rebuild or completion, `store.landing_batch(generation)["receipts"]["cleanup"]`
+records the published branch and head, plus the superseded PR number when applicable.
+These resources remain on GitHub for later cleanup.
 
 Fleet saves the push or open operation before sending it, then reads GitHub for the exact
 branch head or PR. If it cannot confirm the result, the batch holds and Fleet does not send

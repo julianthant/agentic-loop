@@ -3,7 +3,7 @@ from unittest.mock import Mock
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
 
-from .support import LoopCase, row
+from .support import REPO, LoopCase, row
 
 
 class ClosedOwnedTest(LoopCase):
@@ -106,3 +106,26 @@ class ClosedOwnedTest(LoopCase):
         self.assertEqual(self.issue_reads(), (2, 2))
         self.assertEqual([call.args[:2] for call in orca.call.call_args_list], [("worktree", "show")] * 2)
         self.assertNotIn("close_terminal", [name for name, _ in orca.calls])
+
+    def test_archived_registered_pull_uses_only_matching_fresh_closure(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        link = {"number": 2, "state": "CLOSED", "repository": {"nameWithOwner": REPO.upper()}}
+        self.ticket["pull_requests"] = [dict(link, number=9), dict(link, repository={"nameWithOwner": "other/repo"})]
+        self.check()
+        self.assertEqual(self.kinds(), ["pr"])
+        self.ticket["pull_requests"].append(link)
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.issue_reads(), (2, 2))
+        self.assertEqual(sum("forgot pr 2" in line for line in self.logs), 1)
+
+    def test_sampled_open_pull_wins_over_a_closed_issue_link(self):
+        self.record()
+        self.tracking.pull_requests["2"]["state"] = "open"
+        self.ticket["pull_requests"] = [{"number": 2, "state": "CLOSED", "repository": {"nameWithOwner": REPO}}]
+        self.check()
+        self.assertIn("pr", self.kinds())

@@ -64,9 +64,9 @@ def unlanded(project, row, orcas, head):
 
 
 def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=False):
+    with open_project(project.database) as store:
+        rows = store.owned(issue)
     if check_unlanded:
-        with open_project(project.database) as store:
-            rows = store.owned(issue)
         retained = {}
         for row in rows:
             if row.kind not in ("worktree", "local_branch", "remote_branch"):
@@ -80,6 +80,9 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=F
                 retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
         if retained:
             return list(retained.values())
+
+    if not any(row.kind in ("worktree", "local_branch") for row in rows):
+        return []
 
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
@@ -175,7 +178,7 @@ def host_git(project, orca, host, *args):
 
 def local_head(project, orca, row):
     code, head = host_git(project, orca, row.host, "rev-parse", "--verify", "--quiet", f"refs/heads/{row.identity}")
-    if code == 1:
+    if code == 1 and not head.strip():
         return None
     if code or not COMMIT.fullmatch(head.strip()):
         raise GitHubError("cannot verify local branch head")

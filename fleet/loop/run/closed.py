@@ -141,12 +141,12 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 store.attempt_cleanup(number, ticket.tier, now)
         pulls = receipt_candidates(tracking, repo, registered, linked if use_link else None)
         missing = registered - {str(item["number"]) for item in pulls}
-        archived = [ref for ref in row.get("pull_requests") or ()
-                     if str(ref["number"]) in missing and finished(ref)
-                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold()]
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
-        pulls.extend(archived)
-        if not (round_state or leases) and registered and all(item.kind == "pr" for item in resources):
+        pulls.extend(ref for ref in row.get("pull_requests") or ()
+                     if str(ref["number"]) in missing and finished(ref)
+                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold()
+                     and (not round_state or ref["state"].lower() == "closed"))
+        if action == "settle" and not (round_state or leases) and registered and all(item.kind == "pr" for item in resources):
             action = "none"
         if owned and not (round_state or registered) and action == "settle":
             branches = {item.identity for item in resources if item.kind in ("remote_branch", "local_branch")}
@@ -171,6 +171,13 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                     store.hold_round(round_state, MISMATCH, replace=round_state.blocked)
             return
         kept = {}
+
+        def remember():
+            if kept:
+                reasons[key] = kept
+            else:
+                reasons.pop(key, None)
+
         if action == "open" and (round_state or registered or leases):
             reasons[key] = {item: f"PR #{pull['number']} is open" for item in resources}
             pending.pop(key, None)
@@ -197,10 +204,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 log(f"fleet loop: {repo}#{number}: {error}")
                 raise
             finally:
-                if kept:
-                    reasons[key] = kept
-                else:
-                    reasons.pop(key, None)
+                remember()
         else:
             if owned and needs_finish(row):
                 finish_card(partial(tracking.write_card, repo, number), row["card"])
@@ -210,10 +214,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                     if round_state or leases:
                         store.attempt_cleanup(number, ticket.tier, now)
                     forget_absent(store, project, row, pulls, tracking, orcas, down(), log, kept)
-                    if kept:
-                        reasons[key] = kept
-                    else:
-                        reasons.pop(key, None)
+                    remember()
         pending.pop(key, None)
 
 

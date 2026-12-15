@@ -30,7 +30,7 @@ def settle_key(repository, row):
 
 def decision_id(repository, row):
     key = settle_key(repository, row)
-    return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
+    return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] in (RESUME_HOLD, "cleanup") else key
 
 
 def round_waits(rows, states, leases):

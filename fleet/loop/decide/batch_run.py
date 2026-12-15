@@ -115,7 +115,7 @@ def proofs_pass(batch, base_branch, runs, contexts, rows, extras):
     if not isinstance(extras, list) or set(extras) != set(batch["checks"]):
         return False
     for workflow, pin in batch["checks"].items():
-        if (not workflow or pin.get("ref") != batch["branch"]
+        if (not workflow or pin.get("ref") != batch["branch"] or not isinstance(pin.get("key"), str) or not pin["key"]
                 or any(type(pin[key]) is not int or pin[key] <= 0 for key in ("id", "attempt"))):
             return False
         extra = select_run(runs.values(), batch, base_branch, workflow=workflow, event="workflow_dispatch")

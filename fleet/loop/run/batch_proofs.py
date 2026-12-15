@@ -1,7 +1,10 @@
+from uuid import uuid4
+
 from fleet.github.batch import proof_paths
 from fleet.github.checkout import ensure_commit
-from fleet.github.proofs import dispatch, dispatchable
+from fleet.github.proofs import dispatch
 from fleet.loop.decide.batch_proofs import next_proof, select_proofs
+from fleet.loop.decide.workflow_trigger import INPUT, dispatchable
 from fleet.loop.run.batch_admission import UNAVAILABLE
 
 INCOMPLETE = "The changed paths for extra proof selection are incomplete."
@@ -16,7 +19,7 @@ def selection(project, batch, config):
     return select_proofs(extras, *proof_paths(project.root, batch["base"], batch["built_head"], extras))
 
 
-def step(project, store, batch, config, runs, guard):
+def step(loop, project, store, batch, config, runs, guard):
     chosen = selection(project, batch, config)
     if chosen is None:
         return hold(store, batch, INCOMPLETE)
@@ -28,19 +31,19 @@ def step(project, store, batch, config, runs, guard):
         store.update_batch(batch, checks=batch["checks"] | {workflow: pin}, blockers=[])
         return "acted"
     if kind == "dispatch":
-        return send(project, store, batch, rest[0], guard)
+        return send(loop, project, store, batch, rest[0], guard)
     return kind
 
 
-def send(project, store, batch, workflow, guard):
+def send(loop, project, store, batch, workflow, guard):
     repo, ref = batch["repository"], batch["branch"]
-    if not dispatchable(repo, workflow):
+    if not dispatchable(loop.tracking.dispatch_workflow(repo, workflow), workflow):
         return hold(store, batch, f"Extra proof {workflow} is not dispatchable from the default branch.")
-    pin = {"ref": ref, "id": None, "attempt": None}
+    pin = {"ref": ref, "key": uuid4().hex, "id": None, "attempt": None}
     saved = guard(project, store, batch, checks=batch["checks"] | {workflow: pin})
     if saved:
         try:
-            run = dispatch(repo, workflow, ref)
+            run = dispatch(repo, workflow, ref, {INPUT: pin["key"]})
         except UNAVAILABLE:
             run = None
         if run:

@@ -170,7 +170,7 @@ def watch(loop, project, store, batch, config):
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
     runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
-    proofs = batch_proofs.step(project, store, batch, config, runs, guard)
+    proofs = batch_proofs.step(loop, project, store, batch, config, runs, guard)
     if proofs == "acted":
         return
     sample = select_run(runs, batch, project.base_branch)
@@ -223,13 +223,17 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     repo, head = batch["repository"], batch["built_head"]
     pending, rows = pulls.required_checks(pull)
     contexts = pulls.required_contexts(pull)
-    runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
+    runs = {run["id"]: run for run in loop.tracking.fresh_runs(repo, head).values()}
     sample = select_run(runs.values(), batch, project.base_branch)
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
     selected = batch_proofs.selection(project, batch, config)
-    if selected is not None and next_proof(batch, project.base_branch, selected, runs.values())[0] in PROOF_STEPS:
+    kind, *reason = ("blocked", batch_proofs.INCOMPLETE) if selected is None else next_proof(
+        batch, project.base_branch, selected, runs.values())
+    if kind in ("dispatch", "pin"):
         return store.update_batch(batch, stage="checking", blockers=[])
+    if kind != "passed":
+        return block(store, batch, *(reason or ["An extra proof is still running."]))
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
     if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows, selected):
         return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])
@@ -241,6 +245,5 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
         pulls.cli("merge", pull["number"], "--merge", "--match-head-commit", head)
 
 
-PROOF_STEPS = ("dispatch", "pin")
 STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
          "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile}

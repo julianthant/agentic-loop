@@ -27,20 +27,23 @@ def next_proof(batch, base_branch, selected, runs):
 def _proof(batch, base_branch, workflow, runs):
     pin = batch["checks"].get(workflow)
     found = matching_runs(runs, batch, base_branch, workflow=workflow, event="workflow_dispatch")
-    ids = {run["id"] for run in found}
     if pin is None:
         if found:
             return "blocked", f"A {workflow} run on the batch head exists that Fleet did not dispatch."
         return "dispatch", workflow
-    if pin.get("ref") != batch["branch"]:
-        return "blocked", f"The {workflow} proof belongs to another batch branch."
-    if len(ids - {pin["id"]}) > (1 if pin["id"] is None else 0):
+    if pin.get("ref") != batch["branch"] or not isinstance(pin.get("key"), str) or not pin["key"]:
+        return "blocked", f"The {workflow} proof has no correlation for this batch branch."
+    if len({run["id"] for run in found}) > 1:
         return "blocked", f"More than one {workflow} run exists on the batch head."
-    if pin["id"] is None and not ids:
-        return "blocked", f"The {workflow} dispatch is not confirmed. Fleet will not repeat it."
-    latest = max((run for run in found if pin["id"] in (None, run["id"])), key=order, default=None)
-    if not latest:
+    mine = [run for run in found if pin["id"] in (None, run["id"])]
+    if not mine:
+        if pin["id"] is None:
+            return "blocked", f"The {workflow} dispatch is not confirmed. Fleet will not repeat it."
         return "blocked", f"Tracking does not show {workflow} run {pin['id']}."
+    titles = {run.get("id"): run.get("display_title") for run in runs}
+    if pin["key"] not in (titles.get(mine[0]["id"]) or ""):
+        return "blocked", f"The {workflow} run on the batch head cannot be tied to Fleet's dispatch."
+    latest = max(mine, key=order)
     if pin["id"] is None or pin["attempt"] is None or latest["attempt"] > pin["attempt"]:
         return "pin", workflow, dict(pin, id=latest["id"], attempt=latest["attempt"])
     if latest["attempt"] < pin["attempt"]:

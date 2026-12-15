@@ -1,3 +1,5 @@
+import base64
+import binascii
 import re
 from collections import OrderedDict
 from threading import Lock
@@ -242,6 +244,24 @@ class RepositoryReads:
                          deadline=deadline)
         full = row.get("sha") if isinstance(row, dict) else None
         return full if isinstance(full, str) and re.fullmatch(r"[0-9a-f]{40}", full) else None
+
+    def dispatch_workflow(self, name, deadline=UNBOUNDED):
+        found = self._page(f"{self._root}/actions/workflows/{quote(name, safe='')}", source="dispatch_workflow",
+                           demand=True, allow_missing=True, deadline=deadline)
+        found = found if isinstance(found, dict) else {}
+        repository = self._page(self._root, source="dispatch_workflow", demand=True, deadline=deadline)
+        branch = repository.get("default_branch") if isinstance(repository, dict) else None
+        if not isinstance(branch, str) or not branch:
+            raise PollUnavailable("GitHub REST returned no default branch")
+        path = f"{self._root}/contents/.github/workflows/{quote(name, safe='')}?{urlencode({'ref': branch})}"
+        file = self._page(path, source="dispatch_workflow", demand=True, allow_missing=True, deadline=deadline)
+        text = None
+        if isinstance(file, dict) and file.get("encoding") == "base64" and isinstance(file.get("content"), str):
+            try:
+                text = base64.b64decode(file["content"]).decode()
+            except (binascii.Error, UnicodeDecodeError):
+                text = None
+        return {"state": found.get("state"), "path": found.get("path"), "default_branch": branch, "text": text}
 
     def commit_runs(self, sha, deadline=UNBOUNDED):
         rows = self._rows("actions/runs", source="commit_runs", key="workflow_runs", demand=True, head_sha=sha,

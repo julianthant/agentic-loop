@@ -135,10 +135,8 @@ class Poller:
         self.issue_flights = IssueFlights(clock)
         self._transport = transport
         self._quota = Quota(clock, hourly_limits, floor)
-        self._projects = {
-            project["repository"]: ProjectPoll(project, transport, self._quota, clock)
-            for project in projects
-        }
+        self._projects = {project["repository"]: ProjectPoll(project, transport, self._quota, clock)
+                          for project in projects}
         self._log = log_line
 
     def keep_snapshots(self, paths, *, log=log_line):
@@ -236,16 +234,20 @@ class Poller:
         return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
                             fresh=lambda sample: True, keep=lambda data: data is not None)
 
-    def commit_runs(self, repository, sha, deadline, *, resume=False):
+    def commit_runs(self, repository, sha, deadline, *, resume=False, refresh=False):
         project = self._projects[repository]
         def fresh(sample):
             with project.state_lock:
                 recent = project.samples["runs"]
             return reusable_runs(sample, sha, recent, self._clock(), 0 if resume else INTERVAL)
-
-        result = self._sample(project, project.commit_samples, sha,
-                              lambda key: project.ci.commit_runs(key, deadline), deadline, fresh=fresh)
+        result = self._sample(project, project.commit_samples, sha, lambda key: project.ci.commit_runs(key, deadline),
+                              deadline, fresh=None if refresh else fresh)
         return result if result["error"] else result | {"stale": False}
+
+    def dispatch_workflow(self, repository, name, deadline):
+        project = self._projects[repository]
+        return self._sample(project, project.workflow_samples, name,
+                            lambda key: project.ci.dispatch_workflow(key, deadline), deadline)
 
     def artifact(self, repository, artifact_id, deadline):
         return self._projects[repository].ci.artifact(artifact_id, deadline)

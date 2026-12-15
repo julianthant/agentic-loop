@@ -10,6 +10,7 @@ from secrets import compare_digest
 from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 
+from fleet.config.project import WORKFLOW_FILE
 from fleet.github.cards import CARD_FIELDS, CardRateLimited, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
@@ -32,10 +33,10 @@ from .state import APIError
 from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "workflow", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh", "comments"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
+           "issues": {"repo", "number", "fresh", "comments"}, "runs": {"repo", "sha", "fresh"}, "workflow": {"repo", "name"}, "runner": {"repo", "sha", "run", "log", "state"},
            "outcomes": {"repo", "since"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
@@ -317,7 +318,13 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 sha = commit_sha(params["sha"])
                 if len(sha) != 40:
                     raise APIError(400, "Expected a full commit SHA")
-                return self.send_sample(tracking.poller.commit_runs(repo, sha, Deadline(10)))
+                return self.send_sample(tracking.poller.commit_runs(repo, sha, Deadline(10),
+                                                                    refresh=params.get("fresh") == "1"))
+            if route == "workflow" and repo:
+                tracking.project(repo)
+                if not WORKFLOW_FILE.fullmatch(params.get("name", "")):
+                    raise APIError(400, "Expected a workflow file name")
+                return self.send_sample(tracking.poller.dispatch_workflow(repo, params["name"], Deadline(15)))
             if route == "artifacts" and repo:
                 tracking.project(repo)
                 return self.send_sample(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),

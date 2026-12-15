@@ -262,19 +262,35 @@ starts a new generation with the same members and no inherited results.
 `landing_batch_extra_workflows` maps extra workflow files to path globs. At `checking`, Fleet
 selects each workflow whose globs match the complete diff from the pinned base to the batch
 head, counting both sides of a rename and every deleted path. An unreadable or empty diff
-holds the batch. Before dispatch, the workflow must be active and its file on the default
-branch must declare `workflow_dispatch`, or the batch holds.
+holds the batch. Before dispatch, tracking reads the workflow and its file on the default
+branch. The workflow must be active. Its top-level `on` mapping must list `workflow_dispatch` with a
+`fleet_batch` input, and its top-level `run-name` must include `${{ inputs.fleet_batch }}`.
+Comments and other mentions do not count. Tabs, anchors, flow mappings and duplicate keys
+make the file uncertain and hold the batch without reserving a dispatch:
 
-Fleet saves `checks[<workflow>]` with the batch branch as its correlation `ref` before it
-dispatches the workflow once on that branch. The reply's run ID, or after a lost reply the only
-`workflow_dispatch` run of that workflow on the batch branch and head, pins the `id` and
-`attempt`. Fleet never dispatches the same workflow twice in one generation. No matching run,
-more than one run, a run Fleet did not dispatch, or a red or cancelled run holds the batch. A
-rerun's newer attempt replaces the pin, and at `tested` it returns the batch to `checking`.
-The batch reaches `tested` only when its PR run and every selected proof are green. Before
-merging, Fleet selects again and requires exactly those proofs, each green on its pinned run,
-head and attempt. A manual run cannot satisfy a required PR check, and Fleet never enables
-auto-merge. A rebuild on a moved base starts with no proofs and dispatches again.
+```yaml
+run-name: Package proof ${{ inputs.fleet_batch }}
+on:
+  workflow_dispatch:
+    inputs:
+      fleet_batch:
+        required: true
+```
+
+Fleet saves `checks[<workflow>]` with the batch branch as `ref` and a new random `key` before
+it dispatches the workflow once on that branch with `fleet_batch` set to the key. The reply's
+run ID pins the `id`, and a later attempt pins the `attempt`. Fleet adopts a run only when its
+`display_title` contains the saved key, so after a lost reply, a rejected request or a stop
+before sending, a manual run is never taken for Fleet's. Fleet never dispatches the same
+workflow twice in one generation. No matching run, more than one run, a run Fleet did not
+dispatch, a run without the key, or a red or cancelled run holds the batch. A rerun's newer
+attempt replaces the pin, and at `tested` it returns the batch to `checking`. The batch
+reaches `tested` only when its PR run and every selected proof are green. Before merging,
+Fleet reads the commit's runs again without the tracking cache, selects again and needs an
+explicit pass for exactly those proofs, each green on its pinned run, head and attempt. An
+unavailable fresh read holds the batch. A manual run cannot satisfy a required PR check, and
+Fleet never enables auto-merge. A rebuild on a moved base starts with no proofs and
+dispatches again with a new key.
 
 At `merging`, Fleet checks the recorded PR first. Only an exact open, unmerged PR at
 the pinned head returns to `tested` for fresh checks or a rebuild. Fleet looks for a late

@@ -82,6 +82,18 @@ class TrackingClient:
             raise TrackingError(f"tracking has no fresh runs for {repo}@{sha}")
         return sample["data"]
 
+    def fresh_runs(self, repo, sha):
+        sample = self._send("GET", "runs", {"repo": repo, "sha": sha, "fresh": 1}, timeout=15)
+        if sample.get("error") or sample.get("stale") or not isinstance(sample.get("data"), dict):
+            raise TrackingError(f"tracking has no fresh runs for {repo}@{sha}")
+        return sample["data"]
+
+    def dispatch_workflow(self, repo, name):
+        sample = self._send("GET", "workflow", {"repo": repo, "name": name}, timeout=20)
+        if sample.get("error") or not isinstance(sample.get("data"), dict):
+            raise TrackingError(f"tracking has no fresh workflow {name} for {repo}")
+        return sample["data"]
+
     def ci_errors(self, repo, sha, cursor=None):
         query = {"repo": repo, "sha": sha}
         if cursor:

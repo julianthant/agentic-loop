@@ -56,6 +56,7 @@ class ProjectPoll:
         self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
+        self.workflow_samples = OrderedDict()
         self.discussions = Sample()
         self.issue_observation = object()
         self.card_revision = 0

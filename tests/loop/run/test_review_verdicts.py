@@ -115,7 +115,7 @@ class ReviewVerdictTest(ReviewCase):
     def test_no_fix_coder_starts_until_the_reviewer_stop_is_confirmed(self):
         self.green()
         self.verdict("FIX")
-        with patch("fleet.loop.run.reviews.stop_confirmed", return_value=False):
+        with patch("fleet.loop.run.reviews.stop_reviewer", return_value=False):
             for _ in range(3):
                 self.check()
         self.assertEqual(([lease.stage for lease in self.leases()], self.coders()), (["Verdict"], []))

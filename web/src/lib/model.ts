@@ -12,11 +12,13 @@ export type Lease = { role: string; stage: string; restarts: number; escalations
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
+export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
+  waiting?: Waiting | null; signals?: string[]
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
@@ -58,7 +60,8 @@ const held = (row: Row) =>
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const isMerged = (row: Row) => !!row.pull_request?.merged_at || row.pull_request?.state === 'MERGED'
-export const personWait = (text: string | null | undefined) => /^waiting on:\s*(?:operator|orchestrator)\b/i.test(text?.trim() ?? '')
+export const personWait = (text: string | null | undefined) =>
+  /^(?:waiting on:\s*(?:operator|orchestrator)|gate pending:\s*operator)\b/i.test(text?.replaceAll('`', '').trim() ?? '')
 export const awaitsOperator = (row: Row) => {
   if (isMerged(row)) return false
   const card = row.card?.stage?.name === 'Needs you'
@@ -66,9 +69,14 @@ export const awaitsOperator = (row: Row) => {
   const round = row.round
   if (!round) return card || step
   return !!round.asking || (card && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
-    (round.state === 'coding' && !round.blocked && round.asking == null && step && row.leases.some((lease) => lease.role === 'coder'))
+    (round.state === 'coding' && !round.blocked && step && row.leases.some((lease) => lease.role === 'coder'))
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
+export function openingProject(projects: string[], saved: string | null, issues: Record<string, Row[]>) {
+  if (saved && projects.includes(saved)) return saved
+  const leases = (repo: string) => (issues[repo] ?? []).reduce((n, row) => n + row.leases.length, 0)
+  return projects.reduce<string | undefined>((best, repo) => (best === undefined || leases(repo) > leases(best) ? repo : best), undefined)
+}
 
 export function ticketOf(row: Row, now: number): Ticket {
   const lease = [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]

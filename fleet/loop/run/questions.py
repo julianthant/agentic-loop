@@ -76,7 +76,7 @@ def answer_leases(projects, log, question, sender, answer):
 def close_stop_question(projects, log, question, sender):
     def work(store):
         if any(question in store.question_ids(lease)[1] for lease in store.list_leases()):
-            store.question_delivered(question, sender)
+            store.question_delivered(question, sender, wake=False)
         else:
             store.drop_question(question)
         return True

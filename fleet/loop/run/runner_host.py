@@ -1,4 +1,13 @@
-HOST_SCRIPT = r"""
+DIRTY_CHECKOUT = "the runner checkout is dirty"
+TIME_LIMIT = "exceeded the time limit of {} minutes"
+GIT_FAILED = "git {} failed in the runner checkout"
+GIT_STEPS = ("fetch", "checkout", "status")
+
+HOST_SCRIPT = f"""
+DIRTY_CHECKOUT = {DIRTY_CHECKOUT!r}
+TIME_LIMIT = {TIME_LIMIT!r}
+GIT_FAILED = {GIT_FAILED!r}
+""" + r"""
 import base64, fcntl, json, os, signal, stat, subprocess, sys, time
 from pathlib import Path
 
@@ -54,9 +63,9 @@ def supervise(checkout, home, request):
                 code = child.returncode
                 if output and not code:
                     log.write(output)
-                    reason = "the runner checkout is dirty"
+                    reason = DIRTY_CHECKOUT
             except subprocess.TimeoutExpired:
-                reason = f"exceeded the time limit of {limit // 60} minutes"
+                reason = TIME_LIMIT.format(limit // 60)
             except OSError as error:
                 reason = f"could not start {argv[0]}: {error.strerror}"
             if child:
@@ -68,7 +77,7 @@ def supervise(checkout, home, request):
                 if child.stdout is not None:
                     child.stdout.close()
             if not reason and code and number < len(steps) - 1:
-                reason = f"git {argv[1]} failed in the runner checkout"
+                reason = GIT_FAILED.format(argv[1])
             if reason:
                 break
     write(home / "done.json", {"code": code, "reason": reason, "duration": time.monotonic() - start})

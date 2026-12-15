@@ -10,7 +10,7 @@ from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.store.tickets import TicketRounds
 
-from .support import REPO, row
+from .support import REPO, held_blocker, row
 from .test_rounds import FAILURE, SHA, RoundCase, run
 
 
@@ -19,9 +19,9 @@ class BlockedRoundsTest(RoundCase):
         reason = "Waiting on: issue:2, ticket:other/project#3"
         self.progress.write_text("Continue the unfinished change.\n", encoding="utf-8")
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        local = row(2, status="In Progress")
+        local = held_blocker(2)
         self.tracking.rows.append(local)
-        other = row(3, status="In Progress")
+        other = held_blocker(3)
         fresh_issue = self.tracking.fresh_issue
 
         def lookup(repo, number):
@@ -52,7 +52,7 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual(result["decisions"], [])
 
     def test_operator_and_orchestrator_reasons_remain_flagged(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         for reason in ("Waiting on: operator to rule on issue:2",
                        "Waiting on: orchestrator to rule on ticket:2",
                        "Waiting on: issue:2 then operator ruling",
@@ -76,8 +76,8 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual(self.starts(), [])
 
     def test_every_reference_in_a_supported_list_keeps_the_round_parked(self):
-        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
-                                   row(3, status="In Progress")])
+        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"},
+                                   held_blocker(3)])
         for detail in ("#2/#3", "2/3", "2, 3", "2 and 3", f"2, https://github.com/{REPO}/issues/3"):
             with self.subTest(detail=detail):
                 reason = f"Waiting on: issue:{detail}"
@@ -87,7 +87,7 @@ class BlockedRoundsTest(RoundCase):
                 self.open_lease(age=0)
 
     def test_unread_reference_keeps_the_round_parked_and_flagged(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         for detail in ("2 then 3", "2 and https://example.org/work/item", "2 and issue:unknown"):
             with self.subTest(detail=detail):
                 reason = f"Waiting on: issue:{detail}"
@@ -100,7 +100,7 @@ class BlockedRoundsTest(RoundCase):
     def test_an_unavailable_reference_is_named_in_the_decision(self):
         reason = "Waiting on: issue:2 and ticket:unknown/project#3"
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         fresh_issue = self.tracking.fresh_issue
         pending = Event()
 
@@ -123,22 +123,22 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual((self.starts(), self.leases(), self.ticket().blocked), ([], [], reason))
 
     def test_closed_blocker_cannot_resume_until_the_previous_coder_stops(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         orca = self.orcas["mac"]
         refusal = OrcaError("stop failed")
         refusal.refused = True
         with patch.object(orca, "close_terminal", side_effect=refusal):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        self.enterContext(patch.object(orca, "show_terminal", return_value={"terminal": {"connected": True}}))
         with patch.object(orca, "stop_worker", side_effect=refusal) as stop:
             self.check()
-            stop.assert_called_once()
-            self.assertEqual((self.starts(), self.leases()), ([], []))
+            self.assertEqual((stop.call_count, self.starts(), self.leases()), (1, [], []))
         self.clock.now += 61
         self.check()
         self.assertEqual((len(self.starts()), len(self.leases())), (1, 1))
 
     def test_repeated_automatic_resumes_reach_a_durable_limit(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         owner = None
         for _ in range(3):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=owner)[0], 0)
@@ -151,7 +151,7 @@ class BlockedRoundsTest(RoundCase):
         self.assertIn("3 dependency resumes", result["decisions"][0]["reason"])
 
     def test_existing_parked_rounds_gain_a_resume_budget(self):
-        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.tracking.rows.append(row(2, status="Done") | {"state": "closed"})
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         with open_project(self.project.database) as store:
             store._connection.execute("ALTER TABLE tickets DROP COLUMN resume_rounds")
@@ -161,7 +161,7 @@ class BlockedRoundsTest(RoundCase):
     def test_a_reopened_blocker_in_fresh_tracking_prevents_a_stale_snapshot_start(self):
         reason = "Waiting on: issue:2"
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        blocker = row(2, status="In Progress")
+        blocker = held_blocker(2)
         self.tracking.rows.append(blocker | {"state": "closed"})
         fresh_issue = self.tracking.fresh_issue
 

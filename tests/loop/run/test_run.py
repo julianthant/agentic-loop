@@ -61,7 +61,7 @@ class StartTest(LoopCase):
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
-        self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+        self.assertEqual(self.tracking.cards[-1], (1, "status", "Active"))
 
     def test_start_stops_a_misrouted_worker_then_reselects_the_leased_account(self):
         orca = self.orcas["mac"]
@@ -288,7 +288,7 @@ class PartsTest(unittest.TestCase):
         self.assertTrue(jobs.submit("k", lambda: None))
 
     def test_issue_rows_become_tickets(self):
-        body = "Tier: hard\nKind: UI\nBranch: `task/x`"
+        body = "Tier: hard\nKind: ui\nBranch: `task/x`"
         ticket, info = read_ticket(row(7, status="Todo", body=body) | {
             "blocked_by": [{"number": 3, "state": "OPEN"}, {"number": 4, "state": "CLOSED"}],
             "pull_request": {"head": {"sha": "abc"}}})

@@ -2,16 +2,51 @@ from .authors import record_session_base
 
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
+SLOT_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS landing_slot (
+        repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (repository, issue))""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS landing_slot_holder ON landing_slot (held) WHERE held = 1",
+    """CREATE TRIGGER IF NOT EXISTS landing_slot_forget AFTER DELETE ON tickets
+    BEGIN DELETE FROM landing_slot WHERE repository = OLD.repository AND issue = OLD.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS landing_slot_leave AFTER UPDATE OF state, blocked ON tickets
+    WHEN NEW.blocked IS NOT NULL OR NEW.state NOT IN ('push', 'landing')
+    BEGIN DELETE FROM landing_slot WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+)
 
 
 class LandingRounds:
-    def record_metadata_preparation(self, current, failure):
+    def take_landing_slot(self, current):
+        with self._transaction(immediate=True):
+            if current.state != "push" or current.blocked or not self.match_unleased_round(current):
+                return False
+            self._connection.execute("INSERT OR IGNORE INTO landing_slot (repository, issue, ready_at) VALUES (?, ?, ?)",
+                                     (*current.key, current.updated_at))
+            first = self._connection.execute("SELECT repository, issue FROM landing_slot "
+                                             "ORDER BY held DESC, ready_at, issue LIMIT 1").fetchone()
+            if tuple(first) != current.key:
+                return False
+            self._connection.execute("UPDATE landing_slot SET held = 1 WHERE repository = ? AND issue = ?", current.key)
+            return True
+
+    def release_landing_slot(self, repo, issue):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND issue = ?", (repo, issue))
+
+    def landing_slot(self):
+        return [(row["repository"], row["issue"], bool(row["held"])) for row in self._connection.execute(
+            "SELECT repository, issue, held FROM landing_slot ORDER BY held DESC, ready_at, issue")]
+
+    def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):
             if self.ticket_round(*current.key) != current:
                 return False
             self._connection.execute("UPDATE tickets SET failure = ? WHERE repository = ? AND issue = ?",
                                      (failure, *current.key))
             return True
+
+    record_metadata_preparation = record_round_failure
 
     def record_landing_push(self, current):
         with self._transaction(immediate=True):
@@ -39,7 +74,7 @@ class LandingRounds:
                 "ci_rounds = ci_rounds + ?, failure = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base,
-                 int(state == "landing_retry" and not str(notes).startswith(GATE_ROUND)),
+                 int(state == "landing_retry" and blocked is None and not str(notes).startswith(GATE_ROUND)),
                  failure if state == "landing_retry" or failure is not None else current.failure,
                  *current.key),
             )
@@ -73,3 +108,34 @@ class LandingRounds:
                                      "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
                                      (source, self._clock(), int(current.state == "coding"), *current.key))
             return True
+
+    def set_operator_digest(self, digest):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM operator_auth")
+            if digest:
+                self._connection.execute("INSERT INTO operator_auth VALUES (?)", (digest,))
+
+    def operator_digest(self):
+        row = self._connection.execute("SELECT digest FROM operator_auth").fetchone()
+        return row[0] if row else ""
+
+    def take_force_slot(self, current):
+        with self._transaction(immediate=True):
+            if not self.match_unleased_round(current):
+                raise RuntimeError("ticket has a lease or its round changed")
+            rows = self.landing_slot()
+            if any(held and (repo, issue) != current.key for repo, issue, held in rows):
+                raise RuntimeError("another ticket holds the landing slot")
+            previous = next((held for repo, issue, held in rows if (repo, issue) == current.key), None)
+            self._connection.execute(
+                "INSERT INTO landing_slot (repository, issue, ready_at, held) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(repository, issue) DO UPDATE SET held = 1", (*current.key, current.updated_at))
+            return previous
+
+    def restore_force_slot(self, current, previous):
+        with self._transaction(immediate=True):
+            if previous is None:
+                self.release_landing_slot(*current.key)
+            elif not previous:
+                self._connection.execute("UPDATE landing_slot SET held = 0 WHERE repository = ? AND issue = ?",
+                                         current.key)

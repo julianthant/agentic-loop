@@ -39,10 +39,10 @@ class GitHub:
     def __init__(self, run=gh):
         self._run = run
 
-    def rest(self, method, path, fields=None):
+    def rest(self, method, path, fields=None, *, response_type=dict):
         result = self._run(["api", "--method", method, path, "--input", "-"], json.dumps(fields or {}).encode())
         data = _json(result.stdout)
-        if result.returncode != 0 or not isinstance(data, dict):
+        if result.returncode != 0 or not isinstance(data, response_type):
             raise GitHubError(f"GitHub {method} {path} failed: {_message(data, result)}")
         return data
 

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict'
 import { custodyLines, HOLD_LIMIT, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
+import './chains.check.ts'
+import './next-up.check.ts'
 import './health.check.ts'
 import './page.check.ts'
 import './stream.check.ts'
 import './outcomes.check.ts'
+import './signals.check.ts'
+import './active.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({

@@ -1,5 +1,5 @@
-import hashlib
 import json
+import logging
 import re
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
@@ -8,29 +8,30 @@ from math import inf, nextafter
 from pathlib import Path
 from time import time
 
-from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import launch_evidence
+from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, pick_seat, seat_blocker
+from fleet.accounts.usage import configured_usage, launch_evidence
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
+from fleet.loop.run.board import IN_FLIGHT
 from fleet.loop.run.briefs import launch_prompt, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_refusal, quiet_hosts, reject_account,
                                     replacement_lock, retire_restart_collision, saved_intent, stop_reserved_worker,
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
-from fleet.loop.run.inputs import fresh_coder_info
+from fleet.loop.run.inputs import TrackingError, fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
+from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
+                                    off_loop_host, read_claim as read_claim, request_key, saved_seat as saved_seat)
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
 from fleet.store.events import by_hand
-from fleet.store.tickets import PUBLISHING
 
 SIGN_IN_COOLDOWN = 30 * 60
-WITH_THE_LOOP = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 
 class AccountHeld(OrcaError):
@@ -58,57 +59,6 @@ class Project:
     base_branch: str
     hosts: dict
     work_dir: str | None = None
-
-
-@dataclass(frozen=True)
-class Seat:
-    host: str
-    account: str
-    route: str
-    tier: str
-    claim: str = ""
-    same_model_fallback: bool = False
-    receipt: tuple = ()
-
-
-def account_tag(account):
-    return hashlib.sha256(account.encode()).hexdigest()[:6]
-
-
-def claim_text(seat):
-    return f"claim {seat.claim} {seat.host} {seat.route} {account_tag(seat.account)}"
-
-
-def read_claim(agent):
-    words = (agent or "").split()
-    return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
-
-
-def claimed_seat(agent, accounts, tier, limits):
-    if (claim := read_claim(agent)) is None:
-        return None
-    token, host, route, tag = claim
-    for account in accounts:
-        if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
-                account_tag(account.key.account) == tag:
-            if zero_sessions(limits.get(account.key.account, {}), route):
-                return None
-            return Seat(host, account.key.account, route, tier, token)
-    return None
-
-
-def request_key(project, action, *, claim):
-    return f"fleet:{project.repository}#{action.issue}:{action.role}:claim-{claim}"
-
-
-def saved_seat(accounts, request):
-    saved = saved_intent(accounts, request)
-    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
-                          same_model_fallback=saved.get("same_model_fallback", False), receipt=saved.get("receipt", ()))
-
-
-def off_loop_host(host, agent, machine):
-    return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
 
 
 def launch_worker(orca, accounts, machine, seat, **launch):
@@ -294,7 +244,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, frozen_dispatch=None, resumed=False,
-                 before_reserve=None, publish_restart=None):
+                 before_reserve=None, publish_restart=None, tracking=None):
     from fleet.loop.run import dispatch, worktree_drift
     ensure = partial(worktree_drift.held_worktree, orca, accounts, project.repository, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     workspace = dispatch.NewWorktree(ensure, project.database, info.issue, seat.host) if action.kind == "start" else None
@@ -309,8 +259,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
             return describe(remote_worktree=worktree)
     else:
         brief = describe(remote_worktree=path if remote else None)
-    return launch_with_base(
-        orca, accounts, machine, seat, run=run, worktree=path, brief=brief,
+    launch = partial(
+        launch_with_base, orca, accounts, machine, run=run, worktree=path, brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lambda: lease_environment(project.repository, info.issue, "coder", project.database,
                                                remote_worktree=(workspace.path if workspace else path) if remote else None,
@@ -319,12 +269,33 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
         replacement_locked=frozen_dispatch is not None, frozen_dispatch=frozen_dispatch,
         before_reserve=before_reserve, publish_restart=publish_restart)
+    refused = set()
+    while True:
+        try:
+            return launch(seat)
+        except AccountHeld:
+            if action.kind == "restart" or saved_intent(accounts, key):
+                raise
+            refused.add(seat.account)
+            now, limits = time(), machine["limits"]
+            route = account_route(seat.route, limits.get(seat.account, {}))
+            candidates = [row for row in configured_usage(accounts, machine, now=now)
+                          if row.key.account not in refused
+                          and account_route(route, limits.get(row.key.account, {})) == route]
+            pick = pick_seat(seat.tier, info.kind, "coder", machine["tiers"], candidates,
+                             fleet_leases(accounts, project.database), now=now, limits=limits, host=seat.host,
+                             override=route, split=machine.get("split"))
+            if not pick.account:
+                raise
+            seat = replace(seat, account=pick.account.account, route=route, receipt=(pick.split, pick.fill))
+            if tracking is not None:
+                tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
 
 
 def admit_start(project, issue, force=False):
     with open_project(project.database) as store:
         state = store.ticket_round(project.repository, issue)
-    if state and state.state in WITH_THE_LOOP and not force:
+    if state and state.state in IN_FLIGHT and not force:
         raise RuntimeError(f"#{issue}'s round is {state.state}: wait for the loop, or run fleet start {issue} --force")
     return state
 
@@ -333,14 +304,14 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
           before_reserve=None):
     previous = admit_start(project, action.issue, force)
     info = fresh_coder_info(tracking, project, info)
-    forced = previous and previous.state in WITH_THE_LOOP
+    forced = previous and previous.state in IN_FLIGHT
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     request = request_key(project, action, claim=seat.claim)
     try:
         session, base = start_worker(orca, accounts, project, info, seat, action, request,
                                      run=run, machine=machine, tracking_url=tracking.url,
-                                     resumed=previous is not None, before_reserve=before_reserve)
+                                     resumed=previous is not None, before_reserve=before_reserve, tracking=tracking)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):
             tracking.write_card(project.repository, action.issue, "agent", None)
@@ -360,7 +331,13 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     if lost:
         stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
         raise RuntimeError("another start holds this ticket's lease; its worker was stopped or stays reserved")
-    write_lease_card(tracking, project, action.issue, session.route)
+    tracking.write_card(project.repository, action.issue, "agent", session.route)
+    if info.status != "Active":
+        try:
+            tracking.write_card(project.repository, action.issue, "status", "Active")
+        except TrackingError as error:
+            logging.getLogger(__name__).warning("%s#%s started. Board status pending reconciliation: %s",
+                                                project.repository, action.issue, error)
 
 
 def seat_full(error):
@@ -374,11 +351,6 @@ def worktree_head(orca, path):
         code, head = orca.terminal_output(["git", "-C", str(path), "rev-parse", "--verify", "HEAD"], orca.timeout)
     head = (head or "").strip()
     return head if code == 0 and re.fullmatch("[0-9a-f]{40}", head) else None
-
-
-def write_lease_card(tracking, project, issue, route):
-    tracking.write_card(project.repository, issue, "agent", route)
-    tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
 def pr_mid_merge(repository, branch):

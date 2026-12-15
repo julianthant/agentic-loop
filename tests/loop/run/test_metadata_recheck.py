@@ -4,6 +4,7 @@ from time import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.github.checkout import git
 from fleet.loop.run.rounds import failure_record
 from fleet.store import open_project
 
@@ -47,13 +48,24 @@ class MetadataCase(LandingCase):
         self.poller.commit_runs = lambda repo, sha, deadline: {"data": {}, "stale": False, "error": None}
         self.jobs_read([job()])
         self.reruns = self.enterContext(patch("fleet.github.client.GitHub.rerun_job", create=True))
+        self.compares = []
 
     def run_gh(self, args, payload):
         stdout = json.dumps(self.required).encode() if args[1] == "checks" else b""
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
 
-    def github_rest(self, method, path, fields):
+    def github_rest(self, method, path, fields=None):
+        prefix = f"repos/{REPO}/compare/"
+        if method == "GET" and path.startswith(prefix):
+            return self.compare(*path.removeprefix(prefix).split("..."))
         return super().github_rest(method, path, fields) | {"updated_at": REWRITTEN_AT if method == "PATCH" else BEFORE_AT}
+
+    def compare(self, base, head):
+        self.compares.append((base, head))
+        ancestor = git(self.remote, "merge-base", "--is-ancestor", base, head)[0] == 0
+        changed = self.command("diff", "--name-only", base, head, path=self.remote).splitlines()
+        status = "identical" if base == head else "ahead" if ancestor else "diverged"
+        return {"status": status, "files": [{"filename": name} for name in changed if name]}
 
     def jobs_read(self, jobs, attempt=1):
         self.poller.attempt_jobs = lambda repo, run_id, asked, deadline: {

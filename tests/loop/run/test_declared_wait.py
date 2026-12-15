@@ -6,7 +6,7 @@ from fleet.loop.decide import decide
 from fleet.loop.run.inputs import read_ticket
 from tests.github.fake import FakeGh
 
-from .support import REPO, row
+from .support import REPO, held_blocker
 from .test_rounds import RoundCase
 
 
@@ -17,7 +17,7 @@ class DeclaredWaitTest(RoundCase):
 
     def test_handoff_links_the_dependency_once_and_resumes_after_it_closes(self):
         waiting = self.tracking.rows[0]
-        dependency = row(2, status="In Progress")
+        dependency = held_blocker(2)
         self.tracking.rows.append(dependency)
         self.progress.write_text("Resume the unfinished change here.\n", encoding="utf-8")
         target = {"id": "I1", "state": "OPEN", "blockedBy": {"nodes": []}}

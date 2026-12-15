@@ -7,8 +7,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
-from fleet.github.tickets import branch_name
-from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
+from fleet.github.client import GitHub
+from fleet.github.labels import update_labels
+from fleet.github.tickets import branch_name, tier_kind_lines
+from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 
 TIMEOUT = 5
@@ -39,6 +41,7 @@ class TrackingClient:
         self.url = url.rstrip("/")
         self.token = token
         self.opener = opener
+        self._label_writes = {}
 
     def issues(self, repo):
         return self._sample(repo, "issues", list)
@@ -48,6 +51,9 @@ class TrackingClient:
 
     def fresh_issue(self, repo, number):
         return self._sample(repo, "issues", dict, number=number, fresh=1)
+
+    def fresh_comments(self, repo, number):
+        return self._sample(repo, "issues", list, number=number, comments=1)
 
     def milestones(self, repo):
         return self._sample(repo, "milestones", dict)
@@ -94,7 +100,28 @@ class TrackingClient:
             sample = self._send("GET", name, {"repo": repo, **query})
         if not _fresh(sample, kind):
             raise TrackingError(_refusal(name, repo, sample))
+        if name == "issues" and kind is list:
+            self._apply_label_writes(repo, sample)
         return sample["data"]
+
+    def _apply_label_writes(self, repo, sample):
+        revision = sample.get("last_good_at")
+        previous, writes = self._label_writes.get(repo, (None, {}))
+        if revision is None:
+            self._label_writes.pop(repo, None)
+        elif previous is None:
+            self._label_writes[repo] = revision, writes
+        elif previous != revision:
+            self._label_writes[repo] = revision, {}
+            return
+        if not writes:
+            return
+        for row in sample["data"]:
+            if change := writes.get(row["number"]):
+                added, removed = change
+                labels = [label for label in row.get("labels") or [] if label["name"] not in removed]
+                missing = added - {label["name"] for label in labels}
+                row["labels"] = labels + [{"name": name} for name in sorted(missing)]
 
     def issues_by_prefix(self, repo, prefix):
         rows = self._send("GET", "issue-lookup", {"repo": repo, "prefix": prefix}, timeout=LOOKUP_TIMEOUT)
@@ -103,6 +130,13 @@ class TrackingClient:
                        or not row["title"].startswith(prefix) for row in rows)):
             raise TrackingError(f"tracking returned invalid issue matches for {repo}")
         return rows
+
+    def write_labels(self, repo, number, add, remove):
+        _, writes = self._label_writes.setdefault(repo, (None, {}))
+        confirmed = update_labels(GitHub(), repo, number, add, remove)
+        added, removed = writes.get(number, (set(), set()))
+        writes[number] = (added - remove) | add, (removed - add) | remove
+        return confirmed
 
     def write_card(self, repo, number, field, value):
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()
@@ -123,6 +157,12 @@ class TrackingClient:
                 with self.opener(request, timeout=timeout) as reply:
                     return json.loads(reply.read())
             except (OSError, ValueError) as error:
+                if route == "cards" and isinstance(error, HTTPError) and error.code == 400:
+                    try:
+                        message = json.load(error)["error"]
+                    except (OSError, ValueError, TypeError, KeyError):
+                        message = str(error)
+                    raise TrackingError(f"tracking POST cards: {message}") from error
                 if not can_retry or not _transient(error):
                     raise TrackingError(f"tracking {method} {route}: {error}") from error
                 sleep(TRANSPORT_RETRY_WAIT)
@@ -168,21 +208,17 @@ def _branch(body):
     return branch_name(_line(body, "Branch"))
 
 
-LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",
-                "backend": "normal", "ui": "normal", "docs": "normal"}
-
-
 def _tier_and_kind(body, tiers):
-    line = (_line(body, "Tier") or "normal").casefold()
-    parts = [part.strip() for part in line.split(",")]
-    names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
-    tier = next((name for name in names if name in tiers), line)
-    return tier, ticket_kind(body)
+    found, unread = tier_kind_lines(body)
+    unread += [f"{label}: {values[1]}" for label, values in found.items() if len(values) > 1]
+    unread += [f"Kind: {kind}" for kind in found["Kind"] if kind not in ("backend", "ui")]
+    return (unread or found["Tier"] or ["normal"])[0], ticket_kind(body)
 
 
 def ticket_kind(body):
-    area = re.match(r"ui|docs", (_line(body, "Tier") or "").casefold())
-    return (_line(body, "Kind") or (area.group() if area else "backend")).casefold()
+    found, _ = tier_kind_lines(body)
+    area = re.match(r"ui|docs", (found["Tier"] or [""])[0].casefold())
+    return (found["Kind"] or [area.group() if area else "backend"])[0]
 
 
 def unknown_tier(tier, tiers):
@@ -196,15 +232,17 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     card = row.get("card") or {}
     status = (card.get("status") or {}).get("name")
     milestone = (row.get("milestone") or {}).get("title")
-    blockers = tuple(link["number"] for link in row.get("blocked_by") or [] if link.get("state") == "OPEN")
+    links = [link for link in row.get("blocked_by") or []
+             if link.get("state") == "OPEN" or row.get("blocked_by_stale")]
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(
         issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
-        open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
+        open_blockers=tuple(link["number"] for link in links), tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
+        blocker_refs=tuple(((link.get("repository") or {}).get("nameWithOwner"), link["number"]) for link in links),
     )
     gate = _line(row.get("body"), "Gate") or "none"
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
@@ -220,6 +258,8 @@ def issue_comments(row):
 
 def fresh_coder_info(tracking, project, info):
     row = decision_issue(tracking, project.repository, info.issue)
+    if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
+        raise TrackingError("ticket is held")
     return replace(info, comments=issue_comments(row))
 
 

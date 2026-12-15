@@ -1,5 +1,10 @@
 import json
+import re
 from contextlib import contextmanager
+from dataclasses import asdict
+
+from .authors import review_author
+from .errors import StoreError
 
 RELEASES_SCHEMA = (
     "DROP TABLE IF EXISTS question_holds",
@@ -144,12 +149,53 @@ class Releases(Holds):
                 owner = self.hold(issue)
                 holds = {"owner": None if owner is None else owner["op"], "uncertain": uncertain,
                          "operations": [row["id"] for row in self.hold_operations(issue)]}
+                if self._connection.execute("SELECT 1 FROM tickets WHERE issue = ?", (issue,)).fetchone():
+                    holds["had_round"] = True
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds, rule) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds), ADOPTED_VERDICT))
                 self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
+
+    def release_reviewer(self, lease, worktree, log):
+        issue, session = lease.issue, lease.session
+        with self._transaction(immediate=True):
+            if self._session(issue, "reviewer") != session:
+                return False
+            operation = self.release_operation(issue)
+            attempt = self.review_attempt(issue)
+            if (operation and not operation["holds"].get("had_round")
+                    and operation["targets"] == [{"role": "reviewer", "session": asdict(session)}]
+                    and attempt and attempt.owner == "loop" and attempt.phase == "bound"
+                    and attempt.dispatch == session.dispatch and lease.stage == "Reviewing"):
+                self._restore_review(lease, attempt, worktree)
+                self.release_step_done(operation["id"], "review_restored")
+            return self.delete_lease(issue, "reviewer", session=session, log=log)
+
+    def _restore_review(self, lease, attempt, worktree):
+        issue, repo, host = lease.issue, lease.repository, lease.session.host
+        prefix = f"fleet:{repo}#{issue}:loop-review:{attempt.sha}:"
+        count = re.fullmatch(re.escape(prefix) + r"([0-9]+)(?::after:.+)?", attempt.request)
+        author = review_author(self, issue, attempt.sha)
+        coder = self._connection.execute(
+            """SELECT dispatch, kind, text FROM events WHERE issue = ? AND role = 'coder'
+               AND kind != 'worker_exited' ORDER BY id DESC LIMIT 1""", (issue,)).fetchone()
+        owned = self.owned(issue)
+        branches = [r.detail for r in owned if r.kind == "worktree" and r.host == host and r.identity == worktree]
+        terminals = [r.identity for r in owned if r.kind == "terminal" and r.host == host
+                     and coder and r.detail == coder["dispatch"]]
+        if (lease.commit != attempt.sha or not count
+                or not author or not coder or coder["kind"] != "ended" or coder["text"] != "handed off to loop"
+                or len(branches) != 1 or not branches[0] or len(terminals) != 1
+                or self.ticket_round(repo, issue) or self._session(issue, "coder")):
+            raise StoreError("Cannot restore the bound review from the recorded handoff")
+        self._connection.execute(
+            """INSERT INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier,
+               updated_at, host, dispatch, terminal, fix_rounds, coder_route)
+               VALUES (?, ?, 'ci_green', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)""",
+            (repo, issue, attempt.sha, branches[0], worktree, lease.session.tier, self._clock(), host,
+             coder["dispatch"], terminals[0], int(count[1]), author))
 
     def acknowledge_close(self, lease, log):
         with self._transaction(immediate=True):
@@ -174,7 +220,7 @@ class Releases(Holds):
                 "finished": bool(row["finished"]), "rule": row["rule"]}
 
     def release_step_done(self, operation, step):
-        with self._connection:
+        with self._transaction(immediate=True):
             row = self._connection.execute("SELECT done FROM release_operations WHERE id = ? AND NOT finished",
                                            (operation,)).fetchone()
             if row is None:

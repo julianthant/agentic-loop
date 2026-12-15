@@ -9,11 +9,13 @@ from unittest.mock import patch
 from fleet.github.checkout import PullResult
 from fleet.loop.run import Loop, Project, relays
 from fleet.loop.run.questions import admit, relay_late_answers
+from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
+from tests.config import write_workflows
 
 ROUTE = "codex/gpt-sol/medium"
 MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
@@ -48,6 +50,7 @@ class FakeTracking:
         self.rows = rows
         self.lookup_rows = []
         self.cards = []
+        self.status_options = ["Todo", "Blocked", "Active", "Waiting", "Held", "Done"]
         self.branch_heads = {}
         self.pull_requests = {}
         self.workflow_runs = {}
@@ -60,6 +63,9 @@ class FakeTracking:
 
     def fresh_issue(self, repo, number):
         return next(row for row in self.rows + self.lookup_rows if row["number"] == number)
+
+    def fresh_comments(self, repo, number):
+        return self.issue(repo, number).get("comments", [])
 
     def heads(self, repo):
         return self.branch_heads
@@ -76,7 +82,19 @@ class FakeTracking:
     def issues_by_prefix(self, repo, prefix):
         return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]
 
+    def write_labels(self, repo, number, add, remove):
+        ticket = self.issue(repo, number)
+        labels = {item["name"] for item in ticket.get("labels", [])}
+        ticket["labels"] = [{"name": name} for name in sorted((labels | add) - remove)]
+        return add - labels, remove & labels
+
     def write_card(self, repo, number, field, value):
+        if field == "status" and value is not None:
+            matches = [name for name in self.status_options if name.casefold() == value.casefold()]
+            if len(matches) != 1:
+                raise TrackingError(f"Unknown or ambiguous card field option {value!r}. "
+                                    f"Valid options: {', '.join(self.status_options)}")
+            value = matches[0]
         self.cards.append((number, field, value))
         for row in self.rows:
             if row["number"] == number:
@@ -88,6 +106,10 @@ def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `tas
     return {"number": number, "title": f"ticket {number}", "state": "open", "body": body,
             "type": {"name": "Task"}, "milestone": {"title": "M1"}, "blocked_by": [], "card": {"status": {"name": status}},
             "pull_request": None}
+
+
+def held_blocker(number):
+    return row(number, status="Held") | {"labels": [{"name": "held"}]}
 
 
 class LoopOrca(FakeOrca):
@@ -121,6 +143,7 @@ class LoopCase(unittest.TestCase):
         self.project = Project(REPO, self.dir, self.dir / "project.sqlite3", "main",
                                {host: f"/checkouts/{host}" for host in self.hosts})
         hosts = "".join(f'[hosts.{host}]\ncheckout = "/checkouts/{host}"\n' for host in self.hosts)
+        write_workflows(self.dir, "ci.yml", "release.yml")
         (self.dir / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             f'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "production"\n{hosts}')

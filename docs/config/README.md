@@ -24,7 +24,7 @@ handoff commands.
 | `task_ci_workflow` | yes | workflow that checks task branches |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
-| `release_workflow` | yes | workflow that releases |
+| `release_workflow` | yes | One workflow file such as `"release.yml"` or a list such as `["staging.yml", "production.yml", "codeql.yml"]`. All names must be distinct, existing `.yml` or `.yaml` files in the project’s `.github/workflows`. An empty list fails to load. One name in either form keeps branch alerts only. With two or more names the service also [alerts on failed runs on open pull requests](../install.md) into staging or production. |
 | `staging_branch` | yes | staging branch |
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |
@@ -39,6 +39,10 @@ handoff commands.
 
 Every table is optional. Each configured tier or role replaces its default below.
 Write routes as `agent/model/effort`.
+
+Set `rest_hourly_limit` in `[tracking]` to a positive integer to change the rolling REST
+budget shared by all projects. It defaults to 4,000 points. Restart `fleet serve` to apply
+a change. GitHub’s own limits and the polling slowdown threshold still apply.
 
 Every routed agent starts through `orca agent launch`, so its first input is the brief's goal line,
 which only Grok receives behind `/goal`. Goal-first seats run only on the loop host. The optional

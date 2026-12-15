@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.cli import main
+from tests.config import write_workflows
 
 
 class ServeCommandTest(TestCase):
@@ -32,8 +33,11 @@ checkout = "checkout"
 """
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
+            write_workflows(root, "release.yml")
             (root / "fleet.toml").write_text(config)
             (root / ".gitignore").write_text("roadmap/\n")
+            (root / "config").mkdir()
+            (root / "config" / "config.toml").write_text("[tracking]\nrest_hourly_limit = 3200\n")
             error = io.StringIO()
             code_root = Path(__file__).resolve().parents[3]
             prepared = {}
@@ -74,12 +78,27 @@ checkout = "checkout"
             project = service.read("projects", None, None)[0]
             self.assertEqual(project["repository"], "team/project")
             self.assertIs(project["allow_ci_rerun"], expected)
+            self.assertEqual(list(project["hosts"]), ["local"])
             self.assertEqual(service.projects["team/project"].database, root / "roadmap" / "project.sqlite3")
             server.return_value.__enter__.return_value.serve_forever.assert_called_once()
             poller.return_value.run.assert_called_once()
+            self.assertEqual(poller.call_args.kwargs["hourly_limits"], {"rest": 3200})
 
     def test_serve_requires_github_authentication(self):
         error = io.StringIO()
         with patch.dict("os.environ", clear=True), redirect_stderr(error):
             self.assertEqual(main(["serve", "."]), 1)
         self.assertIn("requires authentication", error.getvalue())
+
+    def test_tracking_limit_defaults_and_rejects_invalid_machine_values(self):
+        from fleet.config import ConfigError, load_machine
+        from fleet.tracking.poller import Poller
+
+        with TemporaryDirectory() as folder:
+            env = {"FLEET_CONFIG_DIR": folder}
+            limits = load_machine(env)["hourly_limits"]
+            self.assertEqual(Poller([], None, hourly_limits=limits).status()["rest"]["hourly_limit"], 4000)
+            for value in ("true", "0", "-1", "1.5"):
+                with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "rest_hourly_limit"):
+                    (Path(folder) / "config.toml").write_text(f"[tracking]\nrest_hourly_limit = {value}\n")
+                    load_machine(env)

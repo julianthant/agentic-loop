@@ -77,8 +77,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open a watcher terminal in the worktree and return.
   The watcher reports CI (up to 3 hours) or the command's exit and runs only while the session exists.
-- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
-  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures); a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
@@ -97,6 +96,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
   Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
+- `fleet skip-ci <n> --reason <text>` (operator only, with `FLEET_OPERATOR_TOKEN`) clears the ticket's current head for review without waiting for task CI, after posting the reason on the issue once. A new push needs task CI or a new skip; landing CI still runs, and UI tickets are refused ([skipping task CI](docs/skip-ci.md)).
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.
@@ -155,7 +155,7 @@ The command requires a `Branch:` under `task/**` or `feasibility/**` and reads t
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
@@ -178,19 +178,19 @@ environment, so set those in the shell profile.
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
-- A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
-  changes them). Lines written before those names read by their last part: `backend, hard` is
-  `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
-  `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
-  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
-  loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
-- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
-  the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
+- `Tier:` and `Kind:` count only at column 0 with exactly `Tier: ` or `Kind: `; the value, stripped of ASCII spaces,
+  must equal a configured tier key (`normal`, `hard`, `top` unless the machine configuration changes them) or `backend`
+  or `ui`. A missing `Tier:` line is `normal`. With no `Kind:` line, a Tier line that opens with `UI` makes the ticket
+  Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other value (`research`, `backend, hard`), a
+  Kind other than `backend` or `ui`, or a variant, indented or duplicate line starts nowhere: the loop and `fleet start`
+  report `waiting: unknown tier '<value or line>'; the tiers are ...`.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
-- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
-  detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.
+- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. A settled stuck item whose round or card Step records a wait (`Waiting on: issue:<n>`, `ticket:<n>`, `operator`, `ci`, ...) stays off the list while that wait holds; it returns when the round's recorded `Waiting on:` text or card Step changes, the wait is removed, the round moves, or seven days after the settlement. The wait is read from the round, never from the item's text, and a check that cannot see the round or shows no flag for it keeps the settlement. A stuck round with no recorded wait returns at the next check. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
+- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
+  state `Queued`, Status `Todo`, with no agent route, hold or leftover claim. Rerunning the same request resumes or replays it.
+  `fleet settle-round <n> --reason <text>` (orchestrator only) ends a closed ticket's round held because its PR merged on a different head or base. Inspect the merge first: the command drops the round, records the reason in the event log and runs the post-merge cleanup, which removes the task worktree and branch at the handed-off head. It prints the resources it `kept`, and the loop retries a cleanup that failed. It refuses an open issue, a round without that hold, and a round whose PR is still open.
+- `fleet force-land <n> --reason "<public reason>"` lets an authenticated operator bypass required checks for one unleased ticket. It requires GitHub admin access and admin enforcement off for the base branch. See [operator setup and retries](docs/force-land.md).
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -267,8 +267,8 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
-- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
-  `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
+- Release: close a held or non-work ticket's coder session, delete its lease and requeue its card: Status `Todo`, no Agent, no Agent state (a `Needs you` hold stays). The next check reports `released: held` and a `card` action, and
+  requeues any In Progress card with no lease, round or start in flight. A ticket closed without a merge gets the same card and keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous
@@ -372,14 +372,14 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 
 - Header: the full-suite **health chip** (a dot and one word: Pass, Red, Running, Breaker or Unavailable, then the short SHA; its popover gives the reason, the red-file count with their tickets and a link to the run's commit), **Check loop** (it names the loop when the loop is down, paused or a host is down), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
-  is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
+  is live; below it, the count of Active tickets and a strip counting Todo, Blocked, Waiting and Held tickets by board status.
+  Each count opens its tickets with the reason: the `wait:*` label and step, the open blockers, the hold label, or the ticket's place in the start queue.
 - **Who** column: a round in task CI or review with no lease reads `Waiting on task CI` or `Waiting on review`. Otherwise the newest lease on two lines, role and short model on top, then account, host,
   lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
-- **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
+- **Active** (the tab the page opens on): **Needs you** lists only open `wait:operator` tickets and open decisions; below it, tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight), by milestone in the loop's queue order (issue number), with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
@@ -395,6 +395,6 @@ States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ti
 `waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
 green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
-Below 1024px the page splits into Now, Roadmap and Milestones tabs.
+The page shows Active, Next up, Roadmap, Milestones and Outcomes as tabs.
 
 In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

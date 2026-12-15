@@ -53,11 +53,27 @@ class MetadataRoundTest(CorrectionCase):
         self.assertNotIn("wrong job", brief)
         self.assertNotIn("old failure", brief)
         self.assertIn("roadmap/tickets/1/pr-body.md", brief)
-        self.assertIn("names:check --closing-line", brief)
+        self.assertNotIn("names:check", brief)
+        self.assertNotIn("Before preparing metadata, run", brief)
         self.assertIn("fleet done --prepare-metadata", brief)
         self.assertIn("one empty commit", brief)
         self.assertIn("fleet done --pushed <new sha>", brief)
         self.assertEqual((self.ticket().source, self.ticket().ci_rounds, self.merges()), ("landing", 1, []))
+
+    def test_metadata_brief_uses_the_project_check_on_the_round_files(self):
+        config = self.project.root / "fleet.toml"
+        config.write_text(
+            """metadata_check = 'title=$(sed -n "1s/^Title: *//p" {pr_body}) && """
+            """npm run names:check -- --draft {pr_body} --branch {branch} --base {base} """
+            """--title "$title" && grep -Fxq "Closes #{issue}" {pr_body}'\n""" + config.read_text()
+        )
+        self.failed_metadata()
+        brief = self.coders()[-1]["brief"]
+        command = (f'title=$(sed -n "1s/^Title: *//p" {self.body}) && '
+                   f'npm run names:check -- --draft {self.body} --branch task/a --base main '
+                   f'--title "$title" && grep -Fxq "Closes #1" {self.body}')
+        self.assertLess(brief.index(command), brief.index("fleet done --prepare-metadata"))
+        self.assertNotIn("--closing-line", brief)
 
     def test_preparation_requires_owner_and_original_pr_then_confirms_before_push(self):
         head, owner = self.failed_metadata()

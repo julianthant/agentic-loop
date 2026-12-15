@@ -1,6 +1,7 @@
 import os
 import shlex
 import sys
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, Thread
 from time import sleep, time
@@ -10,7 +11,7 @@ from fleet.config.project import ConfigError, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
 from fleet.orca import Orca
-from fleet.store import StoreError
+from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.tracking.api import Project, make_server
 from fleet.tracking.poller import GitHubTransport, Poller
@@ -57,6 +58,7 @@ def projects_at(roots):
             create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
             config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
             config["production_branch"], config.get("pr_ci_workflow"), allow_ci_rerun=allow_ci_rerun,
+            hosts=tuple(config["hosts"]),
         )
     return projects, configs
 
@@ -126,19 +128,25 @@ def serve(args, *, clock=time):
             cause = os.environ.get("FLEET_TOKEN_ERROR") or "GH_TOKEN and GITHUB_TOKEN are empty"
             raise ValueError(f"{error}: {cause}") from None
         projects, configs = projects_at(args.roots)
-        load_machine()
+        machine = load_machine()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        poller = Poller(configs, transport)
+        poller = Poller(configs, transport, hourly_limits=machine.get("hourly_limits"))
         tracking = CodeTracking(projects, poller, root=CODE_ROOT, started=started,
                                 card_writer=CardWriter(poller.card_field, transport.graphql),
                                 accounts_database=accounts.path, restart=restart)
         page = prepare_page(CODE_ROOT)
-        with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
-                         operator_digest=os.environ.get("FLEET_OPERATOR_TOKEN_SHA256"),
+        api_token = os.environ.get("FLEET_API_TOKEN")
+        digest = os.environ.get("FLEET_OPERATOR_TOKEN_SHA256")
+        if api_token and digest == sha256(api_token.encode()).hexdigest():
+            digest = None
+        with make_server((args.bind, args.port), tracking, token=api_token, operator_digest=digest,
                          host_names=args.host_name, page=page) as server:
             flight = InFlight()
             flight.watch(server)
             tracking.register_projects()
+            for project in projects.values():
+                with open_project(project.database) as store:
+                    store.set_operator_digest(digest)
             stop = Event()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
             roots = [str(root.resolve()) for root in args.roots]

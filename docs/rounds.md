@@ -21,7 +21,7 @@ An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a
 comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
 name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
 or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
-Landing-gate proof is not an evidence item; the landing round clears it.
+Landing-gate proof is not an evidence item; the landing round clears it. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 
@@ -201,44 +201,43 @@ verdict once: FIX starts a coder round in the same worktree with `progress.md` a
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.
 
-Every routing step reads the task branch head from GitHub first: reviewer
-admission and replacement, binding a reviewer after a slow start, UI clearance,
-consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
-round. An unavailable head defers the step. A moved head holds the round with one
-decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
-After PUSH, the loop verifies the reviewed remote head and merges the current
-base in the ticket worktree. A clean merge carries the verdict. A conflict starts
-one landing coder with the pinned base, conflicting paths and saved progress.
-The coder fixes and pushes the branch, then hands it back with `fleet done`.
-The loop compares the two ranges and the resulting tree outside the project's
-`landing_allow_paths` list. Other changes need task CI and a fresh review.
+After PUSH, the loop verifies the reviewed remote head. It takes the project's only landing slot in one transaction before merging the current base in the ticket worktree.
+The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait in `push` without an idle flag and take the slot in the order they became ready.
+Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
+If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict. In this repository, Git’s union driver keeps parallel additions to `CHANGELOG.md`, though entries can interleave.
 
-The loop opens or updates the draft PR with the saved body and closing keyword before pushing
-the landing head. Red landing CI starts a landing coder with the failed checks.
+A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
+
+The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged
+base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
+
+### Operator approval before auto-merge
+
+Set `operator_approval_paths = [".github/", "scripts/ci/", "scripts/test/ci-files.ts"]` at the top level of `fleet.toml`. Paths are literal and repository-relative. Omit the setting or use an empty list to leave landing unchanged.
+If the PR changes a listed file or directory, Fleet keeps it in draft, shows `waiting: operator approval` on the round and raises one decision. Fleet rechecks automatically.
+An owner, member or collaborator records approval on the issue with `Ruling: operator approved <sha>.` on the first line. Use the landing SHA or a unique prefix of at least seven hex digits.
+Approval of an earlier head carries only for a byte-identical protected diff. Fleet compares each head against its merge base with the landing base using paths, modes and full old and new Git object IDs. Changes elsewhere do not invalidate approval.
 
 ### Same-head PR metadata recheck
 
-In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
-if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
-Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red. Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
 ### Failed metadata during landing
 
-A failed required `PR metadata` check on the landing head opens a counted landing round with
-the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
-GitHub decides whether the check passes, including after partial reruns.
+A failed required `PR metadata` check on the landing head opens a counted landing round with the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress. GitHub decides whether the check passes, including after partial reruns.
 
-Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run
-`fleet done --prepare-metadata`. Fleet refuses an unchanged title and body. Preparation publishes the file
-over any hand edits and confirms it on GitHub. Retry after a readback failure to confirm an existing write.
-After confirmation, push one empty commit, record its SHA in `progress.md` and run `fleet done --pushed <new sha>`.
-Handback requires successful preparation for this round. The workflow must run on PR synchronization.
-Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
-A changed tree needs fresh task CI and review.
+Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
+Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.
+Retry after a readback failure to confirm an existing write. After confirmation, push one empty commit, record its SHA in
+`progress.md` and run `fleet done --pushed <new sha>`. Handback requires successful preparation for this round. The workflow
+must run on PR synchronization. Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
+A changed tree needs fresh task CI and review. A tree fix such as a test-only commit needs no preparation: push it on top of
+the failed head and run `fleet done --pushed <new sha>`; Fleet accepts a remote head that descends from it with a changed tree, drops the metadata round and queues fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
@@ -386,9 +385,9 @@ Each issue POST charges the UTC day at the time of the write. A create with an
 uncertain reply keeps its charge for that day and is checked for an existing Bug
 before retrying.
 
-A run rejected at admission writes no Bug or comment. Fleet wakes the
-orchestrator through the same terminal lookup used for red staging CI and
-includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. On each pass the supervisor sends one wake for the newest pending trip and one for the newest pending not-run escalation, if present. Each wake counts any older pending entries of its kind. Once Orca accepts a wake, Fleet marks all entries it covers as delivered. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
+
+When the newest `[full_suite].not_run_escalation` runs (default 2) are all `not run`, Fleet sends the registered orchestrator one red-run alert and publishes one `full suite not run` item on the Needs a decision list (`/api/decisions`) with the first and latest SHAs, the reason, both log paths and the latest log's last lines. Another `not run` with the same reason adds nothing; a different reason sends a new alert and replaces the item. A pass or fail removes the item and restarts the count. Fleet reads each recorded verdict once, in order, and keeps the count and reason across run pruning, so a wake retry never skips a verdict. The item stays on the list without being forwarded as mail.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
 healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 

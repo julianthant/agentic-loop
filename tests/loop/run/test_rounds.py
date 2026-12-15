@@ -31,7 +31,7 @@ class RoundPlanTest(LoopCase):
     def test_each_stored_state_has_an_action_a_named_wait_or_an_idle_flag(self):
         expected = {
             "coding": "idle", "ci_pending": "task CI", "ci_failed": "ci_retry", "ci_green": "review",
-            "reviewing": "idle", "fix": "fix_round", "push": "landing", "landing": "landing",
+            "reviewing": "review", "fix": "fix_round", "push": "landing", "landing": "landing",
             "landing_retry": "landing_retry", "landing_check": "landing",
         }
         check = re.search(r"CHECK \(state IN \(([^)]+)\)\)", TICKETS_SCHEMA)[1]
@@ -90,6 +90,7 @@ class RoundCase(LoopCase):
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
         self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
+        self.enterContext(patch("fleet.cli.done.net_change_problem", return_value=None))
         no_pulls = {"repository": {"pullRequests": {"nodes": []}}}
         self.enterContext(patch("fleet.github.client.GitHub.graphql", return_value=no_pulls))
         self.poller = RoundPoller()
@@ -221,7 +222,7 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 1)
         self.assertEqual(self.leases()[0].session, lease.session)
         self.assertEqual(self.tracking.rows[0]["card"], {
-            "status": {"name": "In Progress"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
+            "status": {"name": "Active"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
         })
 
     def test_closed_ticket_discards_its_unleased_round(self):

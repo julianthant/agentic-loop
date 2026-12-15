@@ -8,9 +8,28 @@ from fleet.github.client import GitHub, GitHubError, gh
 from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
+SAFE_GITHUB_REASONS = frozenset({
+    "operator_approval_paths must list repository-relative paths",
+    "landing requires the ticket's configured task branch",
+    "landing worktree does not match the ticket branch",
+    "landing worktree has local changes",
+    "landing base moved during fetch",
+    "landing worktree moved before conflict routing",
+    "landing worktree changed during merge preparation",
+    "landing merge does not match the previewed tree or ancestry",
+    "landing worktree contains an unexpected commit",
+    "landing push no longer matches the prepared worktree",
+    "incomplete pull request search for the ticket branch",
+    "ticket branch has a pull request targeting a different base or more than one pull request",
+    "the ticket pull request already has auto-merge enabled",
+    "GitHub did not confirm the ticket draft",
+    "pull request head changed before enabling landing",
+    "the remote task branch no longer matches the recorded landing head",
+})
+
 PULL_FIELDS = """
     id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
-    autoMergeRequest { enabledAt }
+    mergeable mergeStateStatus autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
     baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }
 """
@@ -27,6 +46,26 @@ MAKE_DRAFT = """
 mutation LandingDraft($id: ID!) {
   convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
 }"""
+
+
+SAFE_FAILURE_PREFIX = re.compile(
+    r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
+)
+
+
+def failure_reason(detail):
+    if detail in SAFE_GITHUB_REASONS:
+        return detail
+    if failure := SAFE_FAILURE_PREFIX.match(detail):
+        return failure[1]
+    if command := re.match(r"git ([a-z-]+) failed:", detail):
+        verb = "merge" if command[1] == "-c" else command[1]
+        return f"git {verb} failed during landing"
+    return "GitHub did not complete a landing request"
+
+
+def conflicting(pull):
+    return pull.get("mergeable") == "CONFLICTING" or pull.get("mergeStateStatus") == "DIRTY"
 
 
 class LandingGit:
@@ -124,6 +163,32 @@ class LandingGit:
             raise GitHubError(f"git merge-base failed: {output}")
         return code == 0
 
+    def approval_diff(self, base, head, paths):
+        return self.checked("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
+                            "--no-ext-diff", base, head, "--", *(f":(top,literal){path}" for path in paths))
+
+    def approved(self, base, head, paths, approvals):
+        if not isinstance(paths, list) or any(
+            not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/")
+            or "\\" in path or "\0" in path for path in paths
+        ):
+            raise GitHubError("operator_approval_paths must list repository-relative paths")
+        if not paths:
+            return True
+        delta = self.approval_diff(base, head, paths)
+        if not delta:
+            return True
+        for sha in approvals:
+            prior = self.checked("rev-parse", f"--disambiguate={sha}")
+            if prior == head:
+                return True
+            if not COMMIT.fullmatch(prior) or self.checked("cat-file", "-t", prior) != "commit":
+                continue
+            code, origin = self.run("merge-base", base, prior)
+            if not code and self.approval_diff(origin.strip(), prior, paths) == delta:
+                return True
+        return False
+
     def equivalent(self, reviewed, base, head, allowed):
         if self.worktree_head() != head or not self.ancestor(base, head):
             return False
@@ -148,9 +213,9 @@ class LandingPulls:
         self.repo, self.branch, self.base = repo, branch, base
         self.github = GitHub()
 
-    def listed(self):
+    def listed(self, query_text=FIND_PULL):
         owner, name = self.repo.split("/")
-        response = self.github.graphql(FIND_PULL, {"owner": owner, "name": name, "branch": self.branch})
+        response = self.github.graphql(query_text, {"owner": owner, "name": name, "branch": self.branch})
         query = response["repository"]["pullRequests"]
         if query.get("pageInfo", {}).get("hasNextPage"):
             raise GitHubError("incomplete pull request search for the ticket branch")
@@ -162,6 +227,54 @@ class LandingPulls:
         if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:
             raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
         return pulls[0] if pulls else None
+
+    def force_merge(self, head, before_merge):
+        def current():
+            pulls = self.listed(FIND_PULL.replace("[OPEN]", "[OPEN, MERGED]"))
+            opened = [p for p in pulls if p["state"] == "OPEN"]
+            candidates = opened or [p for p in pulls if p["state"] == "MERGED" and p["headRefOid"] == head
+                                    and p["baseRefName"] == self.base]
+            if len(candidates) != 1:
+                raise GitHubError("expected one ticket pull request")
+            pull = candidates[0]
+            if (pull["headRefName"], pull["baseRefName"], pull["headRefOid"]) != (self.branch, self.base, head):
+                raise GitHubError("pull request branch, base or head differs from the recorded round")
+            if pull["state"] == "OPEN":
+                if conflicting(pull):
+                    raise GitHubError(f"PR #{pull['number']} has a merge conflict with {self.base}")
+                if pull.get("mergeable") != "MERGEABLE":
+                    raise GitHubError(f"PR #{pull['number']} mergeability is unknown, retry later")
+            return pull
+
+        pull = current()
+        if pull["state"] == "MERGED":
+            return pull
+        number = pull["number"]
+        before_merge(pull)
+        if pull["isDraft"]:
+            self.cli("ready", number)
+        ready = current()
+        if ready["number"] != number:
+            raise GitHubError("ticket pull request changed before the admin merge")
+        if ready["state"] == "MERGED":
+            return ready
+        self.cli("merge", number, "--admin", "--merge", "--match-head-commit", head)
+        receipt = current()
+        if receipt["number"] != number or receipt["state"] != "MERGED":
+            raise GitHubError(f"GitHub has not confirmed the merge of PR #{number}")
+        return receipt
+
+    def disarm_conflict(self, pull):
+        current = self.find()
+        if (not current or current["id"] != pull["id"] or current["headRefOid"] != pull["headRefOid"]
+                or not current["autoMergeRequest"] or not conflicting(current)):
+            return False
+        self.cli("merge", current["number"], "--disable-auto")
+        current = self.find()
+        if not current or current["id"] != pull["id"] or current["headRefOid"] != pull["headRefOid"]:
+            return False
+        self.draft(current)
+        return True
 
     def draft(self, pull):
         if pull["autoMergeRequest"]:

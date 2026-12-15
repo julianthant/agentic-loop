@@ -1,8 +1,8 @@
 import re
-from urllib.parse import quote
 
 from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
+from fleet.github.labels import add_labels, ensure_label
 
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
@@ -90,6 +90,16 @@ def task_branch_problem(branch):
         prefix, slash, _ = branch.partition("/")
         covered = ", ".join(f"{name}**" for name in TASK_BRANCHES)
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
+
+
+def tier_kind_lines(body):
+    found, unread = {"Tier": [], "Kind": []}, []
+    for line in (body or "").splitlines():
+        label, colon, value = line.partition(":")
+        if colon and re.fullmatch(r"tier|kind", label.strip(), re.IGNORECASE):
+            exact = label in found and value.startswith(" ")
+            found[label].append(value.strip(" ")) if exact else unread.append(line)
+    return found, unread
 
 
 def ticket_lines(body):
@@ -181,7 +191,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         landed = None
         if issue is None:
             for name in labels:
-                _ensure_label(github, repo, name)
+                ensure_label(github, repo, name)
             fields = {"title": title, "body": body, "milestone": milestone, "type": issue_type}
             created = github.rest("POST", f"repos/{repo}/issues", fields | ({"labels": list(labels)} if labels else {}))
             issue = {"id": created["node_id"], "number": created["number"], "url": created["html_url"],
@@ -258,23 +268,12 @@ def issue_receipt(github, repo, number, marker=None):
         before = comments["pageInfo"]["startCursor"]
 
 
-def _ensure_label(github, repo, name):
-    try:
-        github.rest("GET", f"repos/{repo}/labels/{quote(name)}")
-    except GitHubError:
-        github.rest("POST", f"repos/{repo}/labels", {"name": name, "color": "d73a4a"})
-
-
 def _land_labels(github, repo, number, landed, labels):
-    path = f"repos/{repo}/issues/{number}"
-    if landed is None:
-        landed = github.rest("GET", path).get("labels") or []
-    names = {label["name"] for label in landed}
-    if names >= set(labels):
-        return
-    reply = github.rest("PATCH", path, {"labels": sorted(names | set(labels))})
-    if not {label["name"] for label in reply.get("labels") or []} >= set(labels):
-        raise GitHubError(f"GitHub did not keep the label on #{number}")
+    resumed = landed is None
+    if resumed:
+        landed = github.rest("GET", f"repos/{repo}/issues/{number}").get("labels") or []
+    missing = set(labels) - {label["name"] for label in landed}
+    add_labels(github, repo, number, missing, ensure=resumed)
 
 
 def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):

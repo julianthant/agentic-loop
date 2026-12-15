@@ -1,11 +1,11 @@
 import json
 
-from fleet.github.client import GitHubError
+from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.metadata import parse_body
 from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
-from fleet.store import LeaseNotFound
+from fleet.store import LeaseNotFound, open_project
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
@@ -59,6 +59,24 @@ def prepare_metadata(store, repo, number, body, owner, lock):
             raise LeaseNotFound("The coder lease ended during preparation.")
         if not store.record_metadata_preparation(current, json.dumps(failure | {"prepared": True})):
             raise APIError(409, "The metadata round changed during preparation.")
+
+
+def tree_change_base(tracking, repo, number, body):
+    sha = body.get("pushed")
+    if not sha:
+        return None
+    with open_project(tracking.project(repo).database) as store:
+        current = store.ticket_round(repo, number)
+    if not current or current.source != "landing" or current.branch != body["branch"]:
+        return None
+    failure = json.loads(current.failure or "{}")
+    if not failure.get("metadata") or failure.get("head") in (sha, None):
+        return None
+    try:
+        compared = GitHub().rest("GET", f"repos/{repo}/compare/{failure['head']}...{sha}")
+    except GitHubError as error:
+        raise APIError(503, "Could not compare the pushed head with the failed head.") from error
+    return failure["head"], bool(compared.get("files")) if compared.get("status") == "ahead" else None
 
 
 def metadata_recheck(tracking, current):

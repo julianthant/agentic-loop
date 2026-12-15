@@ -12,6 +12,8 @@ from fleet.cli.track import _text, call
 from fleet.github.client import GitHub
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.board import status_for
+from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.release import release
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.events import by_hand
@@ -19,7 +21,6 @@ from fleet.store.events import by_hand
 QUEUED_STATE = "Queued"
 ROLE_ORDER = ("advisor", "reviewer", "coder")
 CARD_STEPS = ("step", "stage", "agent", "status")
-CLAIM = "claim "
 
 
 def add_parser(verbs):
@@ -95,11 +96,18 @@ class Release:
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:
                 self._close(target)
-        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
-        claimed = (self.operation["claim"] or "").startswith(CLAIM)
+        with open_project(self.c.project.database) as store:
+            if "review_restored" in store.release_receipt(self.operation["id"])["done"]:
+                store.finish_release(self.operation["id"])
+                return
+        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None}
         for field in CARD_STEPS:
-            if field in self.operation["done"] or field == "agent" and not claimed:
+            if field in self.operation["done"]:
                 continue
+            if field == "status":
+                row = decision_issue(self.c.tracking, self.repo, self.number)
+                ticket, _ = read_ticket(row)
+                values[field], _ = status_for(ticket, values["step"])
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break
             self._done(field)
@@ -117,11 +125,13 @@ class Release:
         if lease is not None:
             holds = self.operation["holds"].get("uncertain", [])
             database = self.c.project.database
-            if self.c.accounts.reservations(seats.captured_close, holds, database, lease):
+            if lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:
-                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"))
+                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"),
+                                   accounts=self.c.machine["accounts"] if lease.role == "reviewer" else None,
+                                   check_store=self.c.accounts if lease.role == "reviewer" else None)
             if not released and self._current(target) is not None:
                 raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])

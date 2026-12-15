@@ -26,6 +26,7 @@ from fleet.orca import OrcaError
 from fleet.orca.adapter import _read_receipt
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
+from tests.config import write_workflows
 
 REPO = "example-org/example-app"
 SUITE = """import json, os, random, string, sys, time
@@ -83,11 +84,11 @@ class RunnerFixture(TestCase):
             os.environ.pop(name, None)
         self.addCleanup(self.drain)
         self.origin = self.dir / "origin"
-        self.origin.mkdir()
-        self.git(self.origin, "init", "-q", "-b", "main")
+        self.git(self.dir, "init", "-q", "-b", "main", "origin")
         (self.origin / "suite.py").write_text(SUITE)
         self.heads = {}
         self.git(self.dir, "clone", "-q", str(self.commit("green")[1]), "checkout")
+        write_workflows(self.dir, "ci.yml")
         self.write_config(self.dir / "checkout")
         database = self.dir / "project.sqlite3"
         tracking = Tracking({REPO: TrackedProject(database)}, FakePoller(), accounts_database=self.dir / "accounts.sqlite3")
@@ -106,7 +107,7 @@ class RunnerFixture(TestCase):
         self.addCleanup(self.jobs.wait, 5)
         self.host = LocalHost()
         self.loop = SimpleNamespace(paused=False, jobs=self.jobs, tracking=client, clock=time, log=self.logs.append,
-                                    orcas={}, local_host="local",
+                                    orcas={}, local_host="local", accounts=tracking.accounts,
                                     machine={"hosts": {"wsl": {"environment": "runner"}}})
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.project = Project(REPO, self.dir, database, "main", {})
@@ -133,11 +134,10 @@ class RunnerFixture(TestCase):
         return sha, self.origin
 
     def write_config(self, checkout, suite=True):
-        command = json.dumps([sys.executable, "suite.py"])
         (self.dir / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
-            + (f"[full_suite]\ncommand = {command}\n" if suite else "")
+            + (f'[full_suite]\ncommand = {json.dumps([sys.executable, "suite.py"])}\n' if suite else "")
             + f"[hosts.wsl]\ncheckout = {json.dumps(str(checkout))}\n")
 
     def check(self):

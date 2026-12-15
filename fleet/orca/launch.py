@@ -1,5 +1,3 @@
-"""Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
-
 import logging
 import os
 import re
@@ -13,11 +11,11 @@ from fleet.orca.failure import TERMINAL_GONE, OrcaError
 from fleet.store.launch_receipts import launch_receipt
 
 LAUNCH_PREFIX = "launch-"
+LOCAL_EXECUTION_HOST = "local"
 UNKNOWN_LAUNCH = {None, "pane_unconfirmed", "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
 
 
 def launch_dispatch(request):
-    """The lease identity of a launched session, made from its start's request key."""
     return LAUNCH_PREFIX + str(uuid5(NAMESPACE_URL, request))
 
 
@@ -26,7 +24,6 @@ def launched(dispatch):
 
 
 def launch_operation(request, now_ms):
-    """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
 
 
@@ -48,10 +45,6 @@ def accepted_launch(request, operation):
 
 def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None,
                  hold_replacement=None):
-    """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made.
-
-    host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
-    """
     from fleet.loop.run.ownership import guarded_close
     try:
         result = guarded_close(orca, dispatch=launch_dispatch(request), action="agent", operation=operation,
@@ -80,13 +73,16 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
         raise failure
+    host = outcome.get("executionHostId") or host
+    if handle and not host:
+        host = listed_host(orca, worktree, handle)
     return {"dispatchId": launch_dispatch(request), "accountId": result.get("accountId"),
-            "paneKey": outcome.get("paneKey"), "executionHostId": outcome.get("executionHostId") or host,
+            "paneKey": outcome.get("paneKey"), "executionHostId": host,
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
 
 class WorkerTerminalGone(OrcaError):
-    """The agent terminal named in a successful start receipt is gone."""
+    pass
 
 
 @contextmanager
@@ -122,7 +118,6 @@ class Replay(NamedTuple):
 
 
 def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, accounts=None, **launch):
-    """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
     from fleet.loop.run.ownership import guarded_close
     if unissued:
         return Replay("gone" if retire() else "uncertain")
@@ -149,8 +144,11 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
         return Replay("uncertain", error=error)
 
 
+def local_execution_host(host, local_host):
+    return LOCAL_EXECUTION_HOST if host == local_host else None
+
+
 def listed_host(orca, worktree, handle):
-    """The execution host Orca's terminal list gives for handle, or None when it cannot say."""
     try:
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
     except OrcaError:
@@ -160,7 +158,6 @@ def listed_host(orca, worktree, handle):
 
 
 def stopped(orca, worktree, handle, pane, host, *, accounts=None, dispatch=None, owner=None):
-    """Only a successful exact close or covered absence proves exit."""
     from fleet.loop.run.ownership import guarded_close
     try:
         guarded_close(orca, handle, action="exact", accounts=accounts, dispatch=dispatch, owner=owner)
@@ -186,7 +183,7 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     return listing_absent(listing, handle, pane, host, dispatch if legacy else None, require_identity=legacy)
 
 
-def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False):
+def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False, pane_identity=False):
     if not isinstance(listing, dict):
         return False
     rows = listing.get("terminals")
@@ -209,6 +206,13 @@ def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=Fa
             return False
         if dispatch and (not isinstance(row.get("handle"), str) or not row["handle"].strip()):
             return False
+        if pane_identity and pane:
+            tab, leaf = row.get("tabId"), row.get("leafId")
+            if all(isinstance(part, str) and part.strip() and ":" not in part for part in (tab, leaf)):
+                if f"{tab}:{leaf}" == pane:
+                    return False
+                if identity is None:
+                    continue
         if require_identity:
             if (not isinstance(identity, str)
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):

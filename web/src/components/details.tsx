@@ -1,7 +1,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { isMerged, isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, waitOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -45,9 +45,10 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
 }
 
 export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) {
-  const { counters, blocked, step } = status
+  const { counters, blocked, step, signal } = status
   return (
     <>
+      {signal && <p className="text-xs font-medium text-you [overflow-wrap:anywhere]">{signal}</p>}
       {counters && <p className="text-xs whitespace-nowrap text-muted-foreground">{counters}</p>}
       {blocked && <p className="text-xs text-blk [overflow-wrap:anywhere]">{blocked}</p>}
       {step && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step}</p>}
@@ -56,33 +57,41 @@ export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) 
 }
 
 export function Who({ row }: { row: Row }) {
-  const lease = newestLease(row)
-  if (!lease) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
-  const w = whoParts(lease, nowSeconds(), row.leases.find((l) => l.role === 'coder'), row.parked)
+  if (!row.leases.length) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
   return (
-    <span className="block min-w-44 text-xs leading-snug" title={w.route}>
-      <span className="block whitespace-nowrap text-foreground">{w.top}</span>
-      <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
-        {w.items.map((item, i) => (
-          <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
-        ))}
-      </span>
-    </span>
+    <ul className="grid min-w-44 gap-1.5 text-xs leading-snug">
+      {whoOf(row, nowSeconds()).map((w, k) => (
+        <li key={k} title={w.route}>
+          <span className="block whitespace-nowrap text-foreground">{w.top}</span>
+          <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
+            {w.items.map((item, i) => (
+              <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
+            ))}
+          </span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
-function MiniRow({ row }: { row: Row }) {
+export function Halt({ m, row }: { m: Model; row: Row }) {
+  const halt = m.haltOf(row)
+  return halt ? <p className="text-xs font-medium text-you">{halt}</p> : null
+}
+
+function MiniRow({ row, status }: { row: Row; status?: boolean }) {
   return (
     <li className="flex items-start gap-2 py-0.5">
       <Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="mt-0.5" />
       <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
+      {status && isOpen(row) && <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">{statusOf(row).label}</span>}
     </li>
   )
 }
 
-function List({ rows, max = 6 }: { rows: Row[]; max?: number }) {
+function List({ rows, max = 6, status }: { rows: Row[]; max?: number; status?: boolean }) {
   if (!rows.length) return null
-  return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.number} row={r} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
+  return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.number} row={r} status={status} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
 }
 
 export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
@@ -105,10 +114,11 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {!fs && (row.round || row.card?.stage?.name || isMerged(row) || (kind === 'held' && row.batch)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
       {!fs && <RoundNotes status={status} />}
+      {!fs && <Halt m={m} row={row} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
       {!fs && row.leases.length > 0 && <Who row={row} />}
-      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} /></Section>
-      <Section title={frees.length ? `Unblocks ${frees.length}` : 'Unblocks nothing directly'}><List rows={frees} /></Section>
+      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} status /></Section>
+      <Section title={frees.length ? `Blocks ${frees.length}` : 'Blocks nothing directly'}><List rows={frees} status /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
       <div className="flex flex-wrap gap-4">
         {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
@@ -123,8 +133,8 @@ export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   return (
     <Pop trigger={
       <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, wave ${wave}`}
-        className="inline-grid size-7 place-items-center rounded-md hover:bg-accent data-[state=open]:bg-accent">
-        <Mark kind={kind} />
+        className="inline-flex h-7 items-center gap-1 rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground">
+        <Mark kind={kind} /><span aria-hidden>{row.number}</span>
       </button>
     }><Details m={m} row={row} /></Pop>
   )

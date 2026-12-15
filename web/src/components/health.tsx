@@ -15,7 +15,7 @@ export function HealthChip({ repo, chip }: { repo: string; chip: Chip | null }) 
   if (!chip) return null
   const sha = chip.sha?.slice(0, 7)
   return (
-    <Pop side="bottom" trigger={
+    <Pop trigger={
       <button type="button" title={chip.detail} aria-label={`Full suite ${chip.word}${sha ? ` at ${sha}` : ''}. ${chip.detail}`}
         className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-[13px] font-medium transition-colors hover:bg-accent">
         <span className={cn('inline-flex items-center gap-1.5', TONE[chip.state])}>{MARK[chip.state]}{chip.word}</span>

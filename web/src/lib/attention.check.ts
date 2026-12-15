@@ -77,11 +77,11 @@ const failedAsking = { ...failure, round: { ...failure.round!, asking: true }, w
 assert.deepEqual(headlineOf(failedAsking).notes.map((n) => [n.label, n.lead]), [[null, 'Skip the flake?'], ['Recorded block', 'stuck: 3 red CI rounds']])
 assert.ok(trackOf(failedAsking)!.includes('failed'), 'a question does not hide a red check')
 
-assert.deepEqual(times(asking), ['mac', 'Assigned 4h ago', 'Waiting', 'Last lease update and activity 2h ago'])
+assert.deepEqual(times(asking), ['mac', 'On ticket 4h', 'Waiting', 'Last lease update and activity 2h ago'], 'time on the ticket reads apart from the last activity')
 assert.deepEqual(warned(asking), [], 'a worker waiting for an answer is not overdue')
 const exited: Harness = { liveness: 'dead', observed_at: NOW - 5, output_at: NOW - 3_600 }
 const gone = { ...asking, leases: [lease({ harness: exited })] }
-assert.deepEqual(times(gone), ['mac', 'Assigned 4h ago', 'Worker exited', 'Last lease update 2h ago', 'Last activity 60m ago'])
+assert.deepEqual(times(gone), ['mac', 'On ticket 4h', 'Worker exited', 'Last lease update 2h ago', 'Last activity 60m ago'])
 assert.deepEqual(warned(gone), ['Worker exited', 'Last lease update 2h ago'])
 const working = R(12, { round: round(), leases: [lease({ updated_at: NOW - 30, harness: { liveness: 'live', turn: { phase: 'generating', at: NOW - 400, tools: { t: NOW - 10 } } } })] })
 assert.deepEqual(warned(working), ['Tool call overdue'])
@@ -90,7 +90,9 @@ assert.deepEqual(warned(R(13, { round: round(), leases: [lease({ harness: idle }
 const custody = [{ resource: 'timing-window', host: null, retired: false, holder: null, queue: [{ issue: 14, since: 1 }] }]
 const queued = build([R(14, { round: round(), leases: [lease({ harness: idle })] })], [], REPO, custody).by.get(14)!
 assert.equal(headlineOf(queued).notes[0].lead, 'Queued for timing-window, #1')
-assert.deepEqual([times(queued), warned(queued)], [['mac', 'Assigned 4h ago', 'Queued for timing-window, #1', 'Waiting', 'Last activity 2h ago'], []])
+assert.deepEqual([times(queued), warned(queued)], [['mac', 'On ticket 4h', 'Waiting', 'Last activity 2h ago'], []], 'the queue wait shows once, in the status, not again under Who')
+assert.equal(headlineOf(asking).question, true, 'a worker question is marked as one')
+assert.equal(headlineOf(failure).question, false, 'a Fleet warning is not a worker question')
 
 const unleased = R(15)
 assert.deepEqual([whoOf(unleased, NOW), kindOf(unleased), headlineOf(unleased).notes], [[], 'ready', []], 'a ticket with no lease claims no worker')

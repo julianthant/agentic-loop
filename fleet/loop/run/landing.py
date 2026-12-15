@@ -90,7 +90,7 @@ def gone_coder(orca, dispatch, terminal) -> bool | None:
 def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if not store.match_unleased_round(state):
+        if not store.match_unleased_round(state) or store.landing_batch():
             return
         row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
@@ -317,7 +317,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.draft(current)
         if state.blocked != approval.WAIT:
             store.hold_round(state, approval.WAIT)
-    elif not update_gate(store, state, fresh, info.gate).blocked:
+    elif not update_gate(store, state, fresh, info.gate).blocked and not store.landing_batch():
         pulls.enable(current, state.head_sha)
 
 

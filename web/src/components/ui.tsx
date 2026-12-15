@@ -1,6 +1,6 @@
 import { Check, Clock, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
 
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
@@ -90,7 +90,7 @@ export function Panel({ title, meta, right, children, className, id, sub }: {
 
 export function Region({ title, meta, right, children, id }: { title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; id: string }) {
   return (
-    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <h2 id={id} className="scroll-mt-16 text-lg font-bold tracking-[-0.015em]">{title}</h2><Meta meta={meta} right={right} />
       </div>
@@ -107,14 +107,28 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-1.5 text-[13px] text-muted-foreground">{children}</p>
 }
 
-export function Pop({ trigger, children, side }: { trigger: ReactNode; children: ReactNode; side?: 'left' | 'bottom' }) {
+export function Pop({ trigger, label, narrow, children }: { trigger: ReactNode; label?: string; narrow?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const node = anchor.current
+    if (!open || !node) return
+    const watch = new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) setOpen(false) })
+    watch.observe(node)
+    return () => watch.disconnect()
+  }, [open])
   return (
-    <P.Root>
-      <P.Trigger asChild>{trigger}</P.Trigger>
+    <P.Root open={open} onOpenChange={setOpen}>
+      <P.Trigger asChild ref={anchor}>{trigger}</P.Trigger>
       <P.Portal>
-        <P.Content side={side ?? 'bottom'} align="start" sideOffset={6} collisionPadding={12}
-          className="pop z-50 grid max-h-(--radix-popover-content-available-height) w-[min(420px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
-          {children}
+        <P.Content aria-label={label} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+          onCloseAutoFocus={(event) => { event.preventDefault(); anchor.current?.focus({ preventScroll: true }) }}
+          className={cn('pop relative z-50 flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]',
+            narrow ? 'w-[min(380px,calc(100vw-24px))]' : 'w-[min(440px,calc(100vw-24px))]')}>
+          <P.Close aria-label="Close details" className="absolute top-2 right-2 z-10 grid size-8 place-items-center rounded-md bg-popover pointer-coarse:size-11 text-muted-foreground hover:bg-accent hover:text-foreground">
+            <X aria-hidden className="size-4" />
+          </P.Close>
+          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain p-4 pr-12 pointer-coarse:pr-14">{children}</div>
         </P.Content>
       </P.Portal>
     </P.Root>

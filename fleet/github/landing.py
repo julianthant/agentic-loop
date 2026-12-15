@@ -228,6 +228,19 @@ class LandingPulls:
         return [pull for pull in query["nodes"]
                 if ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == self.repo.casefold()]
 
+    def operator_pull(self):
+        query = FIND_PULL.replace(PULL_FIELDS, PULL_FIELDS + """
+            authorAssociation reviewDecision closingIssuesReferences(first: 1) { totalCount }
+            labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+            latestOpinionatedReviews(first: 100) {
+                nodes { id state authorAssociation commit { oid } }
+                pageInfo { hasNextPage }
+            }
+        """)
+        pulls = self.listed(query)
+        if len(pulls) == 1 and pulls[0]["baseRefName"] == self.base:
+            return pulls[0]
+
     def find(self):
         pulls = self.listed()
         if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:

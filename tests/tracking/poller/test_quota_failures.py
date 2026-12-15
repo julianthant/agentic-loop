@@ -59,9 +59,9 @@ class QuotaFailureTest(unittest.TestCase):
 
     def test_answered_responses_are_charged_as_before(self):
         quota = Quota(self.clock, {"rest": 100, "graphql": 100}, 0)
-        for status, points in ((304, 0), (403, 1), (429, 1), (200, 1)):
-            quota.request("rest", f"status_{status}", lambda status=status: Response(status, {}, None))
         quota.request("graphql", "issues", lambda: Response(200, {}, {"data": {"rateLimit": {"cost": 7}}}))
+        for status in (304, 403, 200, 429):
+            quota.request("rest", f"status_{status}", lambda status=status: Response(status, {}, None))
         status = quota.status()
         self.assertEqual(status["rest"]["points_last_hour_by_source"],
                          {"status_403": 1, "status_429": 1, "status_200": 1})

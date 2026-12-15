@@ -92,7 +92,7 @@ def settle(loop, project, store, batch, member, status):
     if (not batch or store.landing_batch() != batch or store.ticket_round(repo, issue)
             or any(lease.issue == issue for lease in store.list_leases())):
         return batch
-    results = remove_rows(project, issue, lambda row: (branch, head), loop.orcas, loop._down(), act=True)
+    results = remove_rows(project, issue, lambda row: (branch, head), loop.orcas, loop._down(), act=True, exact=True)
     if any(failed for _, failed in results) or store.owned(issue):
         return batch
     return save(store, batch, member, "done")
@@ -114,7 +114,7 @@ def reconcile(loop, project, store, batch, config):
                 status = batch["receipts"].get("members", {}).get(key)
             except (*UNAVAILABLE, StoreError):
                 batch = store.landing_batch(batch["generation"])
-                if batch != store.landing_batch():
+                if not batch or batch != store.landing_batch():
                     return
         if status != "done":
             blockers.append(f"{label(member)}: {status or 'settlement'} pending")

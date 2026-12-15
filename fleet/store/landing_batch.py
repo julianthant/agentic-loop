@@ -150,6 +150,8 @@ class LandingBatches:
                 return None
             for state, member in zip(states, tickets):
                 if (state.key != (current["repository"], member["issue"]) or state.head_sha != member["head"]
+                        or state.branch != member.get("branch", state.branch)
+                        or state.updated_at != member.get("ready_at", state.updated_at)
                         or not self.owns_member(state, member.get("pull"))):
                     return None
             return self.update_batch(current, **changes)

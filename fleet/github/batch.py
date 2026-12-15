@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from tempfile import TemporaryDirectory
 
-from fleet.github.checkout import PINNED, _credentials, git
+from fleet.github.checkout import PINNED, _credentials, ensure_commit, git
 from fleet.github.client import GitHubError
 from fleet.store.authors import COMMIT
 
@@ -128,14 +128,12 @@ def batch_tree(root, batch):
 
 
 def verified_merge(root, batch, sha, tip):
-    from fleet.github.checkout import ensure_commit
-
     if not all(ensure_commit(root, oid) for oid in (sha, tip)):
         return False
     expected = f"{batch['receipts']['tree']} {batch['base']} {batch['built_head']}"
     return (_checked(root, "show", "-s", "--format=%T %P", sha) == expected
-            and not _checked(root, "merge-base", "--is-ancestor", sha, tip))
+            and contains_member(root, sha, tip))
 
 
 def contains_member(root, head, sha):
-    return not _checked(root, "merge-base", "--is-ancestor", head, sha)
+    return git(root, *PINNED, "merge-base", "--is-ancestor", head, sha)[0] == 0

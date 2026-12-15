@@ -24,7 +24,7 @@ class Batch:
 
 
 def _checked(root, *args, env=None):
-    code, output = git(root, *PINNED, *args, extra_env=env)
+    code, output = git(root, *PINNED, *args, git_env=env or {})
     if code:
         raise GitHubError(f"git {args[0]} failed: {output}")
     return output
@@ -32,7 +32,7 @@ def _checked(root, *args, env=None):
 
 def _preview(checkout, env, left, right):
     code, output = git(checkout, *PINNED, "merge-tree", "--write-tree", "--name-only", "--no-messages",
-                       "-z", left, right, extra_env=env)
+                       "-z", left, right, git_env=env)
     tree, *paths = output.removesuffix("\0").split("\0")
     if COMMIT.fullmatch(tree) and output.endswith("\0"):
         if code == 0 and not paths:
@@ -44,6 +44,9 @@ def _preview(checkout, env, left, right):
 
 def build_batch(root, base, members):
     """Use full local commit IDs, in order. Only the final branch survives."""
+    members = tuple(members)
+    if not members:
+        return Batch(None, None, (), ())
     objects = _checked(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
     with TemporaryDirectory() as checkout:
         _checked(checkout, "init", "--quiet")
@@ -52,6 +55,9 @@ def build_batch(root, base, members):
         def run(*args):
             return _checked(checkout, *args, env=env)
 
+        for pin in (base, *members):
+            if not isinstance(pin, str) or not COMMIT.fullmatch(pin) or run("cat-file", "-t", pin) != "commit":
+                raise GitHubError("batch requires exact commit IDs")
         run("checkout", "--detach", base)
         current = base
         included = []
@@ -82,6 +88,9 @@ def build_batch(root, base, members):
         return Batch(None, None, (), tuple(conflicts))
     branch = f"landing/{current}"
     ref = f"refs/heads/{branch}"
-    if _checked(root, "for-each-ref", "--format=%(objectname)", ref) != current:
+    existing = _checked(root, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+    if existing != f"{ref} {current}":
         _checked(root, "update-ref", "--no-deref", ref, current, "0" * 40)
+    if _checked(root, "rev-parse", "--verify", ref) != current:
+        raise GitHubError("landing branch moved during the batch build")
     return Batch(current, branch, tuple(included), tuple(conflicts))

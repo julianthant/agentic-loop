@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
@@ -189,3 +189,31 @@ class ClosedOwnedTest(LoopCase):
         self.assertNotIn("remove_unlaunched_worktree", [name for name, _ in orca.calls])
         self.ticket["pull_request"]["state"] = "MERGED"
         self.assert_worktree_retry(orca)
+
+    def test_finished_pr_alone_needs_no_head_or_removal_proof(self):
+        self.tracking.pull_requests.clear()
+        self.ticket["pull_requests"] = [
+            {"number": n, "state": state, "repository": {"nameWithOwner": REPO}}
+            for n, state in enumerate(("closed", "CLOSED", "merged", "MERGED"), 1)
+        ]
+        with open_project(self.project.database) as store:
+            for n in range(1, 5):
+                store.record_owned(1, "pr", "", str(n))
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(sum("forgot pr " in line for line in self.logs), 4)
+
+    def test_missing_local_ref_is_forgotten_once_but_a_failed_read_is_retried(self):
+        self.ticket["pull_request"] = None
+        with open_project(self.project.database) as store:
+            store.own_worktree(1, "mac", "/gone", "task/a")
+        self.orcas["mac"].call = Mock(side_effect=OrcaError("missing", "selector_not_found"))
+        with patch("fleet.finish.owned.git", side_effect=[(128, "read failed"), (1, "")]) as git:
+            self.check()
+            self.assertEqual(self.kinds(), ["local_branch"])
+            self.clock.now += 900
+            self.check()
+            self.assertEqual(self.kinds(), [])
+            self.assertEqual(git.call_args.args[-4:], ("rev-parse", "--verify", "--quiet", "refs/heads/task/a"))
+        for kind in ("worktree", "local_branch"):
+            self.assertEqual(sum(f"forgot {kind} " in line for line in self.logs), 1)

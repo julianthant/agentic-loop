@@ -6,6 +6,7 @@ from time import time
 
 from fleet.loop.run.custody import GONE, exited, gone, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import expire_starts, read_record
+from fleet.loop.run.terminal_proof import settle_gone, terminal_listing
 from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
@@ -27,13 +28,16 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     accounts.reservations(seats.blocked_scan, False)
     expire_starts(orcas, accounts, down, time())
     pending = accounts.reservations(seats.unresolved)
-    settled = []
+    settled, local = [], configured.get("local_host", "local")
     for worker in accounts.reservations(seats.replacements):
         dispatch, host = worker["dispatch"], worker["host"]
         pending.pop(dispatch, None)
         incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
-        if not incomplete and (not worker["uncertain"] or launched(dispatch)):
+        unsettled = bool(worker["uncertain"]) and dispatch not in held
+        if incomplete and unsettled or not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
+        if unsettled and settle_gone(orcas, down, accounts, worker, local):
+            settled.append(dispatch)
         if dispatch in held or worker["uncertain"]:
             continue
         try:
@@ -61,14 +65,10 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         if orca is None or host in down:
             continue
         if launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
-            if host not in listings:
-                try:
-                    listings[host] = orca.call("terminal", "list", "--limit", "1000")
-                except OrcaError:
-                    listings[host] = None
-            execution = known.get("execution_host") or local_execution_host(host, configured.get("local_host", "local"))
+            listing = listings[host] if host in listings else listings.setdefault(host, terminal_listing(orca))
+            execution = known.get("execution_host") or local_execution_host(host, local)
             absent = bool(known["terminal"]) and listing_absent(
-                listings[host], known["terminal"], known.get("pane"), execution, dispatch)
+                listing, known["terminal"], known.get("pane"), execution, dispatch)
         else:
             absent = gone(orca, dispatch, known)
         if absent:

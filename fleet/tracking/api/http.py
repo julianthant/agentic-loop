@@ -13,12 +13,14 @@ from urllib.parse import parse_qs, urlsplit
 from fleet.github.cards import CARD_FIELDS, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
+from fleet.tracking.poller import IssueReadTimeout, issue_deadline
 from fleet.tracking.poller.deadline import Deadline, DeadlineReached
 from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
 
 from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
                         cursor)
+from .ci_skips import write_ci_skip
 from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
@@ -33,7 +35,7 @@ JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
+           "issues": {"repo", "number", "fresh", "comments"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
            "outcomes": {"repo", "since"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
@@ -203,11 +205,14 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 if not repo or params:
                     raise APIError(400, "Expected repo")
                 return self.send_json(write_runner(tracking, repo, self.body(BODY_LIMIT)))
-            if route not in {"cards", "leases", "test-slots", "custody"}:
+            if route not in {"cards", "leases", "test-slots", "custody", "ci-skips"}:
                 raise APIError(404, "Unknown route")
             if not repo:
                 raise APIError(400, "Expected repo")
             tracking.project(repo)
+            if route == "ci-skips":
+                self.authorize_operator()
+                return self.send_json(write_ci_skip(tracking, repo, issue_number(raw_number), self.body()))
             if route == "custody" and raw_number is None:
                 self.authorize_operator()
                 number = None
@@ -244,18 +249,24 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.authorize()
                 route, repo, params = parse_target(self.path)
                 if self.command == "GET" and route in {"status", "events"} and repo is None and not params:
-                    handler(route, repo, params)
-                elif not slots.acquire(timeout=queue_seconds):
+                    return handler(route, repo, params)
+                numbered = self.command == "GET" and route == "issues" and "number" in params
+                self.issue_deadline = issue_deadline() if numbered else None
+                wait = min(queue_seconds, max(0, self.issue_deadline.left())) if numbered else queue_seconds
+                if not slots.acquire(timeout=wait):
+                    if numbered:
+                        raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
-                else:
-                    try:
-                        handler(route, repo, params)
-                    finally:
-                        slots.release()
+                try:
+                    handler(route, repo, params)
+                finally:
+                    slots.release()
             except APIError as error:
                 self.send_json({"error": str(error)}, error.status)
             except (StoreError, AccountsStoreError):
                 self.send_json({"error": "Tracking store unavailable"}, 503)
+            except IssueReadTimeout as error:
+                self.send_json({"error": str(error)}, 504, str(error))
             except BudgetReached as error:
                 self.send_json(error.fields(), 503, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
@@ -320,11 +331,23 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             if (route in GLOBAL_READS and repo is not None
                     or raw_number is not None and route not in {"issues", "leases", *JOB_READS}):
                 raise APIError(400, "Unexpected repo or number parameter")
-            if "fresh" in params:
-                if route != "issues" or params["fresh"] != "1" or raw_number is None:
-                    raise APIError(400, "Expected fresh=1 with an issue number")
-                caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "fresh"
-                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True, caller=caller))
+            fresh = "fresh" in params
+            if fresh and (route != "issues" or params["fresh"] != "1" or raw_number is None):
+                raise APIError(400, "Expected fresh=1 with an issue number")
+            if route == "issues" and "comments" in params:
+                if params["comments"] != "1" or raw_number is None:
+                    raise APIError(400, "Expected comments=1 with an issue number")
+                tracking.project(repo)
+                number = issue_number(raw_number)
+                return self.send_json(tracking.poller.issue_flights.read(
+                    (repo, number, "comments"), lambda: tracking.poller.comments(repo, number),
+                    fresh=True, deadline=self.issue_deadline))
+            if route == "issues" and raw_number is not None:
+                caller = "issues"
+                if fresh:
+                    caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "fresh"
+                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=fresh, caller=caller,
+                                                     deadline=self.issue_deadline))
             if route == "custody":
                 return self.send_json(read_custody(tracking, repo))
             if route == "outcomes":

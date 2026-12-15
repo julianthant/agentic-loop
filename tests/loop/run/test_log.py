@@ -6,12 +6,16 @@ from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
+from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 from tests.store.test_events import logged
 
 from .support import MACHINE, ROUTE, LoopCase, row
+
+
+TIMEOUT = "tracking GET issues: HTTP Error 504: issue read timed out waiting for "
 
 
 class DecisionLogTest(LoopCase):
@@ -22,6 +26,14 @@ class DecisionLogTest(LoopCase):
             (7, TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
             (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
+             "TrackingError: message omitted"),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, f"TrackingError: {TIMEOUT}{wait}")
+              for issue, wait in ((9, "a handler"), (10, "issue details and links (#10)"),
+                                  (11, "issue details and links or comments (#11)"), (12, "comments (#12)"))),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, "TrackingError: message omitted")
+              for issue, wait in ((13, "comments (#13) /private/worktree"), (14, "/private/worktree"),
+                                  (15, "a handler\n/private/worktree"))),
+            (16, TrackingError("tracking GET issues: HTTP Error 504: /private/worktree"), True,
              "TrackingError: message omitted"),
         )
 
@@ -41,6 +53,55 @@ class DecisionLogTest(LoopCase):
             prefix = f"{self.project.repository}#{issue} verdict stop reviewer: failed: "
             self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
         self.assertNotIn("/private/worktree", "\n".join(lines))
+
+    def test_full_suite_lines_keep_known_safe_reasons_and_omit_everything_else(self):
+        private = ('{"password":"demo42"}', "access_token=demo42", 'password="two words"', "--api-key demo42",
+                   "Authorization: Bearer abc.def", "https://example.com/api/runner", "/private/checkout/fleet.toml",
+                   "ops" + "@" + "example.com", "term_example-pane", "tracking GET issues: private diagnostic")
+        safe = ("the runner process stopped without a result", "the command could not run (exit 2)",
+                "the command exited 3 without a valid result file", "the command exited 1 but its result lists 0 red files",
+                "the runner checkout is missing", "the runner checkout was still occupied at the deadline",
+                "the runner did not stop after its time limit", "the reservation expired before the runner started",
+                "hosts.wsl.environment must name a paired Orca environment")
+        cases = (
+            *(((kind, f"failed: OSError: {text}", "OSError"), "failed: OSError: message omitted")
+              for text in private for kind in ("full suite", "runner wake", "not-run alert", "bug filing")),
+            *((("full suite", f"not run abc1234: {text}", None), "not run abc1234") for text in private),
+            *((("full suite", f"waiting: runner host unreachable: {text}", None), "waiting: runner host unreachable")
+              for text in private),
+            *((("full suite", f"not run abc1234: {text}", None), f"not run abc1234: {text}") for text in safe),
+            *((("full suite", f"failed: OrcaError: {text}", "OrcaError"), f"failed: OrcaError: {text}") for text in safe),
+            (("full suite", "not run abc1234: the runner host is unreachable: ssh failed for /private/key", None),
+             "not run abc1234: the runner host is unreachable"),
+            (("runner wake", "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending", "RunnerWakeError"),
+             "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending"),
+            (("full suite", "failed: TrackingError: tracking GET issues: timed out", "TrackingError"),
+             "failed: TrackingError: tracking GET issues: timed out"),
+            (("full suite", "running abc1234", None), "running abc1234"),
+            (("full suite", "pass abc1234", None), "pass abc1234"),
+            (("full suite", "fail abc1234", None), "fail abc1234"),
+            (("full suite", "confirming abc1234", None), "confirming abc1234"),
+            (("full suite", "waiting: runner is still occupied by abc1234", None), "waiting: runner is still occupied"),
+            (("full suite", "waiting: the previous full-suite report is awaiting filing admission", None),
+             "waiting: the previous full-suite report is awaiting filing admission"),
+            (("verdict stop", "not run abc1234: the command could not run (exit 2)", None), "state details omitted"),
+            (("full suite", "not run abc1234: the runner host is unreachable: first private\nsecond private", None),
+             "not run abc1234: the runner host is unreachable"),
+            (("full suite", "not run abc1234: first private\nsecond private", None), "not run abc1234"),
+            (("full suite", "running abc1234\nfirst private", None), "running abc1234"),
+            (("full suite", "not run abc1234: could not start git: first private", None), "not run abc1234"),
+            *((("full suite", f"not run abc1234: {reason}", None), f"not run abc1234: {reason}")
+              for reason in (DIRTY_CHECKOUT, TIME_LIMIT.format(60), *(GIT_FAILED.format(step) for step in GIT_STEPS))),
+        )
+        record = {"repository": self.project.repository, "issue": 0, "role": "loop"}
+        LoopLog(self.dir).actions([record | {"kind": kind, "state": state, "error_class": error_class}
+                                   for (kind, state, error_class), _ in cases])
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        lines = path.read_text().splitlines()[1:]
+        self.assertEqual([line.split(": ", 1)[1] for line in lines], [expected for _, expected in cases])
+        for text in ("demo42", "two words", "abc.def", "example.com", "/private", "term_example", "private diagnostic",
+                     "first private", "second private"):
+            self.assertNotIn(text, "\n".join(lines))
 
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):
         cases = (

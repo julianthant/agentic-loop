@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The loop settles an uncertain replacement only when Orca reports its worker terminal stale and a strict terminal list on a reachable host shows no row for its pane or dispatch, or when a terminal list whose host scope covers the worker's recorded execution host shows no row for its handle or pane, so a blocked ticket resumes and closed tickets drop out of `/api/loop` `uncertain_replacements`; a live or unprovable terminal stays uncertain, and a refused close still retries its stop.
+- `fleet skip-ci <n> --reason <text>` lets the operator start one head's review without green task CI; the reason is posted on the issue once, and landing CI still runs.
+- A full-suite breaker trip wakes the registered orchestrator terminal instead of a tab titled `orchestrator`; with none registered the wake fails visibly and the trip stays pending. Two consecutive `not run` results (`[full_suite].not_run_escalation`) send one red-run alert and publish one Needs a decision item with both SHAs, the reason, the log paths and the log's last lines; a new reason alerts again and a pass or fail clears it. Full-suite loop log lines keep the verdict, the error class and known Fleet reasons such as `the command could not run (exit 2)`; any other message is omitted.
 - `fleet ticket` reads `Tier:` and `Kind:` strictly and refuses, before any write, a value that is not exactly a configured tier or `backend`/`ui`, a variant or indented label, or a duplicate, naming the line. The loop holds such tickets, and pre-tier lines such as `backend, hard`, as `unknown tier` instead of mapping them to a tier.
 - `release_workflow` in `fleet.toml` can list several workflow files; red runs of those workflows on pull requests into the staging or production branch wake the orchestrator once per pull request and attempt.
 - Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.

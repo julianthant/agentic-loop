@@ -52,6 +52,9 @@ class TrackingClient:
     def fresh_issue(self, repo, number):
         return self._sample(repo, "issues", dict, number=number, fresh=1)
 
+    def fresh_comments(self, repo, number):
+        return self._sample(repo, "issues", list, number=number, comments=1)
+
     def milestones(self, repo):
         return self._sample(repo, "milestones", dict)
 

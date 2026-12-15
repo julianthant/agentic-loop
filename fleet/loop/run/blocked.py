@@ -5,8 +5,9 @@ from time import time
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
 from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe
+from fleet.loop.run.terminal_proof import Verdict, launch_gone, worker_verdict
 from fleet.orca import Orca, OrcaError
-from fleet.orca.launch import absent, launched
+from fleet.orca.launch import launched
 from fleet.store import StoreError, seats
 from fleet.store.accounts import AccountsStoreError
 
@@ -50,6 +51,8 @@ def resume_blocked(orca, accounts, worker, host, terminal):
     if not slot:
         return False
     try:
+        if worker["uncertain"] and worker_verdict(orca, worker) is Verdict.GONE:
+            return accounts.reservations(seats.confirm_replacement, key, dispatch, host, terminal, time())
         with cleanup_admission(accounts, None, slot[0], None, dispatch, host, terminal) as allowed:
             if not allowed:
                 accounts.reservations(seats.hold_action, key, "worker identity has a competing claim")
@@ -57,7 +60,7 @@ def resume_blocked(orca, accounts, worker, host, terminal):
             reason = worker["uncertain"]
             if reason in (None, seats.CLOSE_REFUSED):
                 return attempt(orca, accounts, key, dispatch, host, terminal, reason, "dispatch")
-            return resolve_close(orca, accounts, worker)
+            return not launched(dispatch) and resolve_close(orca, accounts, worker)
     except (OrcaError, OSError, StoreError, AccountsStoreError):
         accounts.reservations(seats.hold_action, key, seats.BLOCKED_SCAN)
         return False
@@ -71,8 +74,7 @@ def resolve_close(orca, accounts, worker):
         return False
     try:
         if launched(dispatch):
-            if not (worker["worktree"] and worker["pane"] and worker["execution_host"] and absent(
-                    orca, worker["worktree"], terminal, worker["pane"], worker["execution_host"])):
+            if not launch_gone(orca, worker):
                 return False
         elif observe(orca, worker) != "exited":
             return False

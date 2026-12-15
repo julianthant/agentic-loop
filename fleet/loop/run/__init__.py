@@ -52,6 +52,7 @@ class Loop:
         self.launch_holds, self.allocation_flags, self.resume_holds = {}, {}, {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
+        self.verdict_timeouts = {}
         self.log, self.log_actions = log, log_actions
         for orca in orcas.values():
             orca.log = log

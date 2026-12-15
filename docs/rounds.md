@@ -60,6 +60,7 @@ again. A different head starts a new review.
 Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
 when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
 links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
+Once the blockers close, a coder resumes from the saved progress in the same worktree.
 The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
 After resolving an operator wait, link the open blocker in the same repository. From the project checkout
@@ -68,8 +69,7 @@ For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to cho
 The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
 `changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
 A changed hold, lease, claim, pending start, release or open question prevents the redirect.
-The next loop check updates the card and retires the old decision. Once the blockers close, the existing
-resume rules apply in the same worktree with the saved counters and evidence. Any gate still requires proof.
+The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
 
 Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
 `fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question

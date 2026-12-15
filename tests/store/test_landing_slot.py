@@ -112,6 +112,17 @@ class LandingSlotTest(unittest.TestCase):
                     db.execute("DELETE FROM tickets")
                 self.assertEqual(self.slot(), [])
 
+    def test_existing_holder_gets_a_fresh_interval_on_upgrade(self):
+        self.add(1)
+        self.add(2)
+        self.assertTrue(self.take(1))
+        self.assertFalse(self.take(2))
+        with open_project(self.path) as store, store._connection as db:
+            db.execute("ALTER TABLE landing_slot DROP COLUMN held_at")
+        with open_project(self.path, clock=lambda: 6000) as store:
+            self.assertEqual(store.landing_times(REPO), {1: 6000, 2: None})
+        self.assertEqual(self.slot(), [(REPO, 1, True), (REPO, 2, False)])
+
     def test_upgrade_from_version_7_adds_the_slot(self):
         self.add(1)
         with open_project(self.path) as store, store._connection as db:

@@ -10,7 +10,6 @@ BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
     snapshot TEXT NOT NULL, progress TEXT NOT NULL)"""
 
-# The empty repository reserves a non-ticket owner under landing_slot_holder.
 ACTIVE = """SELECT b.* FROM landing_batches b JOIN landing_slot s
             ON s.repository = '' AND s.issue = -b.generation AND s.held = 1"""
 FIELDS = {"stage", "attempt", "operation", "branch", "built_head", "pull", "checks",

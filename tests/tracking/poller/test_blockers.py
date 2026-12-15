@@ -117,7 +117,6 @@ class BlockerRefreshTest(unittest.TestCase):
 
         for state, since in (("closed", "02%3A46%3A39Z"), ("open", "02%3A46%3A42Z")):
             with self.subTest(state=state):
-                # The dependency endpoint still reports open.
                 delta = f"/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T{since}"
                 self.github.serve(delta, [blocker | {"state": state, "updated_at": state}], f'"{state}"')
                 self.clock.now += 3
@@ -151,7 +150,6 @@ class BlockerRefreshTest(unittest.TestCase):
 
         self.poller.poll()
         self.assertEqual(shown(2)[0]["state"], "CLOSED")
-        # The dependency endpoint still reports closed.
         delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
         reopened = {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "reopened",
                     "issue_dependencies_summary": {"total_blocked_by": 0}}
@@ -169,7 +167,6 @@ class BlockerRefreshTest(unittest.TestCase):
             self.github.serve(f"{root}?per_page=100&page={page}&state=open&sort=created&direction=asc",
                               batch, str(page))
         for n in range(1, 81):
-            # Charge every page, including rechecks, even when the link is unchanged.
             repo, number = ("other/project", 81) if n <= 40 else ("sample/first", 121)
             link = {"repository_url": f"https://api.github.com/repos/{repo}", "number": number, "state": "closed"}
             path = f"{root}/{n}/dependencies/blocked_by?per_page=100&page=1"

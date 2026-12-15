@@ -23,7 +23,7 @@ assert.deepEqual(loopTrouble(loop(result({ paused: true, hosts_down: ['mac2'] })
   ['Loop paused', 'Hosts down: mac2', 'No orchestrator registered'])
 assert.deepEqual(loopTrouble(loop(result(), 'registered'), undefined, now), [])
 assert.deepEqual(loopTrouble(loop(result({ checked_at: now - 600, paused: true })), 'boom', now),
-  ['Loop check failed: boom', 'Loop down · Last check 10m ago', 'Loop paused'])
+  ['Loop status could not load', 'Loop down · Last check 10m ago', 'Loop paused'])
 assert.deepEqual(loopTrouble(null, undefined, now), [])
 
 const R = (number: number, o: Partial<Row> = {}): Row => ({

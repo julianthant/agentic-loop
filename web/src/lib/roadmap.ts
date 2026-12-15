@@ -214,6 +214,11 @@ export function trackOf(row: Row): Checkpoint[] | null {
   return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' || kind === 'held' ? 'pending' : current))
 }
 
+export function trackLabel(track: Checkpoint[]) {
+  const at = track.findIndex((state) => state !== 'done')
+  return at < 0 ? 'Merged' : STAGES[at]
+}
+
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>
 export function tally(list: Row[]): Tally {
   const open = list.filter(isOpen)

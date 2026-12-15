@@ -266,17 +266,32 @@ class BatchConfirmTest(BatchRequiredCase):
         self.assertEqual(returned["receipts"]["failure"], {"runs": [[202, 1], [203, 2]], "jobs": ["checks", "package"]})
         self.assertEqual(self.store.ticket_round(REPO, 1).ci_rounds, 1)
 
-    def test_passing_required_row_of_a_red_run_needs_its_own_passed_job(self):
+    def hold_unproven_pass(self, *steps, carried=False):
         batch = self.green_batch()
-        failed, passed = self.fail_required(batch, 202), self.required_row(203, "package", "pass")
-        red = self.beside(batch, conclusion="failure")
+        failed, passed = self.fail_required(batch, 202, *steps), self.required_row(203, "package", "pass")
+        red = self.beside(batch, run_attempt=2, conclusion="failure")
         self.tracking.workflow_runs["203"] = red
         package, optional = self.job(red, name="package"), self.job(red, id=2032, name="optional")
-        for jobs in ([], [optional], [package], [package | {"id": 2033}, optional]):
-            with self.subTest(jobs=[job["id"] for job in jobs]):
+        green = package | {"conclusion": "success"}
+        gaps = {"no jobs": [], "other job": [optional], "failed": [package], "other ID": [green | {"id": 2033}, optional]}
+        for change in ({"head_sha": self.base}, {"head_sha": None}, {"run_id": 202}, {"run_attempt": 3}, {"run_attempt": None},
+                       {"status": "in_progress"}, {"status": None}):
+            gaps[str(change)] = [green | change, optional]
+        for name, jobs in gaps.items():
+            with self.subTest(gap=name):
                 self.job_rows[203] = jobs
                 self.assert_untouched(batch, self.step_required(failed, passed))
-        self.job_rows[203] = [package | {"conclusion": "success"}, optional]
-        returned = self.step_required(failed, passed)
+                self.assertEqual(self.coders(), [])
+        self.job_rows[203] = [green | {"run_attempt": 1 if carried else 2}, optional]
+        return self.step_required(failed, passed)
+
+    def test_passing_required_row_of_a_red_run_needs_its_own_current_passed_job(self):
+        returned = self.hold_unproven_pass()
         self.assertEqual((returned["stage"], returned["receipts"]["failure"]),
                          ("returned", {"runs": [[202, 1]], "jobs": ["checks"]}))
+        self.assertEqual(self.store.ticket_round(REPO, 1).ci_rounds, 1)
+
+    def test_retry_beside_a_red_run_needs_the_passed_job_and_accepts_a_carried_pass(self):
+        held = self.hold_unproven_pass(*NO_RUNNER, carried=True)
+        self.assertEqual((held["stage"], held["receipts"]["rerun"]["run"]), ("tested", 202))
+        self.reruns.assert_called_once_with(REPO, 202)

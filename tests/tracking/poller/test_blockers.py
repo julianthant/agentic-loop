@@ -51,7 +51,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.check_gates("open", True)
         self.check_gates("closed", False)
         self.check_gates("open", True)
-        self.assertEqual(len(self.api.graph_calls), 1)
+        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I41"]])
 
     def test_refresh_failure_keeps_the_known_blocker_and_retries(self):
         self.check_gates("open", True)
@@ -76,7 +76,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.check_gates(None, False, advance=3)
         self.check_gates("open", False, advance=357)
         self.check_gates("open", True)
-        self.assertEqual(len(self.api.graph_calls), 1)
+        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I41"]])
 
 
 class BlockerRefreshTest(unittest.TestCase):

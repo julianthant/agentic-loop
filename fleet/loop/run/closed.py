@@ -8,6 +8,7 @@ from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.closed_resources import forget_absent
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release, requeue_card
@@ -167,6 +168,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
         else:
             with open_project(project.database, accounts=accounts) as store:
                 store.forget_ticket_round(repo, number)
+                if registered:
+                    forget_absent(store, repo, number, pulls, tracking, orcas, down(), log)
         pending.pop(key, None)
 
 

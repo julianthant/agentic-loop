@@ -88,11 +88,13 @@ class BlockerRefreshTest(unittest.TestCase):
     def test_a_blocker_that_closes_or_reopens_refreshes_its_dependents_links(self):
         full = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
         links = {"total_blocked_by": 1}
-        blocker = {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "first"}
+        blocker = {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "first",
+                   "issue_dependencies_summary": {"total_blocked_by": 0}}
         rows = [blocker,
                 {"number": 2, "node_id": "issue-2", "state": "open", "updated_at": "first",
                  "issue_dependencies_summary": links},
-                {"number": 4, "node_id": "issue-4", "state": "open", "updated_at": "first"},
+                {"number": 4, "node_id": "issue-4", "state": "open", "updated_at": "first",
+                 "issue_dependencies_summary": {"total_blocked_by": 0}},
                 {"number": 5, "node_id": "issue-5", "state": "open", "updated_at": "first",
                  "issue_dependencies_summary": links}]
         self.github.serve(full, rows, '"baseline"')
@@ -151,8 +153,9 @@ class BlockerRefreshTest(unittest.TestCase):
         self.assertEqual(shown(2)[0]["state"], "CLOSED")
         # The dependency endpoint still reports closed.
         delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
-        self.github.serve(delta, [{"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "reopened"}],
-                          '"reopened"')
+        reopened = {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "reopened",
+                    "issue_dependencies_summary": {"total_blocked_by": 0}}
+        self.github.serve(delta, [reopened], '"reopened"')
         self.clock.now += 3
         self.poller.poll()
         self.assertEqual(shown(2), [{"number": 1, "state": "OPEN", "repository": {"nameWithOwner": "sample/first"}}])

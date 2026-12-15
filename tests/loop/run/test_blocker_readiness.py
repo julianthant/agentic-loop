@@ -17,7 +17,9 @@ class BlockerReadinessTest(LoopCase):
             reads.append((request.full_url, use_poll))
             return Script([envelope(polled if use_poll else fresh)])(request, timeout)
 
-        self.tracking.fresh_issue = TrackingClient(self.tracking.url, opener=open_issue).fresh_issue
+        client = TrackingClient(self.tracking.url, opener=open_issue)
+        self.tracking.fresh_issue = client.fresh_issue
+        self.tracking.start_issue = client.start_issue
 
         [action] = self.check()["actions"]
         self.assertEqual((action["issue"], action["kind"]), (1, "start"))

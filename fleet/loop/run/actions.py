@@ -303,7 +303,7 @@ def admit_start(project, issue, force=False):
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started",
           before_reserve=None):
     previous = admit_start(project, action.issue, force)
-    info = fresh_coder_info(tracking, project, info)
+    info = fresh_coder_info(tracking, project, info, starting=True)
     forced = previous and previous.state in IN_FLIGHT
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")

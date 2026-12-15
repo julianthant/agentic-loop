@@ -9,7 +9,6 @@ from urllib.request import Request, urlopen
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.client import GitHub
 from fleet.github.labels import update_labels
-from fleet.github.blockers import named_blockers
 from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
@@ -55,6 +54,9 @@ class TrackingClient:
     def fresh_issue(self, repo, number):
         return self._sample(repo, "issues", dict, number=number, fresh=1)
 
+    def start_issue(self, repo, number):
+        return self._sample(repo, "issues", dict, number=number, fresh=1, allow_poll=False)
+
     def fresh_comments(self, repo, number):
         return self._sample(repo, "issues", list, number=number, comments=1)
 
@@ -96,11 +98,11 @@ class TrackingClient:
         projects = self._send("GET", "projects", {})
         return next((row["task_ci_workflow"] for row in projects if row["repository"] == repo), None)
 
-    def _sample(self, repo, name, kind, **query):
-        sample = self._send("GET", name, {"repo": repo, **query})
+    def _sample(self, repo, name, kind, *, allow_poll=True, **query):
+        sample = self._send("GET", name, {"repo": repo, **query}, allow_poll=allow_poll)
         if not _fresh(sample, kind):
             sleep(SAMPLE_RETRY_WAIT)
-            sample = self._send("GET", name, {"repo": repo, **query})
+            sample = self._send("GET", name, {"repo": repo, **query}, allow_poll=allow_poll)
         if not _fresh(sample, kind):
             raise TrackingError(_refusal(name, repo, sample))
         if name == "issues" and kind is list:
@@ -149,10 +151,10 @@ class TrackingClient:
             self.active_status[repo] = (card.get("status") or {}).get("name")
         return card
 
-    def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False):
+    def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False, allow_poll=True):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,
                           data=None if body is None else json.dumps(body).encode())
-        if route == "cards" or route == "issues" and query.get("fresh"):
+        if route == "cards" or route == "issues" and query.get("fresh") and allow_poll:
             request.add_header("X-Fleet-Caller", "loop")
         if body is not None:
             request.add_header("Content-Type", "application/json")
@@ -244,12 +246,11 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     milestone = (row.get("milestone") or {}).get("title")
     links = [link for link in row.get("blocked_by") or []
              if link.get("state") == "OPEN" or row.get("blocked_by_stale")]
-    blockers = tuple(link["number"] for link in links) + (_unlinked_blockers(row) if status == "Todo" else ())
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(
         issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
-        open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
+        open_blockers=tuple(link["number"] for link in links), tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
@@ -262,28 +263,21 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     return ticket, info
 
 
-def _unlinked_blockers(row):
-    repo = _repository(row)
-    linked = {((link.get("repository") or {}).get("nameWithOwner") or repo or "").casefold(), link["number"])
-              for link in row.get("blocked_by") or ()}
-    return tuple(number for name, number in named_blockers(row.get("body"), repo)
-                 if ((name or "").casefold(), number) not in linked)
-
-
-def _repository(row):
-    match = re.fullmatch(r"https://api\.github\.com/repos/([\w.-]+/[\w.-]+)", str(row.get("repository_url") or ""))
-    return match[1] if match else None
-
-
 def issue_comments(row):
     comments = row.get("comments")
     return tuple(comments) if isinstance(comments, list) else ()
 
 
-def fresh_coder_info(tracking, project, info):
-    row = decision_issue(tracking, project.repository, info.issue)
+def fresh_coder_info(tracking, project, info, *, starting=False):
+    row = decision_issue(tracking, project.repository, info.issue, allow_poll=not starting)
     if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
         raise TrackingError("ticket is held")
+    if starting:
+        links = row.get("blocked_by")
+        if not isinstance(links, list) or row.get("blocked_by_stale"):
+            raise TrackingError("tracking has no fresh blocked-by links")
+        if open_blockers := [f"#{link['number']}" for link in links if link.get("state") == "OPEN"]:
+            raise TrackingError("ticket is blocked by " + ", ".join(open_blockers))
     return replace(info, comments=issue_comments(row))
 
 

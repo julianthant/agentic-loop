@@ -93,6 +93,14 @@ class ProjectConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "hosts.wsl.checkout"):
             self.load(EXAMPLE + table)
 
+    def test_quiet_start_accepts_only_booleans_and_release(self):
+        config = EXAMPLE + '\n[custody.window]\nhost = "laptop"\nquiet_start = '
+        for value in ("true", "false", '"release"'):
+            self.load(config + value)
+        for value in ("1", "0", '"true"', '"started"', "[]", "{}"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, r"custody\.window\.quiet_start"):
+                self.load(config + value)
+
     def test_custody_resource_needs_a_project_host(self):
         valid = self.load(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
         self.assertEqual(valid["custody"]["window"]["host"], "laptop")

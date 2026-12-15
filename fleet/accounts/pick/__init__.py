@@ -8,10 +8,11 @@ from time import time
 
 from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_SPLIT
 from fleet.store import lease_occupied
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason
+from fleet.store.accounts import (
+    HOST_TIMEOUT, READ_FAILING_AGE, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason,
+)
 
 LEASE_DEAD_AGE = 15 * 60
-READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
 DAY = 24 * 60 * 60
@@ -197,7 +198,7 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
-    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE):
+    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE) or (account.reason or "").startswith(HOST_TIMEOUT):
         return account.reason
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"

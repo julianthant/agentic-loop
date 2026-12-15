@@ -3,7 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
-from fleet.loop.decide import DEAD_AGE, Action, base_red, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, gates, landing, landing_tracking, parking, settlement
@@ -79,10 +79,11 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if base_red.waiting(state):
             pending.append(state)
             continue
-        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
+        approval_hold = state.state == "landing" and reason == approval.WAIT
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold or approval_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            condition = "landing-gate" if gate_hold else condition
+            condition = "landing-gate" if gate_hold or approval_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:

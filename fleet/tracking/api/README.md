@@ -41,7 +41,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/milestones?repo=…` | Milestone sample keyed by number |
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
-| `/api/runs?repo=…&sha=…` | Runs for a full commit SHA, keyed by ID. See [poller caching](../poller/README.md) |
+| `/api/runs?repo=…&sha=…` | Runs for a full commit SHA, keyed by ID. See [poller caching](../poller/README.md). `&fresh=1` reads GitHub again instead of reusing a cached sample |
 | `/api/jobs?repo=…&number=…` | Job list sample for the run ID's current attempt, with each job's status, conclusion and ID |
 | `/api/job-errors?repo=…&number=…` | Job log sample with up to 40 matching lines in log order, with ANSI escapes removed; `incomplete` names a log cut at 64 MiB or stopped early. Pass the job ID. |
 | `/api/ci-errors?repo=…&sha=…&cursor=…` | Every failed job of the commit's completed runs, ordered by run and job ID, with its first error lines (failure annotations, then `##[error]` lines, then test failures and other matching lines, each without repeats), at most 20 lines of 300 characters for each of 10 jobs. A short SHA resolves to the full one, whose runs are read on demand. One deadline of about 35 seconds bounds every lock wait, page and log read, and a log read stops at 64 MiB. A reply that stopped early names each reason in `incomplete` and gives `next`, an opaque cursor of run, attempt and job IDs to pass as `cursor`; unread runs stay in it and a rerun's new attempt is read again. `next` is null when every failed job was read. The reply also gives `pending` runs, and each job's `error` names an unread or cut source |

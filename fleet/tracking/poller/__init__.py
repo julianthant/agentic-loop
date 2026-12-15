@@ -236,15 +236,14 @@ class Poller:
         return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
                             fresh=lambda sample: True, keep=lambda data: data is not None)
 
-    def commit_runs(self, repository, sha, deadline, *, resume=False):
+    def commit_runs(self, repository, sha, deadline, *, resume=False, refresh=False):
         project = self._projects[repository]
         def fresh(sample):
             with project.state_lock:
                 recent = project.samples["runs"]
             return reusable_runs(sample, sha, recent, self._clock(), 0 if resume else INTERVAL)
-
-        result = self._sample(project, project.commit_samples, sha,
-                              lambda key: project.ci.commit_runs(key, deadline), deadline, fresh=fresh)
+        result = self._sample(project, project.commit_samples, sha, lambda key: project.ci.commit_runs(key, deadline),
+                              deadline, fresh=None if refresh else fresh)
         return result if result["error"] else result | {"stale": False}
 
     def artifact(self, repository, artifact_id, deadline):

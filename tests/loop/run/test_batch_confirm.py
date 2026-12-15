@@ -136,6 +136,7 @@ class BatchConfirmTest(BatchRequiredCase):
         self.serve(self.feed, *before, red)
         self.serve(self.commit, *before, red)
         poller.poll()
+        self.ticks.now += 2
         reads = []
 
         def errors(*args):

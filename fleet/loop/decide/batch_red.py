@@ -69,6 +69,20 @@ def red_runs(batch, base_branch, runs, rows):
     return list(found.values()), unresolved
 
 
+def superseded(runs, polled, head):
+    """Report a repository poll that already shows a newer state than the commit read."""
+    for row in polled:
+        if row.get("head_sha") != head:
+            continue
+        run = runs.get(row["id"])
+        if not run or (row.get("run_attempt") or 0) > (run.get("run_attempt") or 0):
+            return True
+        if (row.get("run_attempt") == run.get("run_attempt") and row.get("status") == "completed"
+                and (row["status"], row.get("conclusion")) != (run.get("status"), run.get("conclusion"))):
+            return True
+    return False
+
+
 def linked_job(row):
     found = JOB_LINK.search(row.get("link") or "")
     return int(found[1]) if found else None

@@ -1,12 +1,16 @@
 """Shared hourly budgets for all configured projects."""
 
+import errno
+import socket
 from collections import Counter, deque
 from contextvars import ContextVar
 from threading import Lock
+from urllib.error import HTTPError, URLError
 
 CARD_ORIGIN = ContextVar("card_origin", default=("card", "card_write"))
 DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
 RESERVES = {"rest": 1, "graphql": 10}
+UNCONNECTED = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL}
 
 
 class PollUnavailable(RuntimeError):
@@ -28,6 +32,14 @@ def _header_int(headers, name):
         return int(headers[name])
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def never_sent(error):
+    if isinstance(error, URLError) and not isinstance(error, HTTPError):
+        error = error.reason
+    if isinstance(error, (ConnectionRefusedError, socket.gaierror)):
+        return True
+    return isinstance(error, OSError) and error.errno in UNCONNECTED
 
 
 class Quota:
@@ -126,21 +138,27 @@ class Quota:
             if budget["retry_at"] is not None or budget["available"] < reserve:
                 raise BudgetReached(name, budget["retry_at"])
             self._in_flight[name] += reserve
-        result = None
         try:
             result = read()
-            return result
-        finally:
-            with self._lock:
-                self._in_flight[name] -= reserve
-                now = self._clock()
-                cost = self._record(name, result, now) if result is not None else reserve
-                self._calls[name].append((now, cost, source, issue, origin))
-                if issue is not None:
-                    self._issue_reads[issue] += 1
-                self._counts[name][cost] += 1
-                if cost:
-                    self._sources[name][source] += cost
+        except BaseException as error:
+            self._charge(name, reserve, source, issue, origin, None, sent=not never_sent(error))
+            raise
+        self._charge(name, reserve, source, issue, origin, result)
+        return result
+
+    def _charge(self, name, reserve, source, issue, origin, result, *, sent=True):
+        with self._lock:
+            self._in_flight[name] -= reserve
+            if not sent:
+                return
+            now = self._clock()
+            cost = self._record(name, result, now) if result is not None else reserve
+            self._calls[name].append((now, cost, source, issue, origin))
+            if issue is not None:
+                self._issue_reads[issue] += 1
+            self._counts[name][cost] += 1
+            if cost:
+                self._sources[name][source] += cost
 
     def _record(self, name, result, now):
         headers = result.headers

@@ -281,6 +281,34 @@ class BatchRedTest(BatchLandingCase):
         self.step("checking")
         self.step("tested")
 
+    def test_metadata_failure_beside_a_setup_failure_needs_a_new_pull_request_run(self):
+        batch = self.publish()
+        sample = self.batch_run(batch, 201, conclusion="failure")
+        self.tracking.workflow_runs["201"] = sample
+        self.job_rows[201] = [self.job(sample, name="PR metadata"), self.job(sample, *NO_RUNNER, name="web")]
+        self.step("checking")
+        held = self.step()
+        self.assertEqual((held["stage"], held["receipts"]["metadata_runs"]), ("checking", [201]))
+        self.assertNotIn("rerun", held["receipts"])
+        self.reruns.assert_not_called()
+        self.tracking.workflow_runs["201"] = self.batch_run(batch, 201, run_attempt=2)
+        self.step("checking")
+        held = self.step()
+        self.assertEqual(held["stage"], "checking")
+        self.assertIn("new pull request run", held["blockers"][0])
+        self.tracking.workflow_runs["202"] = self.batch_run(batch, 202)
+        self.step("checking")
+        self.step("tested")
+
+    def test_failed_job_with_a_blank_name_holds_the_ticket(self):
+        batch = self.publish()
+        for number, name in ((201, ""), (202, "  ")):
+            with self.subTest(name=name):
+                held = self.redden(batch, number, job={"name": name})
+                self.assertEqual(held["blockers"], [f"Batch run {number} attempt 1 ended with failure."])
+        state = self.store.ticket_round(REPO, 1)
+        self.assertEqual((held["stage"], state.state, state.ci_rounds), ("checking", "push", 0))
+
     def test_stale_metadata_failure_records_no_repair(self):
         held = self.redden(self.publish(), 201, job={"name": "PR metadata", "run_attempt": 2})
         self.assertEqual(held["blockers"], ["Batch run 201 attempt 1 ended with failure."])

@@ -55,6 +55,13 @@ class ClassifyTest(TestCase):
         self.assertEqual(classify(RUN, [job(SETUP, waiting, conclusion="timed_out")]), "unclear")
         self.assertEqual(classify(RUN, [job(SETUP, waiting | {"status": "in_progress"}, conclusion="timed_out")]), "check")
 
+    def test_a_job_without_a_name_never_proves_a_failure(self):
+        for name in ("", " \t", None):
+            for steps in ((SETUP, TESTS), (SETUP | {"conclusion": "failure"},)):
+                with self.subTest(name=name, steps=steps):
+                    self.assertEqual(classify(RUN, [job(*steps, name=name)]), "unclear")
+                    self.assertEqual(classify(RUN, [job(*steps), job(*steps, name=name)]), "unclear")
+
     def test_metadata_needs_a_current_failed_validation_step(self):
         metadata = job(SETUP, TESTS, name="PR metadata")
         passed = job(SETUP, name="web", conclusion="success")
@@ -63,9 +70,14 @@ class ClassifyTest(TestCase):
         self.assertEqual(classify(RUN, [checkout, passed]), "infrastructure")
         self.assertEqual(classify(RUN, [metadata, job(SETUP, TESTS)]), "check")
         for jobs in ([metadata | {"run_attempt": 2}], [metadata | {"head_sha": "b" * 40}], [metadata | {"steps": []}],
-                     [metadata, passed | {"run_attempt": 2}], [metadata, job(SETUP, name="web", conclusion="cancelled")]):
+                     [metadata, passed | {"run_attempt": 2}]):
             with self.subTest(jobs=jobs):
                 self.assertEqual(classify(RUN, jobs), "unclear")
+        no_runner = job(SETUP | {"conclusion": "failure"}, name="web")
+        for other in (no_runner, job(SETUP, name="web", conclusion="cancelled"), job(SETUP, name="web")):
+            with self.subTest(other=other):
+                self.assertEqual(classify(RUN, [metadata, other]), "metadata")
+        self.assertEqual(classify(RUN, [checkout, no_runner]), "infrastructure")
         retried = RUN | {"attempt": 2}
         self.assertEqual(classify(retried, [metadata | {"run_attempt": 2}, passed]), "metadata")
 

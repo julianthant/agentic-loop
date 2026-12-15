@@ -30,10 +30,16 @@ def preview(project, state, git):
     return base, notes
 
 
-def retry_landing(project, state, store, git):
+def retry_landing(loop, project, state, store, git, pulls, pull, sample):
     base, notes = preview(project, state, git)
+    if not notes and (sample or base == state.landing_base or landing.gate_held(loop, state)):
+        return False
+    pulls.draft(pull)
     if notes:
         store.enter_landing(state, "landing_retry", base=base, notes=notes)
+    else:
+        store.settle_landing(state, "push")
+    return True
 
 
 def route_conflict(loop, project, state):

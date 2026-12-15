@@ -237,9 +237,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     number = pull["number"]
     workflow, runs, sample = landing_tracking.landing_runs(loop, state)
     if not state.blocked and conflicting(pull) and (not sample or sample.get("status") == "completed"):
-        pulls.draft(pull)
-        conflicts.retry_landing(project, state, store, git)
-        return
+        if conflicts.retry_landing(loop, project, state, store, git, pulls, pull, sample):
+            return
     if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):
         pulls.draft(pull)
         if loop.clock() - state.updated_at >= METADATA_TIMEOUT and pulls.requires_check(rounds.METADATA_CHECK, pull):

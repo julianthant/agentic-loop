@@ -131,7 +131,6 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
-      {head?.question && <h4 className="-mb-2 text-xs font-medium text-you">Worker asks</h4>}
       {head && <Notes notes={head.notes} />}
       {head && <Warnings warnings={head.warnings} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
@@ -165,18 +164,19 @@ export function TicketButton({ m, row, note, lead }: { m: Model; row: Row; note:
   const block = !lead && head.notes.find((n) => n.tone === 'blk')
   const second = lead ?? (block ? block.lead : null)
   const asks = !!lead && head.question
+  const label = asks ? '' : note
   const warned = head.warnings.length ? `${head.warnings.length} Fleet warning${head.warnings.length === 1 ? '' : 's'}` : null
   return (
     <li>
       <Pop trigger={
-        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, second && `${asks ? 'Worker asks: ' : ''}${second}`, head.counters, warned].filter(Boolean).join(', ')}
+        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], label, second && `${asks ? 'Worker question: ' : ''}${second}`, head.counters, warned].filter(Boolean).join(', ')}
           className="grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md px-1.5 py-1.5 text-left hover:bg-accent/70 data-[state=open]:bg-accent sm:grid-cols-[16px_minmax(0,1fr)_auto] sm:items-center">
           <Mark kind={kind} className="max-sm:mt-0.5" />
           <span className="text-[13px] font-medium [overflow-wrap:anywhere] sm:truncate"><span className="font-normal text-muted-foreground">#{row.number}</span> {row.title}</span>
-          {note && <span className="col-start-2 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:col-start-auto sm:max-w-[min(40vw,11rem)] sm:truncate">{note}</span>}
+          {label && <span className="col-start-2 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:col-start-auto sm:max-w-[min(40vw,11rem)] sm:truncate">{label}</span>}
           {(second || head.counters || warned) && (
             <span className="col-start-2 col-end-[-1] grid min-w-0 gap-0.5 text-left text-xs [overflow-wrap:anywhere]">
-              {second && <span className={cn('line-clamp-2', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker asks: </span>}{second}</span>}
+              {second && <span className={cn('line-clamp-2', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker question: </span>}{second}</span>}
               {head.counters && <span className="text-muted-foreground">{head.counters}</span>}
               {head.warnings.length > 0 && <span className="line-clamp-1 text-muted-foreground"><span className="font-medium text-you">Fleet warning: </span>{head.warnings[0]}{moreWarnings(head.warnings)}</span>}
             </span>

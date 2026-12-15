@@ -157,7 +157,7 @@ uses `gh` to create the Task issue in that milestone, attach it to its parent, l
 then add its board card in Todo, so a failed link leaves the card out of Todo. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
 line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
-already shows.
+already shows. `fleet ticket --audit` reports missing fields and broken links without changing anything. See [ticket briefs and the audit](docs/tickets.md).
 
 ## Orchestrator controls
 

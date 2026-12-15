@@ -209,7 +209,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 if owned:
                     if round_state or leases:
                         store.attempt_cleanup(number, ticket.tier, now)
-                    forget_absent(store, project, number, pulls, tracking, orcas, down(), log, kept)
+                    forget_absent(store, project, row, pulls, tracking, orcas, down(), log, kept)
                     if kept:
                         reasons[key] = kept
                     else:

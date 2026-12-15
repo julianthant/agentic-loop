@@ -30,7 +30,57 @@ def clean_owned(project, issue, pull, orcas, down, *, act, reasons=None):
     return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act, reasons=reasons)
 
 
-def clean_abandoned(project, issue, heads, orcas, down, *, act):
+def not_planned(ticket):
+    return (ticket.get("state_reason") or ticket.get("stateReason") or "").lower() == "not_planned"
+
+
+def branch_head(project, row, orcas, heads):
+    if row.kind == "remote_branch":
+        return heads.get(row.identity)
+    if row.host not in orcas:
+        raise OrcaError(f"host {row.host} is unavailable")
+    orca = orcas[row.host]
+    if row.kind == "local_branch":
+        return local_head(project, orca, row)
+    try:
+        worktree = orca.call("worktree", "show", "--worktree", f"path:{row.identity}").get("worktree") or {}
+    except OrcaError as error:
+        if error.code == "selector_not_found":
+            return None
+        raise
+    if (worktree.get("branch") or "").removeprefix("refs/heads/") != row.detail:
+        raise OrcaError("worktree no longer matches the owned branch")
+    return worktree.get("head") or ""
+
+
+def unlanded(project, row, orcas, head):
+    if not COMMIT.fullmatch(head):
+        raise GitHubError("cannot verify branch head")
+    orca = None if row.kind == "remote_branch" else orcas[row.host]
+    code, count = host_git(project, orca, row.host, "rev-list", "--count", f"refs/heads/{project.base_branch}..{head}", "--")
+    if code or not count.strip().isdigit():
+        raise GitHubError(f"cannot count commits outside {project.base_branch}")
+    return int(count)
+
+
+def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=False):
+    if check_unlanded:
+        with open_project(project.database) as store:
+            rows = store.owned(issue)
+        retained = {}
+        for row in rows:
+            if row.kind not in ("worktree", "local_branch", "remote_branch"):
+                continue
+            name = row.detail if row.kind == "worktree" else row.identity
+            try:
+                head = branch_head(project, row, orcas, heads)
+                if head is not None and (count := unlanded(project, row, orcas, head)):
+                    retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
+            except (GitHubError, OrcaError, OSError) as error:
+                retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
+        if retained:
+            return list(retained.values())
+
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
         return name, heads.get(name)
@@ -43,6 +93,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
         results, blocked = [], {}
+
         def retain(row, reason):
             if reasons is not None:
                 reasons[row] = reason

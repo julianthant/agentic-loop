@@ -1,6 +1,6 @@
 """Read-only probes for a closed ticket without a merge receipt."""
 
-from fleet.finish.owned import local_head
+from fleet.finish.owned import branch_head, not_planned, unlanded
 from fleet.github.client import GitHubError
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
@@ -18,23 +18,8 @@ def label(item):
     return f"{item.kind} {name}"
 
 
-def absent(project, item, orcas):
-    orca = orcas[item.host]
-    if item.kind == "local_branch":
-        return local_head(project, orca, item) is None
-    if item.kind == "terminal":
-        return not orca.terminal_alive(item.identity)
-    if item.kind == "worktree":
-        try:
-            orca.call("worktree", "show", "--worktree", f"path:{item.identity}")
-        except OrcaError as error:
-            if error.code == "selector_not_found":
-                return True
-            raise
-    return False
-
-
-def forget_absent(store, project, number, pulls, tracking, orcas, down, log, kept):
+def forget_absent(store, project, ticket, pulls, tracking, orcas, down, log, kept):
+    number = ticket["number"]
     repo = project.repository
     closed = {str(pull["number"]) for pull in pulls if finished(pull)}
     heads = None
@@ -44,15 +29,18 @@ def forget_absent(store, project, number, pulls, tracking, orcas, down, log, kep
             if item.kind == "pr":
                 reason = "pull request closure unconfirmed"
                 gone = item.identity in closed
-            elif item.kind == "remote_branch":
-                if heads is None:
-                    heads = tracking.heads(repo)
-                gone = item.identity not in heads
-            elif item.host in down or item.host not in orcas:
+            elif item.kind != "remote_branch" and (item.host in down or item.host not in orcas):
                 gone = False
                 reason = f"host {item.host} is unavailable"
+            elif item.kind in ("worktree", "local_branch", "remote_branch"):
+                if item.kind == "remote_branch" and heads is None:
+                    heads = tracking.heads(repo)
+                head = branch_head(project, item, orcas, heads)
+                gone = head is None
+                if not gone and not_planned(ticket) and unlanded(project, item, orcas, head):
+                    continue
             else:
-                gone = absent(project, item, orcas)
+                gone = item.kind == "terminal" and not orcas[item.host].terminal_alive(item.identity)
         except (GitHubError, OSError, OrcaError, TrackingError) as error:
             kept[item] = str(error)
             log(f"fleet loop: {repo}#{number}: cannot verify {item.kind}: {error}")

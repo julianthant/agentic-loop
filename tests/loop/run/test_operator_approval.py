@@ -42,3 +42,25 @@ class OperatorApprovalTest(LandingCase):
 
     def test_base_only_changes_do_not_require_approval(self):
         self.assert_lands(self.green_landing("shared.txt"))
+
+    def test_approval_carries_across_base_merge_and_unrelated_task_edits(self):
+        (self.worktree / "ci").mkdir()
+        approved = self.commit_file("ci/check", "run checks\n")
+        self.reviewed = self.commit_file("task.txt", "later edit\n")
+        self.command("push", "origin", "HEAD")
+        head = self.green_landing("ci/")
+        self.assertNotEqual(head, self.reviewed)
+        self.comments.append({"author_association": "MEMBER",
+                              "body": f"Ruling: workflow diff approved at `{approved[:10]}`."})
+        self.assert_lands(head)
+
+    def test_one_extra_space_invalidates_the_previous_approval(self):
+        approved = self.reviewed
+        self.reviewed = self.commit_file("task.txt", "reviewed task \n")
+        self.command("push", "origin", "HEAD")
+        self.green_landing()
+        self.comments.append({"author_association": "OWNER", "body": f"Ruling: operator approved {approved}."})
+        self.check()
+        self.assertEqual(self.ticket().blocked, "waiting: operator approval")
+        self.assertTrue(self.pr["isDraft"])
+        self.assertEqual([call.args[0][1] for call in self.gh.call_args_list], ["checks"])

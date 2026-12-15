@@ -6,6 +6,11 @@ def branch_name(prefix, batch):
     return f"{prefix}{batch['generation']}-{sha256(batch['request'].encode()).hexdigest()[:12]}"
 
 
+def drifted(batch, base_branch, config):
+    branches = {base_branch, config.get("base_branch"), *(member["base_branch"] for member in batch["members"])}
+    return len(branches) != 1 or batch["workflow"] != config.get("landing_batch_workflow")
+
+
 def describe(batch):
     members = batch["members"]
     title = f"Landing batch {batch['generation']}: " + ", ".join(f"#{member['issue']}" for member in members)
@@ -32,7 +37,9 @@ def pull_problem(pulls, batch, base_branch):
     return None
 
 
-def select_run(runs, batch, base_branch, workflow):
+def select_run(runs, batch, base_branch):
+    workflow = batch["workflow"]
+
     def repository(run, key):
         return ((run.get(key) or {}).get("full_name") or "").casefold() == batch["repository"].casefold()
 

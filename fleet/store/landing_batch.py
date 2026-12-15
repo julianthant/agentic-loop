@@ -33,7 +33,7 @@ class LandingBatches:
         return unpack(self._connection.execute(
             "SELECT * FROM landing_batches WHERE generation = ?", (generation,)).fetchone())
 
-    def start_batch(self, repository, base, members, request):
+    def start_batch(self, repository, base, members, request, workflow=None):
         if (not isinstance(repository, str) or not repository.strip() or not isinstance(request, str)
                 or not request.strip() or not isinstance(base, str) or not COMMIT.fullmatch(base)
                 or not isinstance(members, list) or not members):
@@ -45,7 +45,7 @@ class LandingBatches:
                     or not COMMIT.fullmatch(member["head"])):
                 raise ValueError("each member needs a distinct issue and pinned head")
             seen.add(member["issue"])
-        snapshot = encode(dict(repository=repository, base=base, members=members))
+        snapshot = encode(dict(repository=repository, base=base, members=members, workflow=workflow))
         db = self._connection
         with self._transaction(immediate=True):
             prior = db.execute("SELECT generation, snapshot FROM landing_batches WHERE request = ?", (request,)).fetchone()

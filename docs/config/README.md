@@ -189,6 +189,10 @@ landing stays serial even with both batch keys set. Without them it does nothing
 | `published` | Open one draft PR into `base_branch`. Its body has no closing keywords. |
 | `checking` | Save the newest run of `landing_batch_workflow`, then move to `tested` once that saved attempt succeeds. |
 
+The cut pins the base branch and `landing_batch_workflow`. If either setting changes while a
+batch is active, the batch holds with its saved PR and run until the setting is restored.
+Fleet opens the PR only while the remote batch branch still points at `built_head`.
+
 A run counts only when its repository, PR, base, branch, head, `pull_request` event and
 workflow all match. The step never merges or turns on auto-merge.
 

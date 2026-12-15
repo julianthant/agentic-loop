@@ -4,7 +4,7 @@ from fleet.github.batch import build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import ensure_commit
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_run import branch_name, describe, identity, order, pull_problem, select_run
+from fleet.loop.decide.batch_run import branch_name, describe, drifted, identity, order, pull_problem, select_run
 from fleet.loop.run import metadata
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates
 from fleet.loop.run.settlement import fresh_head
@@ -19,20 +19,23 @@ def advance(loop, project):
     with open_project(project.database) as store:
         batch = store.landing_batch()
         if not batch:
-            cut(loop, project, store)
+            cut(loop, project, store, config)
         elif batch["repository"] == project.repository and (step := STEPS.get(batch["stage"])):
             try:
+                if drifted(batch, project.base_branch, config):
+                    return block(store, batch, "The configured base branch or batch workflow changed after the cut.")
                 step(loop, project, store, batch, config)
             except UNAVAILABLE:
                 block(store, batch, f"Evidence for the {batch['stage']} batch is unavailable.")
 
 
-def cut(loop, project, store):
+def cut(loop, project, store, config):
     if any(held for *_, held in store.landing_slot()):
         return
     base = fresh_head(project.repository, project.base_branch)
     if members := candidates(loop, project, store, base):
-        store.start_batch(project.repository, base, members, uuid4().hex)
+        store.start_batch(project.repository, base, members, uuid4().hex,
+                          workflow=config["landing_batch_workflow"])
 
 
 def block(store, batch, *reasons):
@@ -107,8 +110,10 @@ def open_pull(loop, project, store, batch, config):
 
     def read():
         found = pulls.history()
-        problem = pull_problem(found, batch, project.base_branch) if found else None
-        return identity(found[0]) if found else None, problem
+        if found:
+            return identity(found[0]), pull_problem(found, batch, project.base_branch)
+        moved = remote_batch_head(project.root, batch["branch"]) != batch["built_head"]
+        return None, "The remote batch branch moved or is missing." if moved else None
 
     write_once(project, store, batch, {"open": batch["branch"]}, read, lambda: pulls.create(*describe(batch)),
                lambda found: dict(stage="checking", pull=found,
@@ -120,7 +125,7 @@ def watch(loop, project, store, batch, config):
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
     runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
-    sample = select_run(runs, batch, project.base_branch, config["landing_batch_workflow"])
+    sample = select_run(runs, batch, project.base_branch)
     recorded = batch["run"]
     if recorded and (not sample or order(sample) < order(recorded)):
         block(store, batch, "Tracking does not show the recorded batch run attempt.")

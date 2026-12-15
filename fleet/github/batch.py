@@ -182,3 +182,13 @@ def verified_merge(root, batch, sha, tip):
 
 def contains_member(root, head, sha):
     return git(root, *PINNED, "merge-base", "--is-ancestor", head, sha)[0] == 0
+
+
+def proof_paths(root, base, head, extras):
+    def changed(*specs):
+        output = _checked(root, "diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", base, head, "--", *specs)
+        if output and not output.endswith("\0"):
+            raise GitHubError("incomplete batch path list")
+        return output.split("\0")[:-1]
+
+    return changed(), {name: changed(*(f":(glob){spec}" for spec in specs)) for name, specs in extras.items()}

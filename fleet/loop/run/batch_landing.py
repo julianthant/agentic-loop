@@ -7,12 +7,14 @@ from fleet.github.checkout import ensure_commit
 from fleet.github.client import GitHub
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_red import classify, halves, red_notes, red_runs, same_rows, superseded, unproven
+from fleet.loop.decide.batch_proofs import next_proof
+from fleet.loop.decide.batch_red import halves, red_notes, red_runs, same_rows, superseded, unproven
 from fleet.loop.decide.batch_run import (branch_name, coder_notes, conflict_evidence, conflict_reason, describe, drifted,
                                          identity, label, order, proofs_pass, pull_problem, select_run, split_conflicts)
 from fleet.loop.escalation import RED
-from fleet.loop.run import batch_settle, landing_tracking, metadata, rounds
+from fleet.loop.run import batch_proofs, batch_settle, landing_tracking, metadata, rounds
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
+from fleet.loop.run.batch_evidence import ended, read_jobs, read_runs, required_rows
 from fleet.loop.run.batch_halves import proceed
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
@@ -179,8 +181,13 @@ def watch(loop, project, store, batch, config):
     found = pulls.history()
     if problem := pull_problem(found, batch, project.base_branch) if found else "The batch pull request is not listed.":
         return block(store, batch, problem)
-    runs = loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()
+    read = loop.tracking.fresh_runs if batch["checks"] else loop.tracking.commit_runs
+    runs = read(batch["repository"], batch["built_head"]).values()
     sample = select_run(runs, batch, project.base_branch)
+    red = sample and sample["status"] == "completed" and sample["conclusion"] != "success"
+    proofs = "waiting" if red else batch_proofs.step(loop, project, store, batch, config, runs, guard)
+    if proofs == "acted":
+        return
     recorded = batch["run"]
     if recorded and (not sample or order(sample) < order(recorded)):
         block(store, batch, "Tracking does not show the recorded batch run attempt.")
@@ -190,29 +197,12 @@ def watch(loop, project, store, batch, config):
         block(store, batch)
     elif sample["id"] in batch["receipts"].get("metadata_runs", []):
         block(store, batch, METADATA_WAIT)
-    elif sample["conclusion"] == "success":
+    elif sample["conclusion"] == "success" and proofs == "passed":
         store.update_batch(batch, stage="tested", blockers=[])
+    elif sample["conclusion"] == "success":
+        block(store, batch)
     else:
         resolve(loop, project, store, batch, config, pulls, found[0], [sample])
-
-
-def ended(sample):
-    return f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}."
-
-
-def read_jobs(loop, batch, samples):
-    jobs = {sample["id"]: loop.tracking.jobs(batch["repository"], sample["id"]) for sample in samples}
-    found = {sample["id"]: classify(sample, jobs[sample["id"]], rounds.METADATA_CHECK) for sample in samples}
-    return jobs, found, [ended(sample) for sample in samples if found[sample["id"]] == "unclear"]
-
-
-def read_runs(loop, batch):
-    return {run["id"]: run for run in loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()}
-
-
-def required_rows(pulls, pull):
-    pending, rows = pulls.required_checks(pull)
-    return pending, [dict(row, id=metadata.run_id(row)) for row in rows]
 
 
 def confirmed(loop, project, store, batch, pulls, pull, rows, samples):
@@ -370,15 +360,24 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     repo, head = batch["repository"], batch["built_head"]
     pending, rows = pulls.required_checks(pull)
     contexts = pulls.required_contexts(pull)
-    runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
+    try:
+        runs = {run["id"]: run for run in loop.tracking.fresh_runs(repo, head).values()}
+    except UNAVAILABLE:
+        return store.update_batch(batch, stage="tested", blockers=["Final batch proof unavailable."])
     sample = select_run(runs.values(), batch, project.base_branch)
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
+    selected = batch_proofs.selection(project, batch, config)
+    kind, *reason = ("blocked", batch_proofs.INCOMPLETE) if selected is None else next_proof(
+        batch, project.base_branch, selected, runs.values())
+    if kind in ("dispatch", "pin"):
+        return store.update_batch(batch, stage="checking", blockers=[])
+    if kind != "passed":
+        return store.update_batch(batch, stage="tested", blockers=reason or ["An extra proof is still running."])
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
     if {row["id"] for row in rows} & set(batch["receipts"].get("metadata_runs", [])):
         return block(store, batch, METADATA_WAIT)
-    if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows,
-                                  config.get("landing_batch_extra_workflows", [])):
+    if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows, selected):
         return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])
     if (pulls.history() != [pull] or any(fresh_head(repo, m["branch"]) != m["head"] for m in batch["members"])
             or metadata.configuration(project) != config):

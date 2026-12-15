@@ -212,3 +212,21 @@ class FreshBudgetTest(TestCase):
         })
         self.now += 3600
         self.assertEqual(points(), {})
+
+    def test_rate_limited_mutation_reports_reset_without_replaying_the_write(self):
+        from fleet.github.cards import CardWriter
+        from fleet.loop.run.inputs import TrackingError
+
+        attempts = []
+
+        def limited(query, variables):
+            attempts.append(variables)
+            return Response(200, {"x-ratelimit-reset": "1800000000"},
+                            {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})
+
+        poller = self.tracking.poller
+        poller.poll(self.repo)
+        self.tracking.card_writer = CardWriter(poller.card_field, limited)
+        with self.assertRaisesRegex(TrackingError, "rate limit.*retry_at=1800000000"):
+            TrackingClient(self.url).write_card(self.repo, 7, "stage", "Coding")
+        self.assertEqual(len(attempts), 1)

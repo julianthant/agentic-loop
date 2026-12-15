@@ -9,11 +9,18 @@ from fleet.store.authors import COMMIT
 
 
 @dataclass(frozen=True)
+class Conflict:
+    head: str
+    against: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Batch:
     head: str | None
     branch: str | None
     included: tuple[str, ...]
-    conflicts: tuple
+    conflicts: tuple[Conflict, ...]
 
 
 def _checked(root, *args, env=None):
@@ -21,6 +28,18 @@ def _checked(root, *args, env=None):
     if code:
         raise GitHubError(f"git {args[0]} failed: {output}")
     return output
+
+
+def _preview(checkout, env, left, right):
+    code, output = git(checkout, *PINNED, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                       "-z", left, right, extra_env=env)
+    tree, *paths = output.removesuffix("\0").split("\0")
+    if COMMIT.fullmatch(tree) and output.endswith("\0"):
+        if code == 0 and not paths:
+            return tree, ()
+        if code == 1 and paths and all(paths):
+            return tree, tuple(dict.fromkeys(paths))
+    raise GitHubError("could not preview the batch merge")
 
 
 def build_batch(root, base, members):
@@ -36,8 +55,17 @@ def build_batch(root, base, members):
         run("checkout", "--detach", base)
         current = base
         included = []
+        conflicts = []
         for member in members:
-            tree = run("merge-tree", "--write-tree", current, member)
+            tree, paths = _preview(checkout, env, base, member)
+            if paths:
+                conflicts.append(Conflict(member, "base", paths))
+                continue
+            if current != base:
+                tree, paths = _preview(checkout, env, current, member)
+                if paths:
+                    conflicts.append(Conflict(member, "member", paths))
+                    continue
             # Pin both timestamps so retries yield the same commit even across processes.
             date = run("show", "-s", "--format=%cI", member)
             env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
@@ -51,9 +79,9 @@ def build_batch(root, base, members):
             included.append(member)
             current = head
     if not included:
-        return Batch(None, None, (), ())
+        return Batch(None, None, (), tuple(conflicts))
     branch = f"landing/{current}"
     ref = f"refs/heads/{branch}"
     if _checked(root, "for-each-ref", "--format=%(objectname)", ref) != current:
         _checked(root, "update-ref", "--no-deref", ref, current, "0" * 40)
-    return Batch(current, branch, tuple(included), ())
+    return Batch(current, branch, tuple(included), tuple(conflicts))

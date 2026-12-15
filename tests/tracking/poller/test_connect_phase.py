@@ -18,11 +18,12 @@ READS = (
 )
 
 
-def connected_then(error):
+def connected_then(error, socks):
     def connect(connection):
         sock = MagicMock()
         sock.makefile.return_value.readline.side_effect = error
         connection.sock = sock
+        socks.append(sock)
     return connect
 
 
@@ -60,11 +61,11 @@ class ConnectPhaseTest(unittest.TestCase):
     def test_a_failure_reading_the_status_line_after_sending_is_charged(self, connect):
         for error in (OSError(errno.ENETDOWN, "Network is down"),
                       ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")):
-            connect.side_effect = connected_then(error)
+            socks = []
+            connect.side_effect = connected_then(error, socks)
             for name, points, read in READS:
                 with self.subTest(error=repr(error), name=name):
                     charged, raised = self.read(name, read)
                     self.assertIs(raised, error)
                     self.assertEqual(charged, points)
-                    sock = connect.call_args.args[0].sock
-                    self.assertTrue(sock.sendall.called)
+                    self.assertTrue(socks[-1].sendall.called)

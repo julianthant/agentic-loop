@@ -170,7 +170,7 @@ class TrackingClient:
 
 def _transient(error):
     if isinstance(error, HTTPError):
-        return 500 <= error.code < 600
+        return 500 <= error.code < 600 and "polling budget reached" not in str(error)
     if isinstance(error, URLError):
         error = error.reason
     return isinstance(error, TimeoutError)

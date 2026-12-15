@@ -153,7 +153,13 @@ and reconcile the saved receipts before retrying. Completed generations remain a
 
 ### Batch member admission
 
-Landing remains serial by default. The batch caller uses `batch_admission.candidates` to
+Landing remains serial by default. Before selecting candidates, the batch caller must
+create or adopt each task PR, record Fleet ownership and sync its title and body from
+`pr-body.md` with the issue closing line. A first `push` round alone cannot qualify.
+Batch admission also requires an explicit `Gate:` line. Use `Gate: none` when there is
+no gate. Serial landing still treats an omitted line as no gate.
+
+The batch caller uses `batch_admission.candidates` to
 select owned task PRs in readiness order and passes those records unchanged to
 `store.start_batch`. A candidate still needs admission under the slot before assembly.
 Run `batch_admission.admit` off the loop thread with the current record for both passes.

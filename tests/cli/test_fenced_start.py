@@ -18,6 +18,7 @@ class FencedStartTest(ControlsCase):
     def setUp(self):
         super().setUp()
         self.tracking.rows = [row(7)]
+        self.allow_successor()
         self.enterContext(patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}))
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [self.old] = self.leases()
@@ -31,15 +32,14 @@ class FencedStartTest(ControlsCase):
     def restart(self):
         return self.fleet("restart", "7")
 
-    def queue_failure_at_the_stop(self):
-        stop = self.orca.stop_worker
+    def fail_during_preparation(self, target):
+        def fail(*args):
+            self.assertEqual(self.live_workers(), [])
+            error = OrcaError("start_worker failed")
+            error.refused = True
+            raise error
 
-        def stop_then_fail(dispatch, *, terminal=None):
-            stopped = stop(dispatch, terminal=terminal)
-            self.orca.fail_next("start_worker")
-            return stopped
-
-        return patch.object(self.orca, "stop_worker", side_effect=stop_then_fail)
+        return patch(target, side_effect=fail)
 
     def refuse_after_the_reservation(self):
         def refuse(**fields):
@@ -101,10 +101,10 @@ class FencedStartTest(ControlsCase):
         self.assertEqual(self.leases()[0].session.dispatch, successor["dispatchId"])
 
     def test_a_handoff_start_that_fails_after_the_stop_is_restarted_by_the_loop(self):
-        self.check_loop_restarts(self.handoff, self.queue_failure_at_the_stop)
+        self.check_loop_restarts(self.handoff, lambda: self.fail_during_preparation("fleet.cli.handoff.worktree_head"))
 
     def test_a_restart_start_that_fails_after_the_stop_is_restarted_by_the_loop(self):
-        self.check_loop_restarts(self.restart, self.queue_failure_at_the_stop)
+        self.check_loop_restarts(self.restart, lambda: self.fail_during_preparation("fleet.loop.run.actions.worktree_head"))
 
     def test_a_handoff_start_refused_after_its_reservation_is_restarted_by_the_loop(self):
         self.check_loop_restarts(self.handoff, self.refuse_after_the_reservation)

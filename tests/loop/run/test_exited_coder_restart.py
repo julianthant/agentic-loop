@@ -55,14 +55,14 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         self.assertEqual(worker["state"], "ready")
 
-    def test_worktree_failure_after_stopping_a_full_seat_allows_the_next_restart(self):
+    def test_worktree_failure_retrying_a_full_seat_leaves_the_incumbent_running(self):
         self.open_lease(age=16 * 60)
         with (patch.object(self.accounts, "admit", return_value=(None, "no free sessions")) as admit,
               patch.object(self.orca, "ensure_worktree", side_effect=["/worktree", OrcaError("setup failed")]) as ensure):
             self.check()
         admit.assert_called_once()
         self.assertEqual(ensure.call_count, 2)
-        self.assertEqual(self.orca.harness["ctx_old_1"]["worker"]["state"], "stopped")
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
         self.assertEqual(self.orca.workers, [])
         states = self.restarts(self.check())
         with open_project(self.project.database) as store:
@@ -71,10 +71,40 @@ class ExitedCoderRestartTest(LoopCase):
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
 
+    def test_repeated_full_seat_refusals_show_one_loop_decision_without_stopping(self):
+        self.open_lease(age=16 * 60)
+        with patch.object(self.accounts, "admit", return_value=(None, "no free sessions")):
+            self.check()
+            self.check()
+            [flag] = self.check()["decisions"]
+        self.assertEqual(flag["issue"], 1)
+        self.assertIn("no free sessions", flag["reason"])
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
+        self.assertEqual(self.orca.workers, [])
+
+    def test_post_fence_refusal_surfaces_once_and_the_loop_restarts_one_coder(self):
+        self.open_lease(age=16 * 60)
+
+        def refuse(**fields):
+            fields["before_start"]()
+            self.assertEqual(self.orca.harness["ctx_old_1"]["worker"]["state"], "stopped")
+            error = OrcaError("successor refused")
+            error.refused = True
+            raise error
+
+        with patch.object(self.orca, "start_worker", refuse):
+            self.check()
+        self.assertTrue(self.leases()[0].exited)
+        [flag] = self.check()["decisions"]
+        self.assertEqual(flag["issue"], 1)
+        self.assertIn("successor refused", flag["reason"])
+        [worker] = self.orca.workers
+        self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+        self.assertEqual(self.check()["decisions"], [])
+
     def test_the_loop_reports_a_coder_it_stopped_without_starting_a_successor(self):
         self.open_lease(age=16 * 60)
-        with (patch.object(self.accounts, "admit", return_value=(None, "no free sessions")),
-              patch.object(self.orca, "ensure_worktree", side_effect=["/worktree", OrcaError("setup failed")])):
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=OrcaError("setup failed")):
             self.check()
         self.assertTrue(self.leases()[0].exited)
         [failure] = [action for action in self.check()["actions"]

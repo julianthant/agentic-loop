@@ -31,6 +31,7 @@ class RecoveryCommandsTest(ControlsCase):
         self.assertNotEqual(os.environ.get("FLEET_DISPATCH_ID"), "stale")
 
     def test_explicit_start_handoff_and_release_do_not_export_a_stale_binding(self):
+        self.allow_successor()
         self.retained_binding()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [old] = self.leases()

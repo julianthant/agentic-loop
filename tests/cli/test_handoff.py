@@ -18,6 +18,7 @@ SOL, OPUS = controls.SOL, controls.OPUS
 
 class HandoffTest(unittest.TestCase):
     setUp = controls.ControlsTest.setUp
+    allow_successor = controls.ControlsTest.allow_successor
     orca_at = controls.ControlsTest.orca_at
     read_usage = controls.ControlsTest.read_usage
     fleet = controls.ControlsTest.fleet
@@ -36,6 +37,7 @@ class HandoffTest(unittest.TestCase):
         return lease
 
     def test_coder_handoff_keeps_the_lease_row_and_moves_it_to_the_new_session(self):
+        self.allow_successor()
         before = self.coder()
         code, out, err = self.handoff()
         self.assertEqual((code, err), (0, ""))
@@ -118,6 +120,7 @@ class HandoffTest(unittest.TestCase):
             self.assertIsNone(coder_sessions(store, 7)[0]["base"])
 
     def test_a_restart_stops_the_incumbent_before_it_samples_the_successors_head(self):
+        self.allow_successor()
         with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
             first = self.coder()
         start = self.orca.start_worker
@@ -161,6 +164,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual((len(self.live_workers()), self.leases()[0].session), (1, first.session))
 
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
+        self.allow_successor()
         config = self.config / "config.toml"
         config.write_text(config.read_text(encoding="utf-8").replace(
             'orca_route = ["codex", "claude"]', 'orca_route = ["claude"]'), encoding="utf-8")

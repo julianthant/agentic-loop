@@ -118,6 +118,10 @@ class ControlsCase(unittest.TestCase):
         orca.coordinator = target.get("coordinator")
         return orca
 
+    def allow_successor(self):
+        config = self.config / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace("sessions = 1", "sessions = 2"), encoding="utf-8")
+
     def add_remote_host(self):
         with (self.config / "config.toml").open("a", encoding="utf-8") as config:
             config.write('\n[hosts.pc]\nenvironment = "Paired PC"\n'

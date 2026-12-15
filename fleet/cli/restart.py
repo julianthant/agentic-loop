@@ -1,9 +1,9 @@
-from fleet.cli.start import Refused, add_common, coder_lease, find_ticket, pick
+from fleet.cli.start import Refused, Waiting, add_common, coder_lease, find_ticket, pick
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.custody import recover_idle_replacement, restart_request_key
-from fleet.loop.run.restart import restart as replace_coder
+from fleet.loop.run.restart import restart as replace_coder, seat_refused
 from fleet.store import open_project
 from fleet.store.events import by_hand
 
@@ -26,8 +26,12 @@ def restart(c, number, *, override=None):
     request = restart_request_key(c.accounts, c.project, action, lease)
     with open_project(c.project.database) as store:
         override = override or store.reroute_route(lease.session.dispatch)
-    seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
-                                                           replacing=(number, "coder"))
+    try:
+        seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
+                                                               replacing=(number, "coder"))
+    except Waiting as error:
+        seat_refused(c.accounts, lease, error)
+        raise
     session = replace_coder(c.orca(seat.host), old_orca, c.accounts, c.project, info, seat, action, lease,
                             tracking=c.tracking, run=require_run(c.accounts), machine=c.machine,
                             log=by_hand("restarted"))

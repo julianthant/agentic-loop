@@ -55,6 +55,22 @@ class ClassifyTest(TestCase):
         self.assertEqual(classify(RUN, [job(SETUP, waiting, conclusion="timed_out")]), "unclear")
         self.assertEqual(classify(RUN, [job(SETUP, waiting | {"status": "in_progress"}, conclusion="timed_out")]), "check")
 
+    def test_one_unclear_failed_job_holds_every_other_failure(self):
+        unclear = job(SETUP, name="web")
+        setup = job(SETUP | {"conclusion": "failure"})
+        for other in (job(SETUP, TESTS), setup, job(SETUP, TESTS, name="PR metadata")):
+            for missing in (unclear, unclear | {"steps": []}, unclear | {"conclusion": None}, unclear | {"conclusion": "stale"}):
+                with self.subTest(other=other, missing=missing):
+                    self.assertEqual(classify(RUN, [other, missing]), "unclear")
+
+    def test_infrastructure_needs_a_completed_failed_setup_step(self):
+        checkout = {"name": "Run actions/checkout@v7", "conclusion": "failure"}
+        self.assertEqual(classify(RUN, [job(SETUP, checkout | {"status": "completed"})]), "infrastructure")
+        for status in ({}, {"status": None}, {"status": "queued"}, {"status": "in_progress"}):
+            with self.subTest(status=status):
+                self.assertEqual(classify(RUN, [job(SETUP, checkout | status)]), "unclear")
+                self.assertEqual(classify(RUN, [job(SETUP, checkout | status, TESTS)]), "unclear")
+
     def test_a_job_without_a_name_never_proves_a_failure(self):
         for name in ("", " \t", None):
             for steps in ((SETUP, TESTS), (SETUP | {"conclusion": "failure"},)):
@@ -74,7 +90,7 @@ class ClassifyTest(TestCase):
             with self.subTest(jobs=jobs):
                 self.assertEqual(classify(RUN, jobs), "unclear")
         no_runner = job(SETUP | {"conclusion": "failure"}, name="web")
-        for other in (no_runner, job(SETUP, name="web", conclusion="cancelled"), job(SETUP, name="web")):
+        for other in (no_runner, job(SETUP, name="web", conclusion="cancelled")):
             with self.subTest(other=other):
                 self.assertEqual(classify(RUN, [metadata, other]), "metadata")
         self.assertEqual(classify(RUN, [checkout, no_runner]), "infrastructure")

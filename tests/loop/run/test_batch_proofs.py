@@ -128,10 +128,15 @@ class BatchProofTest(BatchProofCase):
     def test_workflow_without_a_real_dispatch_trigger_reserves_nothing_until_corrected(self):
         batch = self.reach("checking")
         self.runs(self.batch_run(batch))
-        self.workflow_text = "run-name: ${{ inputs.fleet_batch }}\non: push  # workflow_dispatch fleet_batch\n"
-        held = self.step()
-        self.assertEqual((held["checks"], held["blockers"]),
-                         ({}, ["Extra proof package.yml is not dispatchable from the default branch."]))
+        for text in ("run-name: ${{ inputs.fleet_batch }}\non: push  # workflow_dispatch fleet_batch\n",
+                     READY.replace("${{ inputs.fleet_batch }}", "inputs.fleet_batch"),
+                     READY.replace("${{ inputs.fleet_batch }}", "${{ inputs.fleet_batch_suffix }}"),
+                     READY.replace("        required: true\n", "        required: true\n      label:\n        required: true\n")):
+            with self.subTest(text=text):
+                self.workflow_text = text
+                held = self.step()
+                self.assertEqual((held["checks"], held["blockers"]),
+                                 ({}, ["Extra proof package.yml is not dispatchable from the default branch."]))
         self.workflow_text = None
         self.assertEqual(self.step()["blockers"], ["Evidence for the checking batch is unavailable."])
         self.assertEqual(self.dispatches, [])

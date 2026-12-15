@@ -294,6 +294,19 @@ class ProofPathsTest(TestCase):
         head = self.change("mv", "notes.txt", "other.txt")
         self.assertEqual(proof_paths(self.root, self.base, head, extras)[1], {"package.yml": [], "docs.yml": []})
 
+    def test_a_changed_gitlink_selects_its_proof_even_when_the_repository_ignores_submodules(self):
+        self.git("config", "diff.ignoreSubmodules", "all")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},packages/vendor")
+        self.git("commit", "-m", "add gitlink")
+        base = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--cacheinfo", f"160000,{'2' * 40},packages/vendor")
+        (self.root / "notes.txt").write_text("edited\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "-m", "move gitlink and edit notes")
+        changed, matches = proof_paths(self.root, base, self.git("rev-parse", "HEAD"), {"package.yml": ["packages/**"]})
+        self.assertEqual(sorted(changed), ["notes.txt", "packages/vendor"])
+        self.assertEqual(matches, {"package.yml": ["packages/vendor"]})
+
     def test_unreadable_commits_fail_closed(self):
         with self.assertRaises(GitHubError):
             proof_paths(self.root, self.base, "f" * 40, {"package.yml": ["packages/**"]})

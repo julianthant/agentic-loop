@@ -44,6 +44,22 @@ class DispatchReadyTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(dispatch_ready(text))
 
+    def test_definitions_that_cannot_return_the_sent_key_are_rejected(self):
+        self.assertTrue(dispatch_ready(READY.replace("${{ inputs.fleet_batch }}", "${{inputs.fleet_batch}}")))
+        self.assertTrue(dispatch_ready(READY.replace("        required: true\n", "        required: true\n"
+                                                     "      label:\n        required: true\n        default: x\n"
+                                                     "      note:\n        required: false\n")))
+        for text in (READY.replace("${{ inputs.fleet_batch }}", "inputs.fleet_batch"),
+                     READY.replace("${{ inputs.fleet_batch }}", "${{ inputs.fleet_batch_suffix }}"),
+                     READY.replace("${{ inputs.fleet_batch }}", "${{ github.event.inputs.fleet_batch || 'x' }}"),
+                     READY.replace("        required: true\n", "        required: true\n      label:\n        required: true\n"),
+                     READY.replace("        required: true\n", "        required: true\n      label: {}\n"),
+                     READY.replace("        required: true\n", "        required: true\n        type: boolean\n"),
+                     READY.replace("      fleet_batch:\n        description: Fleet batch correlation key\n        required: true\n",
+                                   "      fleet_batch: x\n")):
+            with self.subTest(text=text):
+                self.assertFalse(dispatch_ready(text))
+
     def test_uncertain_definitions_are_rejected(self):
         for text in (READY.replace("  workflow_dispatch:", "\tworkflow_dispatch:"), READY + "on:\n  push:\n",
                      READY.replace('"on":\n', "on: &triggers\n"), READY.replace("  push:\n    branches: [main]\n", "- push\n"),

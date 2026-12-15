@@ -16,7 +16,7 @@ PREFIX = "landing/batch/"
 DRIFT = "The configured base branch or batch workflow changed after the cut."
 
 
-class BatchLandingTest(BatchAdmissionCase):
+class BatchLandingCase(BatchAdmissionCase):
     def setUp(self):
         self.batch_pulls = []
         self.posts = 0
@@ -73,6 +73,8 @@ class BatchLandingTest(BatchAdmissionCase):
                    head_repository={"full_name": REPO},
                    pull_requests=[{"number": 40, "base": {"ref": "main"}}]) | fields
 
+
+class BatchLandingTest(BatchLandingCase):
     def test_unconfigured_project_stays_serial(self):
         self.configure("")
         with patch("fleet.loop.run.batch_landing.fresh_head") as read:
@@ -308,7 +310,9 @@ class BatchLandingTest(BatchAdmissionCase):
         tested = self.step("tested")
         self.assertEqual((tested["run"]["id"], tested["built_head"]), (201, batch["built_head"]))
         with patch("fleet.github.landing.LandingPulls.cli") as cli:
-            self.assertEqual(self.step("tested"), tested)
+            held = self.step()
+            self.assertTrue(held["blockers"])
+            self.assertEqual(held | {"blockers": [], "revision": tested["revision"]}, tested)
             cli.assert_not_called()
 
     def test_refresh_without_the_recorded_attempt_holds_and_a_rerun_replaces_it(self):

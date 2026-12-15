@@ -37,9 +37,8 @@ def wait_fields(row):
 def question_text(decision, now):
     if decision is None:
         return None
-    if overdue := overdue_question(decision, now):
-        return f"{overdue}. {decision.body}"
-    return decision.body
+    overdue = overdue_question(decision, now)
+    return f"{overdue}. {decision.body}" if overdue else decision.body
 
 
 class APIError(Exception):
@@ -59,6 +58,7 @@ class Project:
     production_branch: str | None = None
     pr_ci_workflow: str | None = None
     allow_ci_rerun: bool = True
+    hosts: tuple[str, ...] = ()
 
     def describe(self):
         return {key: value for key, value in vars(self).items() if key != "database"}

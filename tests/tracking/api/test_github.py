@@ -143,3 +143,10 @@ class GitHubIntegrationTest(TestCase):
         unconfirmed = CardWriter(self.poller.card_field, lambda *_: Response(200, {}, {"data": {}}))
         with self.assertRaises(CardWriteError):
             unconfirmed("card", "stage", "Coding")
+
+    def test_missing_board_option_names_the_refused_status_without_a_mutation(self):
+        writer = CardWriter(self.poller.card_field, self.github.graphql)
+        for name in ("Blocked", "Waiting", "Held", "Active"):
+            with self.assertRaisesRegex(CardFieldError, name):
+                writer("card", "status", name)
+        self.assertEqual(self.github.writes, [])

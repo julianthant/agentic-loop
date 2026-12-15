@@ -1,6 +1,6 @@
 import re
 
-from fleet.loop.decide import HOLD_LABEL
+from fleet.loop.decide import HOLD_LABELS
 from fleet.loop.escalation import trusted
 
 BATCH = re.compile(r"\bbatch(?:ed)?(?:\s+(?:ticket|into|in|by|under|with))*\s*:?\s*(?:\(\s*)?#([1-9][0-9]{0,9})\b",
@@ -8,7 +8,7 @@ BATCH = re.compile(r"\bbatch(?:ed)?(?:\s+(?:ticket|into|in|by|under|with))*\s*:?
 
 
 def labelled_later(row):
-    return any(label.get("name") == HOLD_LABEL for label in row.get("labels") or ())
+    return any(label.get("name") in HOLD_LABELS for label in row.get("labels") or ())
 
 
 def named_batch(text):

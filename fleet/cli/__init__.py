@@ -43,8 +43,9 @@ def main(argv=None):
 
     loop.add_parser(verbs)
 
-    from fleet.cli import ticket
+    from fleet.cli import cards, ticket
 
+    cards.add_parser(verbs)
     ticket.add_parser(verbs)
     from fleet.cli import ask, custody, done, runner, skip_ci, test_slot, track, watch
 

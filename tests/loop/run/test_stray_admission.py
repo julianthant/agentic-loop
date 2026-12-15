@@ -4,7 +4,7 @@ from fleet.github.client import GitHub
 from fleet.loop.decide import HOLD_LABEL
 from fleet.store.runs import save_bug
 from tests.github.fake import FakeGh
-from tests.loop.run.support import LoopCase, row
+from tests.loop.run.support import LoopCase, held_blocker, row
 
 BODY = """Outcome: Restore the failing check.
 Stop when: Task CI passes.
@@ -89,7 +89,7 @@ class StrayAdmissionTest(LoopCase):
         incomplete["card"] = None
         closed_milestone = row(number=4, body=BODY.replace("Milestone: M1", "Milestone: M2"))
         closed_milestone["card"] = None
-        self.tracking.rows = [held, incomplete, row(number=3, status="Backlog"), closed_milestone]
+        self.tracking.rows = [held, incomplete, held_blocker(3), closed_milestone]
         self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"},
                                                  "2": {"number": 2, "title": "M2", "state": "closed"}}
         self.tracking.project_board = lambda repo: 5

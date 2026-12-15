@@ -15,7 +15,7 @@ HOSTLESS = {"pr", "remote_branch", "advisor"}
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
-def clean_owned(project, issue, pull, orcas, down, *, act):
+def clean_owned(project, issue, pull, orcas, down, *, act, reasons=None):
     repo = project.repository
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
@@ -23,8 +23,11 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
             or not branch or not sha or not COMMIT.fullmatch(sha) or task_branch_problem(branch)
             or branch == project.base_branch
             or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
+        if reasons is not None:
+            with open_project(project.database) as store:
+                reasons.update({row: "the merged pull has no matching task head" for row in store.owned(issue)})
         return [("keep owned resources: the merged pull has no matching task head", True)]
-    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act)
+    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act, reasons=reasons)
 
 
 def clean_abandoned(project, issue, heads, orcas, down, *, act):
@@ -35,22 +38,29 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act):
     return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
 
 
-def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
         results, blocked = [], {}
+        def retain(row, reason):
+            if reasons is not None:
+                reasons[row] = reason
+            results.append((f"keep {row.kind} {row.identity}: {reason}", True))
+
         for row in rows:
             label = f"{row.kind} {row.identity}"
             if row.kind == "pr":
                 if act and not any(failed for _, failed in results):
                     store.forget_owned(row)
+                elif reasons is not None:
+                    reasons[row] = "merge proof needed until cleanup finishes"
                 continue
             if row.kind not in HOSTLESS and (row.host in down or row.host not in orcas):
-                results.append((f"keep {label}: host {row.host} is unavailable", True))
+                retain(row, f"host {row.host} is unavailable")
                 continue
             if row.kind in ("worktree", "local_branch") and row.host in blocked:
-                results.append((f"keep {label}: {blocked[row.host]}", True))
+                retain(row, blocked[row.host])
                 continue
             try:
                 if act:
@@ -60,7 +70,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
             except (GitHubError, OrcaError, OSError) as error:
                 if row.kind == "terminal":
                     blocked.setdefault(row.host, f"terminal cleanup refused: {error}")
-                results.append((f"keep {label}: {error}", True))
+                retain(row, str(error))
         return results
 
 

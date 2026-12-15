@@ -18,9 +18,7 @@ def label(item):
     return f"{item.kind} {name}"
 
 
-def absent(project, item, orcas, down):
-    if item.host in down or item.host not in orcas:
-        return False
+def absent(project, item, orcas):
     orca = orcas[item.host]
     if item.kind == "local_branch":
         return local_head(project, orca, item) is None
@@ -36,29 +34,37 @@ def absent(project, item, orcas, down):
     return False
 
 
-def forget_absent(store, project, number, pulls, tracking, orcas, down, log):
+def forget_absent(store, project, number, pulls, tracking, orcas, down, log, kept):
     repo = project.repository
     closed = {str(pull["number"]) for pull in pulls if finished(pull)}
     heads = None
     for item in store.owned(number):
         try:
+            reason = "no matching merge proof"
             if item.kind == "pr":
+                reason = "pull request closure unconfirmed"
                 gone = item.identity in closed
             elif item.kind == "remote_branch":
                 if heads is None:
                     heads = tracking.heads(repo)
                 gone = item.identity not in heads
+            elif item.host in down or item.host not in orcas:
+                gone = False
+                reason = f"host {item.host} is unavailable"
             else:
-                gone = absent(project, item, orcas, down)
+                gone = absent(project, item, orcas)
         except (GitHubError, OSError, OrcaError, TrackingError) as error:
+            kept[item] = str(error)
             log(f"fleet loop: {repo}#{number}: cannot verify {item.kind}: {error}")
             continue
         if gone:
             store.forget_owned(item)
             log(f"fleet loop: {repo}#{number}: forgot {label(item)}")
+        else:
+            kept[item] = reason
 
 
-def cleanup_flags(store, repo, states, sampled, jobs):
+def cleanup_flags(store, repo, states, sampled, jobs, reasons):
     flags = []
     for number, retry in store.cleanup_retries().items():
         if (retry["attempts"] < DECISION_AFTER or number in states
@@ -66,7 +72,8 @@ def cleanup_flags(store, repo, states, sampled, jobs):
             continue
         if retry["attempts"] == DECISION_AFTER and jobs.state((repo, "closed", number)) == "running":
             continue
-        names = ", ".join(label(item) for item in store.owned(number))
+        kept = reasons.get((repo, number), {})
+        names = ", ".join(f"{label(item)}: {kept[item]}" for item in store.owned(number) if item in kept)
         if names:
             flags.append({"repository": repo, "issue": number, "tier": retry["tier"],
                           "condition": "cleanup", "at": retry["started"],

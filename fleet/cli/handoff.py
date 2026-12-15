@@ -14,6 +14,7 @@ from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_se
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.fenced import report_stopped
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.worktree_drift import held_worktree
@@ -111,7 +112,8 @@ def transfer(c, info, number, role, dispatch, handoff):
     def stop_old():
         return same_host and fence(orca, c.accounts, c.machine["accounts"], c.project.database, lease, request)
 
-    with open_project(c.project.database) as store:
+    with (report_stopped(c.accounts, c.project.database, lease, request),
+          open_project(c.project.database) as store):
         with custody.preserve_handoff(store, number, old) if role == "coder" else nullcontext():
             try:
                 session, base = successor(stop_old)

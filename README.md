@@ -90,7 +90,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
   lease row to the new session keeping its start time, restarts and stage. Reviewer handoffs use the `fleet review` model preference.
-  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it prints `waiting:` and exits 75.
+  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. If `fleet handoff` or `fleet restart` then fails, its error says whether the loop restarts the ticket or a retry joins an unconfirmed start. With no free seat it prints `waiting:` and exits 75.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).

@@ -4,6 +4,7 @@ from time import time
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
 from fleet.loop.run.custody import recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.fenced import report_stopped
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
@@ -60,9 +61,10 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tra
                     or lease_activity(current.harness, now()) != "idle"):
                 return "skipped: worker is live or its exit is unconfirmed"
         info = fresh_coder_info(tracking, project, info)
-        return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
-                        now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
-                        committed=committed, cleanup_failed=cleanup_failed)
+        with report_stopped(accounts, project.database, lease, restart_request_key(accounts, project, action, lease)):
+            return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
+                            now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
+                            committed=committed, cleanup_failed=cleanup_failed)
 
 
 def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,

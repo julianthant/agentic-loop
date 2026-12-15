@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The roadmap page shows Active, Roadmap, Milestones and Outcomes one after another in a single scroll, with no top-level tabs. Needs attention sits at the top of Active, Sections links jump to each section, and a section keeps its filter or view through live updates. The Active table scrolls sideways inside its own region when it is wider than the page.
 - The roadmap page drops the Next up tab and its Waiting list. A ticket shows one status led by the worker's question or the wait reason, with the full message one click away in Details. Worker questions, operator holds, dependencies and Fleet warnings are separate, a question no longer marks the stage as failed, and worker times are labelled Assigned, Last lease update and Last activity.
 - Worker replacement verifies a launched worker's pane from Orca's current terminal list, where `tabId:leafId` stands in for a missing `recordedPaneKey`: exactly one row with the saved handle, pane and execution host in a complete, untruncated host scope proves it, and a conflicting key, a changed handle on the same pane, a wrong host, duplicate or malformed rows never authorize a close. Stop and absence checks treat a listed pane as live under any handle. Replacements already held as `stale or ambiguous terminal handle` are rechecked each loop and recover only through the usual ownership and exact-close checks.
 - Operators can use [`fleet redirect-wait`](docs/rounds.md) to replace a resolved operator wait with a linked open blocker while preserving the saved gate, evidence and retry counts.

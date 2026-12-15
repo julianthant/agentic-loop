@@ -379,7 +379,7 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
-- **Active** (the tab the page opens on): **Needs attention** lists open `wait:operator` tickets and unanswered worker questions, each with its status and the decision asked for; below it, tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight), by milestone in the loop's queue order (issue number), with the Code → Task CI → Review → Merge track
+- **Active** (the first section): **Needs attention** lists open `wait:operator` tickets and unanswered worker questions, each with its status and the decision asked for; below it, tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight), by milestone in the loop's queue order (issue number), with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the status, and the **Who** column (a coder queued for custody shows `Queued for <resource>, #<position>` in place of its lease update).
   **Details** opens the ticket: one status, then the question or wait reason, with the decision first when the message states one and otherwise an excerpt. **Full message** shows the original text; Fleet warnings, CI and FIX counts and dependencies are listed apart from it.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
@@ -395,6 +395,6 @@ States: Needs attention (shown on a ticket as `Worker question` for an unanswere
 `waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
 green, in progress blue, Needs attention amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
-The page shows Active, Roadmap, Milestones and Outcomes as tabs.
+The page shows Active, Roadmap, Milestones and Outcomes one after another, in that order, in a single scroll with no top-level tabs and no Next up panel. The Sections links under the counts jump to each one and stay at the top while scrolling. Controls inside a section (the Roadmap milestone filter, each milestone's Tickets and Features views, the Outcomes window) keep their setting through live updates, and an update does not move the reader.
 
 In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

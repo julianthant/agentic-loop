@@ -1,0 +1,59 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fleet.github.batch import build_batch
+from fleet.github.checkout import git
+
+
+class BatchTest(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Fleet Tests")
+        self.git("config", "user.email", "fleet@localhost")
+        self.start = self.commit("shared", "original")
+        self.base = self.commit("shared", "base")
+
+    def git(self, *args):
+        code, output = git(self.root, *args)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def commit(self, path, value):
+        (self.root / path).write_text(value + "\n")
+        self.git("add", path)
+        self.git("commit", "-m", value)
+        return self.git("rev-parse", "HEAD")
+
+    def member(self, path, value):
+        self.git("switch", "--detach", self.start)
+        return self.commit(path, value)
+
+    def test_rebuild_uses_pins_in_order_and_preserves_dirty_coder_checkout(self):
+        first = self.member("one", "first")
+        second = self.member("two", "second")
+        self.git("branch", "task/one", first)
+        self.git("branch", "-f", "task/one", second)
+        self.git("switch", "main")
+        moved = self.commit("new", "later")
+        (self.root / "shared").write_text("staged")
+        self.git("add", "shared")
+        (self.root / "shared").write_text("unstaged")
+        (self.root / "scratch").write_text("private")
+        before = self.git("status", "--porcelain")
+        result = build_batch(self.root, self.base, [first, second])
+        self.assertEqual(result.included, (first, second))
+        self.assertEqual(result.conflicts, ())
+        self.assertEqual(self.git("rev-parse", result.branch), result.head)
+        self.assertEqual(self.git("show", "-s", "--format=%P", result.head + "^1"), f"{self.base} {first}")
+        self.assertEqual(self.git("rev-parse", result.head + "^2"), second)
+        self.assertEqual(self.git("ls-tree", "--name-only", result.head), "one\nshared\ntwo")
+        self.assertEqual(self.git("show", result.head + ":shared"), "base")
+        self.assertEqual(build_batch(self.root, self.base, [first, second]), result)
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual(self.git("symbolic-ref", "HEAD"), "refs/heads/main")
+        self.assertEqual(self.git("rev-parse", "main"), moved)
+        self.assertEqual(self.git("show", ":shared"), "staged")
+        self.assertEqual((self.root / "shared").read_text(), "unstaged")
+        self.assertEqual((self.root / "scratch").read_text(), "private")

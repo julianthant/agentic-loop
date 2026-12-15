@@ -1,9 +1,11 @@
 import errno
 import socket
 import unittest
+from email.message import Message
+from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
-from fleet.tracking.poller import Poller, Response
+from fleet.tracking.poller import GitHubTransport, Poller, Response
 from fleet.tracking.poller.quota import BudgetReached, Quota
 
 from .test_poller import PROJECT, Clock, FakeGitHub
@@ -67,6 +69,37 @@ class QuotaFailureTest(unittest.TestCase):
                          {"status_403": 1, "status_429": 1, "status_200": 1})
         self.assertEqual(status["rest"]["not_modified_last_hour"], 1)
         self.assertEqual(status["graphql"]["points_last_hour"], 7)
+
+    @patch("fleet.tracking.poller.transport.build_opener")
+    def test_a_refused_download_after_github_answered_a_redirect_is_charged(self, build_opener):
+        redirect = MagicMock(code=302)
+        redirect.__enter__.return_value = redirect
+        redirect.headers = Message()
+        redirect.headers["Location"] = "https://pipelines.actions.githubusercontent.com/log"
+        for error in UNSENT[:3]:
+            with self.subTest(error=repr(error)):
+                quota = Quota(self.clock, {"rest": 5}, 0)
+                transport = GitHubTransport("fixture-token")
+                for read in (lambda: transport.job_log("/repos/a/b/actions/jobs/1/logs"),
+                             lambda: transport.artifact("/repos/a/b/actions/artifacts/1/zip")):
+                    build_opener.return_value.open.side_effect = [redirect, error]
+                    with self.assertRaises(type(error)):
+                        quota.request("rest", "job_logs", read)
+                self.assertEqual(quota.status()["rest"]["points_last_hour"], 2)
+                self.assertEqual(quota.status()["rest"]["available"], 3)
+
+    def test_a_refused_numbered_issue_read_counts_once_without_points_for_an_hour(self):
+        issue = ("loop", "team/project#7")
+        with self.assertRaises(URLError):
+            self.quota.request("rest", "issue", failing(UNSENT[0]), issue=issue)
+        rest = self.quota.status()["rest"]
+        self.assertEqual(rest["issue_reads_last_hour"], {"by_caller": {"loop": 1}, "by_issue": {"team/project#7": 1}})
+        self.assertEqual((rest["points_last_hour"], rest["not_modified_last_hour"]), (0, 0))
+        self.assertEqual(rest["counted_last_hour"], 0)
+        self.clock.now += 3599
+        self.assertEqual(self.quota.status()["rest"]["issue_reads_last_hour"]["by_caller"], {"loop": 1})
+        self.clock.now += 1
+        self.assertEqual(self.quota.status()["rest"]["issue_reads_last_hour"], {"by_caller": {}, "by_issue": {}})
 
     def test_unsent_reads_still_respect_an_exhausted_budget(self):
         for _ in range(2):

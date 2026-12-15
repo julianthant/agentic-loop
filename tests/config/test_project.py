@@ -24,6 +24,22 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(config["hosts"]["laptop"]["checkout"], "Projects/example-app")
         self.assertEqual(config["size_ceilings"], "ceilings.json")
 
+    def test_batch_settings_are_optional_and_require_a_safe_prefix_and_workflow(self):
+        prefix = 'landing_batch_prefix = "landing/batch/"\n'
+        workflow = 'landing_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml")
+        self.assertNotIn("landing_batch_prefix", self.load(EXAMPLE))
+        config = self.load(prefix + workflow + EXAMPLE, files)
+        self.assertEqual(config["landing_batch_prefix"], "landing/batch/")
+        self.assertEqual(config["landing_batch_workflow"], "batch.yml")
+        for partial in (prefix, workflow, prefix + workflow.replace("batch.yml", "missing.yml"),
+                        prefix + workflow.replace("batch.yml", "../batch.yml"), prefix + "landing_batch_workflow = 2\n"):
+            with self.subTest(partial=partial), self.assertRaisesRegex(ConfigError, "landing_batch"):
+                self.load(partial + EXAMPLE, files)
+        for bad in ('""', 'true', '"/"', '"-bad/"', '"bad//ref/"', '"ref..x/"', '"bad.lock/"', '"bad ref/"'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_prefix"):
+                self.load(f"landing_batch_prefix = {bad}\n" + workflow + EXAMPLE, files)
+
     def test_repository_file_loads(self):
         load_project(Path(__file__).resolve().parents[2])
 

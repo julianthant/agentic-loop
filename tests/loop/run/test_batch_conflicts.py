@@ -39,7 +39,8 @@ class BatchConflictTest(BatchConflictCase):
         self.command("switch", BRANCH)
 
     def evidence(self, issue, pull, head, against, path, earlier=()):
-        return {"earlier": list(earlier), "issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path]}
+        return {"issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path],
+                "earlier": list(earlier)}
 
     def second(self):
         return self.store.ticket_round(REPO, 2)

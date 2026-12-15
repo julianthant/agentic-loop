@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.client import GitHub
 from fleet.github.labels import update_labels
-from fleet.github.tickets import branch_name, tier_kind_lines
+from fleet.github.tickets import REF, branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.jobs import CARD_RETRY
@@ -243,11 +243,12 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     milestone = (row.get("milestone") or {}).get("title")
     links = [link for link in row.get("blocked_by") or []
              if link.get("state") == "OPEN" or row.get("blocked_by_stale")]
+    blockers = tuple(link["number"] for link in links) + (_unlinked_blockers(row) if status == "Todo" else ())
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(
         issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
-        open_blockers=tuple(link["number"] for link in links), tier=tier, head=(pull.get("head") or {}).get("sha"),
+        open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
@@ -258,6 +259,21 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
                       issue_comments(row))
     return ticket, info
+
+
+def _unlinked_blockers(row):
+    named = _line(row.get("body"), "Blocked by")
+    if not named or named.casefold() == "none":
+        return ()
+    linked = [((link.get("repository") or {}).get("nameWithOwner"), link["number"])
+              for link in row.get("blocked_by") or ()]
+    matches = [REF.fullmatch(text.strip().strip("`").strip()) for text in named.split(",")]
+    return tuple(int(match[2]) for match in matches
+                 if match and not any(_same_issue(match[1], int(match[2]), *link) for link in linked))
+
+
+def _same_issue(repo, number, link_repo, link_number):
+    return number == link_number and (None in (repo, link_repo) or repo.casefold() == link_repo.casefold())
 
 
 def issue_comments(row):

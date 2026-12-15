@@ -204,6 +204,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         if parent and (issue["parent"] or {}).get("id") != ids[parent]:
             github.graphql(ADD_SUB_ISSUE, {"parent": ids[parent], "child": issue["id"]})
             done.append("parent")
+        _add_blockers(github, issue, blockers, ids, done.append)
         item = _card(issue["projectItems"], project)
         if item is None:
             item = _add_card(github, project, issue["id"])
@@ -213,7 +214,6 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         else:
             github.set_card_field(item, "status", "Todo")
         done.append("status")
-        _add_blockers(github, issue, blockers, ids, done.append)
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}

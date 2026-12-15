@@ -153,8 +153,8 @@ The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owne
 `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
 The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
-uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
-card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
+uses `gh` to create the Task issue in that milestone, attach it to its parent, link its blockers,
+then add its board card in Todo, so a failed link leaves the card out of Todo. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
 line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
@@ -211,7 +211,8 @@ planner start for the same issue, or audit, ticket check or findings session on 
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
-no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
+no over-ceiling file shared with a live ticket. A blocker the `Blocked by:` line names counts as open until
+the polled links show it. Both the loop and `fleet start` skip other issue types.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it

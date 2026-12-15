@@ -84,6 +84,7 @@ def load_project(root, *, known_hosts=None):
                                  or ".." in Path(work_dir).parts):
         raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
     _check_release_workflows(path, root, config["release_workflow"])
+    _check_batch(path, root, config)
     _check_full_suite(path, config)
     return config
 
@@ -97,6 +98,20 @@ def _check_release_workflows(path, root, workflows):
     for name in workflows:
         if not isinstance(name, str) or not WORKFLOW_FILE.fullmatch(name) or not (folder / name).is_file():
             raise ConfigError(f"{path}: 'release_workflow' names {name!r}, which is not a file in .github/workflows")
+
+
+def _check_batch(path, root, config):
+    if "landing_batch_prefix" not in config and "landing_batch_workflow" not in config:
+        return
+    prefix = config.get("landing_batch_prefix")
+    if (not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", prefix)
+            or ".." in prefix or any(not part or part.startswith(".") or part.endswith((".", ".lock"))
+                                     for part in prefix.removesuffix("/").split("/"))):
+        raise ConfigError(f"{path}: 'landing_batch_prefix' must be a branch prefix paired with 'landing_batch_workflow'")
+    workflow = config.get("landing_batch_workflow")
+    if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)
+            or not (root / ".github" / "workflows" / workflow).is_file()):
+        raise ConfigError(f"{path}: 'landing_batch_workflow' must name an existing workflow in .github/workflows")
 
 
 def _check_full_suite(path, config):

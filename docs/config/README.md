@@ -22,6 +22,8 @@ handoff commands.
 | `board` | yes | GitHub Project number |
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
+| `landing_batch_prefix` | no | Branch prefix such as `landing/batch/`. Set both batch keys together or omit both. |
+| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair is validated only. Landing stays serial. |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | One workflow file such as `"release.yml"` or a list such as `["staging.yml", "production.yml", "codeql.yml"]`. All names must be distinct, existing `.yml` or `.yaml` files in the project’s `.github/workflows`. An empty list fails to load. One name in either form keeps branch alerts only. With two or more names the service also [alerts on failed runs on open pull requests](../install.md) into staging or production. |
@@ -134,3 +136,17 @@ See "Seat choice" in the root README for how the loop moves and rests sessions.
 
 Fleet keeps a project's tracking in `roadmap/` at the project root, with `roadmap/tickets/` inside.
 It refuses to create the folder unless the root `.gitignore` ignores `roadmap/`.
+
+## Landing status
+
+Run `fleet landing status --project PATH` from the loop host, or pass `--db FILE` for a specific
+project database. The command reads a single SQLite snapshot without creating or upgrading the store.
+It prints JSON with the current stage, generation, ordered members, blockers and run. An unused slot
+shows `empty` and a ticket owner shows `serial`. An interrupted operation keeps its saved stage,
+operation and receipts. A slot missing its batch record shows `interrupted`.
+
+The store reserves the same slot for a batch and records its base and ordered issue heads once.
+Retry the same cut with its original request ID. Updates and release require the full current
+record, including revision, attempt and operation. On a stale result, read the record again
+and reconcile the saved receipts before retrying. Completed generations remain available through
+`store.landing_batch(generation)`.

@@ -1,0 +1,54 @@
+from hashlib import sha256
+from pathlib import Path
+
+
+def branch_name(prefix, batch):
+    return f"{prefix}{batch['generation']}-{sha256(batch['request'].encode()).hexdigest()[:12]}"
+
+
+def describe(batch):
+    members = batch["members"]
+    title = f"Landing batch {batch['generation']}: " + ", ".join(f"#{member['issue']}" for member in members)
+    lines = [f"{place}. #{member['issue']} from #{member['pull']} at `{member['head']}`"
+             for place, member in enumerate(members, 1)]
+    return title, "\n".join((f"Fleet built this branch on `{batch['base']}` from these heads, in order.", "", *lines))
+
+
+def identity(pull):
+    return {"number": pull["number"], "node": pull["id"]}
+
+
+def pull_problem(pulls, batch, base_branch):
+    if len(pulls) != 1:
+        return "More than one pull request uses the batch branch."
+    [pull] = pulls
+    expected = dict(state="OPEN", headRefName=batch["branch"], headRefOid=batch["built_head"], baseRefName=base_branch)
+    if any(pull.get(key) != value for key, value in expected.items()):
+        return "The batch pull request is closed, or its head or base moved."
+    if pull.get("autoMergeRequest", True) is not None:
+        return "The batch pull request auto-merge is not confirmed off."
+    if batch["pull"] and batch["pull"] != identity(pull):
+        return "The batch branch has a different pull request than the recorded one."
+    return None
+
+
+def select_run(runs, batch, base_branch, workflow):
+    def repository(run, key):
+        return ((run.get(key) or {}).get("full_name") or "").casefold() == batch["repository"].casefold()
+
+    def intended(run):
+        return (run.get("head_sha") == batch["built_head"] and run.get("head_branch") == batch["branch"]
+                and run.get("event") == "pull_request" and Path(run.get("path") or "").name == workflow
+                and all(type(run.get(key)) is int for key in ("id", "run_number", "run_attempt"))
+                and repository(run, "repository") and repository(run, "head_repository")
+                and any(pull.get("number") == batch["pull"]["number"]
+                        and (pull.get("base") or {}).get("ref") == base_branch for pull in run.get("pull_requests") or []))
+
+    found = [dict(id=run["id"], number=run["run_number"], attempt=run["run_attempt"], workflow=workflow,
+                  event=run["event"], head=run["head_sha"], status=run.get("status"), conclusion=run.get("conclusion"))
+             for run in runs if intended(run)]
+    return max(found, key=order, default=None)
+
+
+def order(run):
+    return run["number"], run["attempt"]

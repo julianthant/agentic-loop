@@ -268,7 +268,7 @@ class BatchLandingTest(BatchAdmissionCase):
                 self.runs(*runs)
                 held = self.step()
                 self.assertEqual((held["stage"], held["run"]["id"], held["run"]["attempt"]), ("checking", 201, 2))
-                self.assertIn("recorded batch run", held["blockers"][0])
+                self.assertIn("recorded batch run attempt", held["blockers"][0])
         self.runs(self.batch_run(batch, run_attempt=3))
         self.assertEqual(self.step("checking")["run"]["attempt"], 3)
         self.step("tested")

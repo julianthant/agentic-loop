@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from fleet.store import StoreError, open_project
 from tests.store.test_landing_slot import REPO, COLUMNS
@@ -117,6 +119,8 @@ class LandingBatchTest(unittest.TestCase):
             for members in ([], MEMBERS * 2, [{"issue": 1}], [{"issue": 1, "head": "short"}]):
                 with self.subTest(members=members), self.assertRaises(ValueError):
                     store.start_batch(REPO, "a" * 40, members, "cut")
+            shared = [MEMBERS[0], dict(MEMBERS[1], head=MEMBERS[0]["head"])]
+            self.assertIsNone(store.start_batch(REPO, "a" * 40, shared, "cut"))
             self.assertEqual(store.landing_slot(), [])
 
     def test_mixed_cut_preserves_queue_order_and_consumes_only_the_reserved_pins(self):
@@ -136,3 +140,46 @@ class LandingBatchTest(unittest.TestCase):
             self.assertEqual(store.batch_pulls(REPO), [second])
             self.assertEqual(store.batch_pulls(REPO, batch["generation"]), [first])
             self.assertEqual(store.start_batch(REPO, "b" * 40, [ticket, first], "cut"), batch)
+
+    def test_split_returns_base_conflicts_and_recuts_the_clean_members_once(self):
+        with open_project(self.path, clock=lambda: 10) as store, store._connection as db:
+            for member in MEMBERS:
+                issue = member["issue"]
+                db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, ?, 'push', ?, ?, '/w', "
+                           "0, 'normal', 1, 'mac', 'd', 't', NULL)", (REPO, issue, member["head"], f"task/{issue}"))
+                db.commit()
+                store.record_owned(issue, "pr", "", str(member["pull"]))
+                store.record_owned(issue, "remote_branch", "", f"task/{issue}")
+            for number in (21, 23):
+                store.adopt_pull(dict(repository=REPO, issue=None, kind="operator", branch=f"task/extra-{number}",
+                                      pull=number, head=str(number) * 20), disarm=False)
+        with open_project(self.path) as store:
+            first, second = store.batch_pulls(REPO)
+            members = [dict(member, ready_at=1) for member in MEMBERS] + [first, second]
+            batch = store.start_batch(REPO, "b" * 40, members, "cut", workflow="batch.yml")
+            states = [store.ticket_round(REPO, member["issue"]) for member in MEMBERS]
+            conflicts = [{"issue": 1, "head": "1" * 40}, {"issue": None, "head": second["head"]}]
+            split = dict(conflicts=conflicts, notes={1: "Merge base"}, failures={}, request="next")
+            changed = [states[0], replace(states[1], head_sha="9" * 40), states[2]]
+            self.assertFalse(store.split_batch(batch, changed, **split))
+            self.assertEqual(store.landing_batch(), batch)
+            self.assertEqual(store.ticket_round(REPO, 1), states[1])
+            with patch.object(store, "start_batch", side_effect=OSError), self.assertRaises(OSError):
+                store.split_batch(batch, states, **split)
+            self.assertEqual(store.landing_batch(), batch)
+            self.assertEqual(store.ticket_round(REPO, 1), states[1])
+            self.assertTrue(store.split_batch(batch, states, **split))
+            self.assertFalse(store.split_batch(batch, states, **split))
+        with open_project(self.path) as store:
+            active = store.landing_batch()
+            self.assertEqual((active["generation"], active["stage"], active["base"], active["workflow"]),
+                             (batch["generation"] + 1, "reserved", "b" * 40, "batch.yml"))
+            self.assertEqual(active["members"], [members[0], members[2], first])
+            self.assertEqual(active["receipts"], {"conflicts": conflicts})
+            self.assertEqual(store.batch_pulls(REPO), [second])
+            self.assertEqual(store.batch_pulls(REPO, active["generation"]), [first])
+            returned = store.ticket_round(REPO, 1)
+            self.assertEqual((returned.state, returned.landing_base, returned.reviewed_sha, returned.ci_rounds),
+                             ("landing_retry", "b" * 40, "1" * 40, 1))
+            self.assertEqual([store.ticket_round(REPO, issue) for issue in (3, 2)], [states[0], states[2]])
+            self.assertEqual(store.landing_batch(batch["generation"])["stage"], "split")

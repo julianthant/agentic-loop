@@ -29,16 +29,16 @@ class BatchAdmissionCase(LandingCase):
     def members(self):
         return candidates(self.loop, self.project, self.store, self.base)
 
-    def add_second_member(self):
+    def add_second_member(self, name="other.txt", start=None, head=None):
         branch = "task/b"
-        self.command("switch", "-c", branch, self.base)
-        other = self.commit_file("other.txt", "second task\n")
+        self.command("switch", "-c", branch, head or start or self.base)
+        other = head or self.commit_file(name, "second task\n")
         self.command("push", "origin", branch)
         self.command("switch", BRANCH)
         body = self.body.parent.parent / "2" / "pr-body.md"
         body.parent.mkdir()
         body.write_text("Title: Other\n\nSecond task")
-        self.tracking.rows.append(row(2, body="Kind: ui\nBranch: task/b\nOwned paths: other.txt\nGate: none")
+        self.tracking.rows.append(row(2, body=f"Kind: ui\nBranch: task/b\nOwned paths: {name}\nGate: none")
                                   | {"labels": [], "comments": []})
         with self.store._connection as db:
             db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 2, 'push', ?, ?, ?, 0, 'normal', 1, 'mac', "
@@ -51,6 +51,7 @@ class BatchAdmissionCase(LandingCase):
         first = self.pr | dict(headRefOid=self.reviewed)
         self.enterContext(patch("fleet.github.landing.LandingPulls.find", autospec=True,
                                 side_effect=lambda pulls: second if pulls.branch == branch else first))
+        return other
 
 
 class BatchAdmissionTest(BatchAdmissionCase):

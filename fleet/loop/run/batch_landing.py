@@ -7,9 +7,9 @@ from fleet.github.checkout import ensure_commit
 from fleet.github.client import GitHub
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_red import classify, coder_notes, halves, red_runs
-from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, label, order,
-                                         proofs_pass, pull_problem, select_run)
+from fleet.loop.decide.batch_red import classify, halves, red_notes, red_runs
+from fleet.loop.decide.batch_run import (branch_name, coder_notes, conflict_evidence, conflict_reason, describe, drifted,
+                                         identity, label, order, proofs_pass, pull_problem, select_run, split_conflicts)
 from fleet.loop.escalation import RED
 from fleet.loop.run import batch_settle, landing_tracking, metadata, rounds
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
@@ -91,18 +91,36 @@ def build(loop, project, store, batch, config):
         return block(store, batch, "Pinned commits are unavailable for the batch build.")
     built = build_batch(project.root, batch["base"], members)
     if built.conflicts:
-        return hold_conflicts(store, batch, [(members[conflict.head], conflict) for conflict in built.conflicts])
+        return route_conflicts(loop, project, store, batch, built.conflicts)
     guard(project, store, batch, stage="built", built_head=built.head,
           branch=branch_name(config["landing_batch_prefix"], batch))
+
+
+def route_conflicts(loop, project, store, batch, conflicts):
+    for member in batch["members"]:
+        if fresh_head(batch["repository"], member["branch"]) != member["head"]:
+            return block(store, batch, f"{label(member)} head moved or is unavailable. Rebuild before routing its conflict.")
+    outcomes = split_conflicts(batch, conflicts)
+    if not outcomes["coder"] and not outcomes["deferred"]:
+        if current := guard(project, store, batch):
+            hold_conflicts(store, current, outcomes["operator"])
+        return
+    split = partial(store.split_batch, request=uuid4().hex,
+                    conflicts=[conflict_evidence(batch, *pair) for pairs in outcomes.values() for pair in pairs],
+                    notes={member["issue"]: coder_notes(batch, conflict) for member, conflict in outcomes["coder"]},
+                    failures={str(member["pull"]): member["head"] for member, _ in outcomes["operator"]})
+    if guarded(project, store, batch, split):
+        for outcome, pairs in outcomes.items():
+            for pair in pairs:
+                loop.log(f"{batch['repository']} batch {batch['generation']}: {conflict_reason(*pair)}; next: {outcome}")
 
 
 def hold_conflicts(store, batch, conflicts):
     reasons = [conflict_reason(member, conflict) for member, conflict in conflicts]
     for (member, conflict), reason in zip(conflicts, reasons):
-        if member["issue"] is None:
-            batch = operator_failure(store, batch, conflict.head, reason)
-            if not batch:
-                return
+        batch = operator_failure(store, batch, conflict.head, reason)
+        if not batch:
+            return
     block(store, batch, *reasons)
 
 
@@ -247,7 +265,7 @@ def isolate(loop, project, store, batch, failed):
     evidence = rounds.failure_record(state, project.base_branch, [member["pull"]], run=failure["runs"][0], **parked)
     if guarded(project, store, batch, partial(
             store.return_member, failure=failure, evidence=evidence, blocked=blocked,
-            notes=coder_notes(batch, member, names, [lines for lines, _ in reports]))):
+            notes=red_notes(batch, member, names, [lines for lines, _ in reports]))):
         loop.log(f"{repo}#{member['issue']} returned to its landing coder after {', '.join(names)} failed on {head}")
 
 

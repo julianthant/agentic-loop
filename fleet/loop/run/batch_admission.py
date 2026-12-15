@@ -5,6 +5,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 from fleet.config.project import is_pathspec
+from fleet.github.batch import contains_member
 from fleet.github.checkout import GitTimeout, ensure_commit
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit, LandingPulls
@@ -32,20 +33,41 @@ def candidates(loop, project, store, base):
     members = []
     for state in ready(store.ticket_rounds(repo).values()):
         try:
-            if result := inspect(loop, project, store, base, state):
+            if not (result := inspect(loop, project, store, base, state)):
+                continue
+            if problem := deferral(project, store, base, result[0]):
+                loop.log(f"{repo}#{state.issue} skipped at {state.head_sha}: {problem}")
+            else:
                 members.append(result[0])
         except UNAVAILABLE:
             continue
     for pin in store.batch_pulls(repo):
         try:
-            problem = operator_problem(loop, project, store, base, pin)
+            problem = operator_problem(loop, project, store, base, pin) or deferral(project, store, base, pin)
         except UNAVAILABLE:
             problem = "admission evidence unavailable"
         if problem:
             loop.log(f"{repo} operator PR #{pin['pull']} skipped at {pin['head']}: {problem}")
         else:
             members.append(pin)
-    return sorted(members, key=lambda member: member["ready_at"])
+    distinct = {}
+    for member in sorted(members, key=lambda member: member["ready_at"]):
+        if distinct.setdefault(member["head"], member) is not member:
+            loop.log(f"{repo} PR #{member['pull']} skipped: PR #{distinct[member['head']]['pull']} has the same head")
+    return list(distinct.values())
+
+
+def deferral(project, store, base, member):
+    for conflict in store.batch_conflicts(project.repository, member):
+        for earlier in conflict["earlier"]:
+            if not landed(project, base, earlier):
+                name = f"operator PR #{earlier['pull']}" if earlier["issue"] is None else f"#{earlier['issue']}"
+                return f"waits for {name} at {earlier['head']} to land"
+
+
+def landed(project, base, earlier):
+    return (ensure_commit(project.root, base) and ensure_commit(project.root, earlier["head"])
+            and contains_member(project.root, earlier["head"], base))
 
 
 def member_problem(loop, project, store, base, member):
@@ -65,7 +87,8 @@ def review_ok(store, state, info, git, base, config):
             return False
         head = state.reviewed_sha
         if (not COMMIT.fullmatch(head or "") or state.landing_base != base or head == state.head_sha
-                or not git.equivalent(head, base, state.head_sha, config.get("landing_allow_paths", []))):
+                or not git.equivalent(head, base, state.head_sha, config.get("landing_allow_paths", []),
+                                      pathless=store.batch_returned(state))):
             return False
         verdict = store.canonical_verdict(*state.key, head)
     legacy = legacy_verdicts(trusted(info.comments), head)

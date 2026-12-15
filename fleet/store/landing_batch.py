@@ -10,6 +10,20 @@ BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
     snapshot TEXT NOT NULL, progress TEXT NOT NULL)"""
 
+RESOLUTION_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS batch_resolutions (repository TEXT NOT NULL, issue INTEGER NOT NULL,
+        base TEXT NOT NULL, head TEXT NOT NULL, PRIMARY KEY (repository, issue))""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_leave AFTER UPDATE OF state ON tickets
+    WHEN NEW.state NOT IN ('coding', 'landing', 'landing_check', 'landing_retry')
+        OR NEW.state = 'landing_retry' AND OLD.state != 'coding'
+    BEGIN DELETE FROM batch_resolutions WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_replace AFTER INSERT ON tickets
+    WHEN NEW.state NOT IN ('coding', 'landing_check')
+    BEGIN DELETE FROM batch_resolutions WHERE repository = NEW.repository AND issue = NEW.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS batch_resolution_forget AFTER DELETE ON tickets
+    BEGIN DELETE FROM batch_resolutions WHERE repository = OLD.repository AND issue = OLD.issue; END""",
+)
+
 ACTIVE = """SELECT b.* FROM landing_batches b JOIN landing_slot s
             ON s.repository = '' AND s.issue = -b.generation AND s.held = 1"""
 FIELDS = {"stage", "attempt", "operation", "branch", "built_head", "pull", "checks",
@@ -102,11 +116,12 @@ class LandingBatches:
                 return None
             if db.execute("SELECT 1 FROM landing_slot WHERE held = 1").fetchone():
                 return None
+            if len({m["head"] for m in members}) != len(members):
+                return None
             added = [m for m in members if m["issue"] is None]
             if added:
                 queued = self.batch_pulls(repository)
                 if (added != [m for m in queued if m in added] or any(not self.unowned_pull(m) for m in added)
-                        or len({m["head"] for m in members}) != len(members)
                         or len({m.get("pull") for m in members}) != len(members)
                         or members != sorted(members, key=lambda m: m["ready_at"])):
                     return None
@@ -163,6 +178,41 @@ class LandingBatches:
                         or not self.owns_member(state, member.get("pull"))):
                     return None
             return self.update_batch(current, **changes)
+
+    def split_batch(self, current, states, *, conflicts, notes, failures, request):
+        with self._transaction(immediate=True):
+            found = {"conflicts": current["receipts"].get("conflicts", []) + conflicts}
+            if failures:
+                found["operator_failures"] = current["receipts"].get("operator_failures", {}) | failures
+            removed = {row["head"] for row in conflicts}
+            clean = [member for member in current["members"] if member["head"] not in removed]
+            pending = current["pending_halves"]
+            waiting = pending and not clean
+            closed = self.guard_batch(current, states, stage="returned" if waiting else "split", blockers=[],
+                                      receipts=current["receipts"] | found)
+            if not closed or not waiting and not self.finish_batch(closed):
+                return False
+            for state in states:
+                if state.issue in notes:
+                    self.enter_landing(state, "landing_retry", base=current["base"], notes=notes[state.issue])
+                    self._connection.execute("INSERT INTO batch_resolutions VALUES (?, ?, ?, ?)",
+                                             (*state.key, current["base"], state.head_sha))
+            if clean:
+                batch = self.start_batch(current["repository"], current["base"], clean, request, current["workflow"])
+                self.update_batch(batch, receipts=found, pending_halves=pending)
+            return True
+
+    def batch_conflicts(self, repo, member):
+        return [json.loads(row[0]) for row in self._connection.execute(
+            "SELECT c.value FROM landing_batches b, json_each(b.progress, '$.receipts.conflicts') c "
+            "WHERE json_extract(b.snapshot, '$.repository') = ? "
+            "AND json_extract(c.value, '$.against') = 'member' AND json_extract(c.value, '$.head') = ? "
+            "AND json_extract(c.value, '$.pull') = ? ORDER BY b.generation", (repo, member["head"], member["pull"]))]
+
+    def batch_returned(self, state):
+        return bool(self._connection.execute(
+            "SELECT 1 FROM batch_resolutions WHERE repository = ? AND issue = ? AND base = ? AND head = ?",
+            (*state.key, state.landing_base, state.reviewed_sha)).fetchone())
 
     def rebuild_batch(self, current, base, request):
         with self._transaction(immediate=True):

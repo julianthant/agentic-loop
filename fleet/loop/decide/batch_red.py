@@ -66,6 +66,6 @@ def halves(members):
     return members[:middle], members[middle:]
 
 
-def coder_notes(batch, member, jobs, reports):
+def red_notes(batch, member, jobs, reports):
     return "\n".join((f"Batch CI failed on {batch['built_head']}, which holds only {label(member)} at "
                       f"{member['head']} merged into {batch['base']}.", f"Failed jobs: {', '.join(jobs)}", *reports))

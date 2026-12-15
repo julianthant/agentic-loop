@@ -121,6 +121,24 @@ class BatchRedTest(BatchLandingCase):
         self.assertEqual({issue: (state.state, state.ci_rounds) for issue, state in states.items()},
                          {1: ("push", 0), 2: ("landing_retry", 1), 3: ("push", 0)})
 
+    def test_base_conflict_in_a_waiting_half_keeps_the_halves_behind_it(self):
+        self.add_members(2, 3)
+        self.redden(self.publish(), 201)
+        self.redden(self.publish(), 202)
+        self.land(self.publish())
+        self.command("fetch", "origin", "main")
+        self.command("switch", "--detach", "FETCH_HEAD")
+        self.commit_file("extra-3.txt", "a different file\n")
+        self.command("push", "origin", "HEAD:main")
+        self.command("switch", BRANCH)
+        self.assertEqual(self.issues(self.step("reserved")), [3])
+        self.step("admitted")
+        routed = self.step("returned")
+        self.assertEqual(self.pending(routed), [[1]])
+        self.assertEqual(self.store.ticket_round(REPO, 3).state, "landing_retry")
+        following = self.step("reserved")
+        self.assertEqual((self.issues(following), self.pending(following)), ([1], []))
+
     def test_moved_base_keeps_the_saved_right_half(self):
         self.add_members(2, 3)
         self.redden(self.publish(), 201)

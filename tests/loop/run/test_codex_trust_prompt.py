@@ -1,5 +1,7 @@
 import textwrap
 import unittest
+from contextlib import suppress
+from unittest.mock import patch
 
 from fleet.loop.run.harness import prompt_text
 from fleet.store import DecisionsStore
@@ -105,3 +107,26 @@ class NoFirstTurnTest(StuckCase):
 
         [decision] = self.decisions()
         self.assertIn("blank", decision.body)
+
+    def test_a_trust_screen_after_a_blank_one_replaces_the_fallback_with_the_hold(self):
+        self.stuck(screen=())
+        self.free_claude()
+        self.wait(600)
+        [fallback] = self.decisions()
+        self.assertEqual(fallback.kind, "no first turn")
+        self.orcas["mac"].screens["term_old_1"] = list(trust_screen(80, note=False))
+
+        with patch.object(DecisionsStore, "add", side_effect=RuntimeError("interrupted")), suppress(RuntimeError):
+            self.wait(60)
+        self.assertEqual([decision.kind for decision in self.decisions()], ["no first turn"])
+        self.wait(60)
+        self.wait(60)
+
+        [decision] = self.decisions()
+        self.assertEqual((decision.message_id, decision.kind), (fallback.message_id, "blocked"))
+        self.assertIn("Folder access", decision.body)
+        self.assertIn("held", decision.body)
+        [account] = [row for row in self.accounts.list_accounts(now=self.clock.now) if row.key.account == "acct-mac"]
+        self.assertEqual(account.reason, BLOCKED_AT_PROMPT)
+        [lease] = self.leases()
+        self.assertEqual(lease.session.account, "acct-claude")

@@ -1,8 +1,10 @@
 from unittest.mock import patch
 
 from fleet.github.checkout import git
+from fleet.loop.run.batch_admission import awaiting, candidates
 from fleet.loop.run.batch_landing import advance
 from fleet.store import open_project
+from fleet.store.landing_batch import landing_status
 
 from .support import REPO
 from .test_batch_landing import PREFIX, BatchRunCase
@@ -16,11 +18,17 @@ class BatchConflictTest(BatchRunCase):
         self.command("push", "origin", "main")
         self.command("switch", BRANCH)
 
-    def evidence(self, issue, pull, head, against, path):
-        return {"issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path]}
+    def evidence(self, issue, pull, head, against, path, earlier=None):
+        return {"earlier": earlier, "issue": issue, "pull": pull, "head": head, "base": self.base, "against": against, "paths": [path]}
 
     def second(self):
         return self.store.ticket_round(REPO, 2)
+
+    def land(self, batch):
+        self.command("push", "origin", f"{batch['built_head']}:main", path=self.project.root)
+        self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
+        self.tracking.rows[1]["state"] = "closed"
+        self.base = self.remote_sha("main")
 
     def return_to_coder(self):
         self.clash()
@@ -94,7 +102,7 @@ class BatchConflictTest(BatchRunCase):
         recut = self.step("reserved")
         self.assertEqual((recut["generation"], recut["base"]), (cut["generation"] + 1, self.base))
         self.assertEqual(recut["members"], cut["members"][:1])
-        conflicts = [self.evidence(1, 16, self.reviewed, "member", "task.txt")]
+        conflicts = [self.evidence(1, 16, self.reviewed, "member", "task.txt", {"issue": 2, "pull": 17, "branch": "task/b", "head": other})]
         self.assertEqual(recut["receipts"], {"conflicts": conflicts})
         self.assertEqual((self.ticket(), self.batch_refs()), (before, ""))
         with open_project(self.project.database) as reopened:
@@ -105,25 +113,91 @@ class BatchConflictTest(BatchRunCase):
         self.assertNotIn(self.reviewed, self.opened["body"])
         self.assertEqual(self.command("rev-parse", f"{batch['built_head']}^2", path=self.remote), other)
         self.assertEqual((self.ticket(), self.leases()), (before, []))
-        self.command("push", "origin", f"{batch['built_head']}:main", path=self.project.root)
-        self.assertTrue(self.store.finish_batch(self.store.update_batch(batch, stage="merged")))
-        self.tracking.rows[1]["state"] = "closed"
-        self.base = self.remote_sha("main")
+        self.land(batch)
         rebuilt = self.step("reserved")
         self.assertEqual(([member["issue"] for member in rebuilt["members"]], rebuilt["base"]), ([1], self.base))
         self.step("admitted")
         self.assertIsNone(self.step())
         self.assertEqual((self.ticket().state, self.ticket().landing_base), ("landing_retry", self.base))
 
-    def test_released_batch_defers_the_same_member_again(self):
-        self.add_second_member("task.txt")
+    def test_released_deferral_holds_while_the_earlier_member_is_ineligible(self):
+        other = self.add_second_member("task.txt")
         before = self.ticket()
-        for _ in range(2):
-            self.reach("admitted")
+        self.reach("admitted")
+        self.assertTrue(self.store.finish_batch(self.step("reserved")))
+        with patch.dict(self.tracking.rows[1], labels=[{"name": "held"}]), open_project(self.project.database) as reopened:
+            for _ in range(2):
+                advance(self.loop, self.project)
+                self.assertIsNone(reopened.landing_batch())
+            self.assertEqual(candidates(self.loop, self.project, reopened, self.base), [])
+        batch = self.reach("checking")
+        self.assertEqual([member["head"] for member in batch["members"]], [other])
+        self.assertEqual(self.ticket(), before)
+        self.land(batch)
+        rebuilt = self.step("reserved")
+        self.assertEqual(([member["issue"] for member in rebuilt["members"]], rebuilt["base"]), ([1], self.base))
+
+    def test_deferral_waits_for_an_operator_pull_to_close(self):
+        earlier = dict(issue=None, pull=30, branch="task/extra", head="3" * 40)
+        with patch("fleet.github.landing.LandingPulls.history") as history:
+            for pulls, waiting in (([], True), ([{"number": 30, "state": "OPEN"}], True),
+                                   ([{"number": 31, "state": "MERGED"}], True), ([{"number": 30, "state": "MERGED"}], False)):
+                with self.subTest(pulls=pulls):
+                    history.return_value = pulls
+                    self.assertEqual(awaiting(self.loop, self.project, earlier), waiting)
+
+    def test_operator_and_ticket_base_conflicts_settle_together_across_restart(self):
+        original = f"{self.base}^"
+        self.clash()
+        self.add_second_member()
+        self.command("switch", "-c", "task/extra", self.command("rev-parse", f"{original}^{{commit}}"))
+        head = self.commit_file("shared.txt", "operator edit\n")
+        self.command("push", "origin", "task/extra")
+        self.command("switch", BRANCH)
+        pin = dict(repository=REPO, issue=None, kind="operator", pull=30, branch="task/extra", head=head,
+                   base_branch="main", scope=["shared.txt"])
+        self.assertTrue(self.store.adopt_pull(pin, disarm=False))
+        with patch("fleet.loop.run.batch_admission.operator_problem", return_value=None):
+            cut = self.reach("admitted")
+            self.assertEqual({member["pull"] for member in cut["members"]}, {16, 17, 30})
             recut = self.step("reserved")
-            self.assertEqual([member["issue"] for member in recut["members"]], [2])
-            self.assertTrue(self.store.finish_batch(recut))
-        self.assertEqual((self.ticket(), self.batch_refs()), (before, ""))
+        self.assertEqual([member["issue"] for member in recut["members"]], [2])
+        self.assertEqual(recut["receipts"]["operator_failures"], {"30": head})
+        self.assertEqual({row["pull"]: row["against"] for row in recut["receipts"]["conflicts"]}, {16: "base", 30: "base"})
+        self.assertEqual(self.ticket().state, "landing_retry")
+        with open_project(self.project.database) as reopened:
+            self.assertEqual(reopened.landing_batch(), recut)
+            self.assertEqual(reopened.batch_pulls(REPO), [])
+            self.assertTrue(reopened.finish_batch(recut))
+            self.assertEqual(reopened.batch_pulls(REPO), [])
+        self.assertEqual([row["head"] for row in landing_status(self.project.database)["returned"]], [head])
+        self.assertTrue(self.store.adopt_pull(pin, disarm=False))
+        self.assertNotIn("returned", landing_status(self.project.database))
+
+    def test_any_moved_branch_stops_every_conflict_write(self):
+        self.add_second_member("task.txt")
+        batch = self.reach("admitted")
+        before = self.ticket(), self.second()
+        for number, branch in ((2, "task/b"), (1, BRANCH)):
+            with self.subTest(branch=branch):
+                self.assert_moved_branch_holds(batch, number, branch)
+        self.assertEqual((self.ticket(), self.second()), before)
+
+    def test_moved_unrelated_branch_stops_the_coder_round(self):
+        self.clash()
+        self.add_second_member()
+        batch = self.reach("admitted")
+        before = self.ticket(), self.second()
+        self.assert_moved_branch_holds(batch, 2, "task/b")
+        self.assertEqual((self.ticket(), self.second(), self.leases()), (*before, []))
+
+    def assert_moved_branch_holds(self, batch, number, branch):
+        ref, head = f"refs/heads/{branch}", self.remote_sha(branch)
+        self.command("update-ref", ref, self.base, path=self.remote)
+        held = self.step()
+        self.assertEqual((held["generation"], held["stage"], held["receipts"]), (batch["generation"], "admitted", {}))
+        self.assertEqual(held["blockers"], [f"#{number} head moved or is unavailable. Rebuild before routing its conflict."])
+        self.command("update-ref", ref, head, path=self.remote)
 
     def test_base_conflict_leaves_the_unrelated_member_in_the_batch(self):
         head = self.add_second_member("shared.txt", f"{self.base}^")
@@ -180,3 +254,51 @@ class BatchConflictTest(BatchRunCase):
         self.open_lease(age=0)
         self.assertIn("Reserved rounds changed", self.step()["blockers"][0])
         self.assertEqual(self.ticket(), before)
+
+
+class DirectorySplitTest(BatchRunCase):
+    def review_push(self):
+        self.command("switch", "main")
+        (self.worktree / "a").mkdir()
+        self.commit_file("a/one", "one\n")
+        self.commit_file("a/two", "two\n")
+        self.command("push", "origin", "main")
+        self.command("switch", "-C", BRANCH)
+        self.commit_file("task.txt", "reviewed task\n")
+        self.reviewed = self.commit_file("a/new", "addition\n")
+        self.command("push", "--force", "origin", BRANCH)
+        self.command("switch", "main")
+        for target, name in (("b", "one"), ("c", "two")):
+            (self.worktree / target).mkdir()
+            self.command("mv", f"a/{name}", f"{target}/{name}")
+        self.command("commit", "-m", "Split directory evenly")
+        self.base = self.command("rev-parse", "HEAD")
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
+        super().review_push()
+
+    def resolve_split(self):
+        for _ in range(3):
+            self.check()
+        [coder] = self.leases()
+        self.assertNotEqual(git(self.worktree, "merge", "--no-edit", self.base)[0], 0)
+        self.command("mv", "a/new", "b/new")
+        self.command("commit", "-m", "Resolve directory split")
+        self.command("push", "origin", BRANCH)
+        self.push(self.remote_sha(), owner=(coder.session.dispatch, coder.session.terminal))
+        self.runs()
+        self.check()
+
+    def test_batch_resolution_without_paths_returns_to_ci_and_review(self):
+        self.row["body"] = self.row["body"].replace("Owned paths: task.txt", "Owned paths: task.txt, a/**")
+        self.reach("admitted")
+        self.assertIsNone(self.step())
+        self.assertIn("without naming paths", self.ticket().notes)
+        self.resolve_split()
+        self.assertEqual(self.ticket().state, "ci_pending")
+
+    def test_serial_resolution_without_paths_still_stops(self):
+        self.assertTrue(self.store.enter_landing(self.ticket(), "landing_retry", base=self.base,
+                                                 notes=f"Merge base {self.base} into the task branch and resolve:"))
+        self.resolve_split()
+        self.assertEqual(self.ticket().state, "landing_check")

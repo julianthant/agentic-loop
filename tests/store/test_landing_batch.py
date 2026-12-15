@@ -123,7 +123,7 @@ class LandingBatchTest(unittest.TestCase):
             batch = store.start_batch(REPO, "b" * 40, members, "cut", workflow="batch.yml")
             states = [store.ticket_round(REPO, member["issue"]) for member in MEMBERS]
             conflicts = [{"issue": 1, "head": "1" * 40}, {"issue": None, "head": second["head"]}]
-            split = dict(conflicts=conflicts, notes={1: "Merge base"}, request="next")
+            split = dict(conflicts=conflicts, notes={1: "Merge base"}, failures={}, request="next")
             changed = [states[0], replace(states[1], head_sha="9" * 40), states[2]]
             self.assertFalse(store.split_batch(batch, changed, **split))
             self.assertEqual(store.landing_batch(), batch)

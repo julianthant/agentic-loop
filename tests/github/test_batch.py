@@ -75,6 +75,7 @@ class BatchTest(TestCase):
             (base_conflict, "base", ("shared",)),
             (member_conflict, "member", ("one",)),
         ])
+        self.assertEqual([c.earlier for c in result.conflicts], [None, first])
         self.assertEqual(self.git("ls-tree", "--name-only", result.head), "one\nshared\ntwo")
         self.assertEqual(self.git("show", result.head + ":one"), "first")
         self.assertEqual(self.git("show", result.head + ":shared"), "base")
@@ -157,10 +158,10 @@ class BatchTest(TestCase):
         addition = self.member("a/new", "omitted")
         good = self.member("good", "included")
         last = self.member("last", "also included")
-        for against, base, first in (("base", split, good), ("member", self.start, split)):
+        for against, base, first, earlier in (("base", split, good, None), ("member", self.start, split, split)):
             with self.subTest(against=against):
                 result = build_batch(self.root, base, [first, addition, last])
-                self.assertEqual(result.conflicts, (Conflict(addition, against, ()),))
+                self.assertEqual(result.conflicts, (Conflict(addition, against, (), earlier),))
                 self.assertEqual(result.included, (first, last))
                 self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
                 self.assertEqual(self.git("ls-tree", "-r", "--name-only", result.head, "a", "b", "c"),
@@ -192,7 +193,7 @@ class BatchTest(TestCase):
         with self.assertRaises(GitHubError):
             remote_batch_head(self.root, branch)
 
-    def test_resolving_a_pathless_conflict_needs_review_instead_of_failing_the_carry_check(self):
+    def test_only_a_batch_resolution_accepts_a_conflict_without_paths(self):
         (self.root / "a").mkdir()
         self.commit("a/one", "one")
         self.start = self.commit("a/two", "two")
@@ -208,4 +209,7 @@ class BatchTest(TestCase):
         self.git("mv", "a/new", "b/new")
         self.git("commit", "-m", "Resolve directory split")
         landing = LandingGit(None, self.root, "task/a", "main")
-        self.assertFalse(landing.equivalent(reviewed, split, self.git("rev-parse", "HEAD"), []))
+        head = self.git("rev-parse", "HEAD")
+        self.assertFalse(landing.equivalent(reviewed, split, head, [], pathless=True))
+        with self.assertRaisesRegex(GitHubError, "could not preview the landing merge"):
+            landing.equivalent(reviewed, split, head, [])

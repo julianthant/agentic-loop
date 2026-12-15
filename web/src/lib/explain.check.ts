@@ -18,7 +18,7 @@ assert.equal(readableTitle('reliability-1208: the loop runs unattended'), 'The l
 assert.equal(readableTitle('exports / csv-download'), 'Csv download')
 assert.equal(readableTitle('Plain title with a Note: kept'), 'Plain title with a Note: kept')
 assert.equal(readableTitle('cli / verbs: `fleet stop` ends a round'), 'Fleet stop ends a round')
-assert.equal(readableTitle('page:'), 'page:')
+assert.equal(readableTitle('page:'), 'Page:')
 
 const normal = bullets('exports / csv: download a report as CSV', brief('People can keep a copy of any report. Today they paste rows by hand.', [
   'Add a download control beside each report. (seam: report header)', 'Large reports arrive in parts without losing rows (test).', 'Show a clear message when the file cannot be made.',

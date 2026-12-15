@@ -1,7 +1,8 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Heading, cn } from './components/ui.tsx'
-import { loopTrouble, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { Heading, Pop, cn } from './components/ui.tsx'
+import { liveLabel, loopTrouble, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import type { UpdateNotice } from './lib/updates.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -51,4 +52,20 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
   )
 }
 
-export const nextRead = (next: number | null | undefined, now: number) => `Next GitHub read ${until(next, now)}`
+export function UpdateStatus({ live, notice, next, now }: { live: boolean; notice: UpdateNotice | null; next: number | null | undefined; now: number }) {
+  const { healthy, label } = liveLabel(live, notice?.notes ?? [])
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span role="status" className={cn('inline-flex items-center gap-1.5', !healthy && 'text-you')}>
+        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', healthy ? 'bg-done' : 'border border-you')} />
+        {live && notice ? notice.text : [label, notice?.text].filter(Boolean).join(' · ')}
+      </span>
+      {notice ? (
+        <Pop narrow label="Update sources" trigger={<button type="button" className="rounded-sm font-medium text-foreground underline decoration-faint hover:decoration-foreground pointer-coarse:min-h-11">Sources</button>}>
+          <Heading sub>Update sources</Heading>
+          <ul className="grid gap-2 leading-5">{notice.notes.map((note) => <li key={note} className="[overflow-wrap:anywhere]">{note}</li>)}</ul>
+        </Pop>
+      ) : live && next != null && <span>Next GitHub read {until(next, now)}</span>}
+    </span>
+  )
+}

@@ -14,7 +14,7 @@ export type Card = { status?: { name: string } | null; stage?: { name: string } 
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
 export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
-  number: number; title: string; state: 'open' | 'closed'; html_url?: string
+  number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>

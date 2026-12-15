@@ -98,17 +98,29 @@ export const sampleMeta = (body: unknown): SampleMeta => {
   return { last_good_at, age_seconds, stale, error }
 }
 
-const SAMPLED = { issues: 'Issues', milestones: 'Milestones' } as const
+const SAMPLED = { issues: 'Issues', milestones: 'Milestones', runs: 'CI results' } as const
 
-export function staleNotes(samples: Record<string, SampleMeta> | undefined, status: Status | null, repo: string, now: number) {
-  return Object.entries(SAMPLED).flatMap(([name, label]) => {
+export function clock(at: number, now: number) {
+  const [when, today] = [new Date(at * 1000), new Date(now * 1000)]
+  const time = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return when.toDateString() === today.toDateString() ? time : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
+}
+
+export const staleSources = (samples: Record<string, SampleMeta> | undefined, status: Status | null, repo: string) =>
+  Object.entries(SAMPLED).flatMap(([name, label]) => {
     const meta = status?.sources?.[repo]?.[name] ?? samples?.[name]
-    if (!meta || (!meta.stale && !meta.error)) return []
+    return meta && (meta.stale || meta.error) ? [{ name, label, meta }] : []
+  })
+
+const readable = (error: string | null | undefined, now: number) =>
+  error?.replace(/\b(\w+_at)=(\d{9,11})(?:\.\d+)?/g, (_, name: string, at: string) => `${name.replace('_', ' ')} ${clock(Number(at), now)}`)
+
+export const staleNotes = (samples: Record<string, SampleMeta> | undefined, status: Status | null, repo: string, now: number) =>
+  staleSources(samples, status, repo).map(({ label, meta }) => {
     const age = meta.last_good_at != null ? `last read ${ago(meta.last_good_at, now)}`
       : meta.age_seconds != null ? `${span(meta.age_seconds)} old` : 'never read'
-    return [[`${label} ${meta.stale ? 'stale' : 'error'}`, age, meta.error].filter(Boolean).join(' · ')]
+    return [`${label} ${meta.stale ? 'stale' : 'error'}`, age, readable(meta.error, now)].filter(Boolean).join(' · ')
   })
-}
 
 export const liveLabel = (live: boolean, stale: string[]) =>
   !live ? { healthy: false, label: 'Reconnecting…' } : stale.length ? { healthy: false, label: 'Stale data' } : { healthy: true, label: 'Live' }

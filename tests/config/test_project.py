@@ -40,6 +40,22 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_prefix"):
                 self.load(f"landing_batch_prefix = {bad}\n" + workflow + EXAMPLE, files)
 
+    def test_extra_batch_workflows_map_dispatchable_files_to_path_globs(self):
+        keys = 'landing_batch_prefix = "landing/batch/"\nlanding_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml", "package.yml")
+        good = 'landing_batch_extra_workflows = { "package.yml" = ["packages/**", "pyproject.toml"] }\n'
+        config = self.load(keys + good + EXAMPLE, files)
+        self.assertEqual(config["landing_batch_extra_workflows"], {"package.yml": ["packages/**", "pyproject.toml"]})
+        self.assertNotIn("landing_batch_extra_workflows", self.load(keys + EXAMPLE, files))
+        for bad in ('["package.yml"]', '{ "package.yml" = [] }', '{ "package.yml" = "packages/**" }',
+                    '{ "missing.yml" = ["packages/**"] }', '{ "../package.yml" = ["x"] }',
+                    '{ "batch.yml" = ["packages/**"] }', '{ "package.yml" = ["/abs/**"] }',
+                    '{ "package.yml" = ["../up/**"] }', '{ "package.yml" = [""] }', '{ "package.yml" = [3] }', '{}'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_extra_workflows"):
+                self.load(keys + f"landing_batch_extra_workflows = {bad}\n" + EXAMPLE, files)
+        with self.assertRaisesRegex(ConfigError, "landing_batch_extra_workflows"):
+            self.load(good + EXAMPLE, files)
+
     def test_repository_file_loads(self):
         load_project(Path(__file__).resolve().parents[2])
 

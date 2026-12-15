@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import Conflict, build_batch, publish_batch, remote_batch_head
+from fleet.github.batch import Conflict, build_batch, proof_paths, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 
@@ -190,3 +190,47 @@ class BatchTest(TestCase):
         self.git("remote", "set-url", "origin", remote + "/missing")
         with self.assertRaises(GitHubError):
             remote_batch_head(self.root, branch)
+
+
+class ProofPathsTest(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        for args in (("init", "-b", "main"), ("config", "user.name", "Fleet Tests"), ("config", "user.email", "fleet@localhost")):
+            self.git(*args)
+        (self.root / "packages").mkdir()
+        (self.root / "packages" / "core.py").write_text("core\n")
+        (self.root / "notes.txt").write_text("notes\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def git(self, *args):
+        code, output = git(self.root, *args)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def change(self, *args):
+        self.git("switch", "--detach", self.base)
+        self.git(*args)
+        self.git("commit", "-m", " ".join(args))
+        return self.git("rev-parse", "HEAD")
+
+    def test_renames_deletes_and_edits_select_by_either_side_of_the_complete_diff(self):
+        extras = {"package.yml": ["packages/**"], "docs.yml": ["docs/**"]}
+        self.git("config", "diff.renames", "copies")
+        for args in (("mv", "packages/core.py", "core.py"), ("rm", "packages/core.py")):
+            with self.subTest(args=args):
+                head = self.change(*args)
+                changed, matches = proof_paths(self.root, self.base, head, extras)
+                self.assertIn("packages/core.py", changed)
+                self.assertEqual((bool(matches["package.yml"]), matches["docs.yml"]), (True, []))
+        head = self.change("mv", "notes.txt", "packages/notes.txt")
+        changed, matches = proof_paths(self.root, self.base, head, extras)
+        self.assertEqual(sorted(changed), ["notes.txt", "packages/notes.txt"])
+        self.assertEqual(matches["package.yml"], ["packages/notes.txt"])
+        head = self.change("mv", "notes.txt", "other.txt")
+        self.assertEqual(proof_paths(self.root, self.base, head, extras)[1], {"package.yml": [], "docs.yml": []})
+
+    def test_unreadable_commits_fail_closed(self):
+        with self.assertRaises(GitHubError):
+            proof_paths(self.root, self.base, "f" * 40, {"package.yml": ["packages/**"]})

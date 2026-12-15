@@ -1,0 +1,142 @@
+import base64
+from fleet.github.client import GitHubError
+
+from tests.config import write_workflows
+
+from .support import REPO
+from .test_batch_landing import PREFIX, BatchLandingCase
+
+WORKFLOWS = f"repos/{REPO}/actions/workflows/"
+KEYS = f'landing_batch_prefix = "{PREFIX}"\nlanding_batch_workflow = "batch.yml"\n'
+
+
+class BatchProofCase(BatchLandingCase):
+    def setUp(self):
+        self.dispatches = []
+        self.lose_dispatch = False
+        self.workflow_text = "on:\n  workflow_dispatch:\n"
+        super().setUp()
+        self.extras('{ "package.yml" = ["task.txt", "packages/**"], "docs.yml" = ["docs/**"] }')
+
+    def extras(self, table):
+        write_workflows(self.project.root, "package.yml", "docs.yml")
+        self.configure(KEYS + f"landing_batch_extra_workflows = {table}\n")
+
+    def github_rest(self, method, path, fields):
+        if path == f"repos/{REPO}":
+            return {"default_branch": "main"}
+        if path.startswith(f"repos/{REPO}/contents/.github/workflows/"):
+            if self.workflow_text is None:
+                raise GitHubError("Not Found")
+            return {"content": base64.b64encode(self.workflow_text.encode()).decode(), "encoding": "base64"}
+        if path.startswith(WORKFLOWS) and method == "GET":
+            name = path.removeprefix(WORKFLOWS)
+            return {"state": "active", "path": f".github/workflows/{name}"}
+        if path.startswith(WORKFLOWS) and path.endswith("/dispatches"):
+            self.dispatches.append((path.removeprefix(WORKFLOWS).split("/")[0], fields["ref"]))
+            if self.lose_dispatch:
+                raise GitHubError("lost reply")
+            return {"workflow_run_id": 300 + len(self.dispatches) - 1}
+        return super().github_rest(method, path, fields)
+
+    def manual(self, batch, number=300, workflow="package.yml", **fields):
+        return self.batch_run(batch, number, event="workflow_dispatch", path=f".github/workflows/{workflow}",
+                              pull_requests=[]) | fields
+
+    def pinned(self):
+        batch = self.reach("checking")
+        self.pr_run = self.batch_run(batch)
+        self.runs(self.pr_run)
+        self.step("checking")
+        self.runs(self.pr_run, self.manual(batch, status="in_progress", conclusion=None))
+        return self.step("checking")
+
+
+class BatchProofTest(BatchProofCase):
+    def test_selected_proof_is_dispatched_once_on_the_batch_branch_and_gates_testing(self):
+        batch = self.reach("checking")
+        self.runs(self.batch_run(batch))
+        sent = self.step("checking")
+        self.assertEqual(self.dispatches, [("package.yml", batch["branch"])])
+        self.assertEqual(sent["checks"], {"package.yml": {"ref": batch["branch"], "id": 300, "attempt": None}})
+        running = self.manual(batch, status="in_progress", conclusion=None)
+        self.runs(self.batch_run(batch), running)
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["attempt"], 1)
+        for _ in range(3):
+            self.assertEqual(self.step("checking")["run"]["conclusion"], "success")
+        self.runs(self.batch_run(batch), self.manual(batch))
+        self.step("tested")
+        self.assertEqual(len(self.dispatches), 1)
+
+    def test_unmatched_paths_dispatch_nothing(self):
+        self.extras('{ "docs.yml" = ["docs/**"] }')
+        batch = self.reach("checking")
+        self.runs(self.batch_run(batch))
+        self.step("checking")
+        self.assertEqual(self.step("tested")["checks"], {})
+        self.assertEqual(self.dispatches, [])
+
+    def test_lost_dispatch_reply_reconciles_without_a_second_dispatch(self):
+        batch = self.reach("checking")
+        self.lose_dispatch = True
+        self.runs(self.batch_run(batch))
+        self.step()
+        self.assertEqual(self.store.landing_batch()["checks"]["package.yml"], {"ref": batch["branch"], "id": None, "attempt": None})
+        for _ in range(3):
+            held = self.step()
+            self.assertIn("not confirmed", held["blockers"][0])
+            self.assertEqual(held["stage"], "checking")
+        self.runs(self.batch_run(batch), self.manual(batch, 301, head_sha=self.base))
+        self.assertIn("not confirmed", self.step()["blockers"][0])
+        self.runs(self.batch_run(batch), self.manual(batch, 301), self.manual(batch, 302))
+        self.assertIn("More than one", self.step()["blockers"][0])
+        self.runs(self.batch_run(batch), self.manual(batch, 301))
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["id"], 301)
+        self.assertEqual(len(self.dispatches), 1)
+
+    def test_workflow_unavailable_on_the_default_branch_is_never_dispatched(self):
+        batch = self.reach("checking")
+        self.runs(self.batch_run(batch))
+        self.workflow_text = "on: pull_request\n"
+        held = self.step()
+        self.assertEqual((held["checks"], held["blockers"]),
+                         ({}, ["Extra proof package.yml is not dispatchable from the default branch."]))
+        self.workflow_text = None
+        self.assertEqual(self.step()["blockers"], ["Evidence for the checking batch is unavailable."])
+        self.assertEqual(self.dispatches, [])
+
+    def test_foreign_manual_run_fails_closed(self):
+        batch = self.reach("checking")
+        self.runs(self.batch_run(batch), self.manual(batch, 299))
+        self.assertIn("did not dispatch", self.step()["blockers"][0])
+        self.assertEqual(self.dispatches, [])
+
+    def test_red_or_cancelled_proof_holds_and_a_rerun_attempt_replaces_it(self):
+        batch = self.pinned()
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.runs(self.pr_run, self.manual(batch, conclusion=conclusion))
+                held = self.step()
+                self.assertEqual(held["stage"], "checking")
+                self.assertEqual(held["blockers"], [f"Extra proof package.yml run 300 attempt 1 ended with {conclusion}."])
+        self.runs(self.pr_run, self.manual(batch, run_attempt=2, status="queued", conclusion=None))
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["attempt"], 2)
+        self.runs(self.pr_run, self.manual(batch, run_attempt=2))
+        self.step("checking")
+        self.step("tested")
+        self.assertEqual(len(self.dispatches), 1)
+
+    def test_moved_base_rebuilds_and_dispatches_again_on_the_new_generation(self):
+        old = self.pinned()
+        self.command("switch", "main")
+        self.commit_file("new.txt", "another change")
+        self.command("push", "origin", "main")
+        self.command("switch", old["members"][0]["branch"])
+        new = self.step("reserved")
+        self.assertEqual(new["checks"], {})
+        self.batch_pulls = []
+        for stage in ("admitted", "built", "published", "checking"):
+            new = self.step(stage)
+        self.runs(self.batch_run(new))
+        self.step("checking")
+        self.assertEqual(self.dispatches, [("package.yml", old["branch"]), ("package.yml", new["branch"])])

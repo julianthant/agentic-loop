@@ -124,7 +124,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             with open_project(project.database, accounts=accounts) as store:
                 forget_coder_sessions(store, [number])
             return
-        use_link = round_state or (not registered and (not retry or key in pending))
+        use_link = round_state or not registered
         hosts = pending.setdefault(key, set(project.hosts))
         ticket, info = read_ticket(row)
         for action in decide([ticket], leases.values(), 0):

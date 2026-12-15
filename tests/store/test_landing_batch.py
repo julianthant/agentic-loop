@@ -114,7 +114,7 @@ class LandingBatchTest(unittest.TestCase):
                 db.commit()
                 store.record_owned(issue, "pr", "", str(member["pull"]))
                 store.record_owned(issue, "remote_branch", "", f"task/{issue}")
-            for number in (21, 22):
+            for number in (21, 23):
                 store.adopt_pull(dict(repository=REPO, issue=None, kind="operator", branch=f"task/extra-{number}",
                                       pull=number, head=str(number) * 20), disarm=False)
         with open_project(self.path) as store:

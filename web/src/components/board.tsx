@@ -66,7 +66,8 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
           </section>
         ))}
       </div>
-      <table className="w-full border-collapse text-[13px] max-md:hidden">
+      <div className="overflow-x-auto max-md:hidden">
+      <table className="w-full min-w-[720px] border-collapse text-[13px]">
         <thead><tr className="border-b text-left text-xs text-muted-foreground">
           <th className="py-2 pr-3 font-medium">Ticket</th><th className="py-2 pr-3 font-medium">Stage</th>
           <th className="py-2 pr-3 font-medium">Status</th><th className="py-2 font-medium">Who</th>
@@ -85,6 +86,7 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
           </tbody>
         ))}
       </table>
+      </div>
     </>
   )
 }

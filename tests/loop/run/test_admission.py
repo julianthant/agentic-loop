@@ -27,10 +27,8 @@ class TurnsUnreachable(FakeOrca):
         super().__init__()
         self.accounts, self.clock = accounts, clock
         self.change = change or (lambda: self.accounts.record_unreachable(MAC, at=self.clock.now + 1))
-        self.requests = []
 
     def start_worker(self, **fields):
-        self.requests.append(fields["request"])
         self.change()
         return super().start_worker(**fields)
 
@@ -186,9 +184,8 @@ class ClaimAdmissionTest(LoopCase):
         orca = self.loop.orcas["mac"] = self.orcas["mac"] = TurnsUnreachable(self.accounts, self.clock, change)
         self.check()
         self.assertEqual(orca.workers, [])
-        self.assertEqual([fields for name, fields in orca.calls if name == "start_worker"], [])
-        [request] = orca.requests
-        self.assertIsNone(self.accounts.check_state(worker_start_key(request))["result"])
+        [call] = [fields for name, fields in orca.calls if name == "start_worker"]
+        self.assertIsNone(self.accounts.check_state(worker_start_key(call["request"]))["result"])
         self.assertEqual(self.leases(), [])
 
     def test_usage_that_turns_stale_after_the_pick_starts_nothing(self):

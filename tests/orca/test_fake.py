@@ -28,7 +28,7 @@ class FakeOrcaTest(unittest.TestCase):
                          ["start_worker", "send_text", "rename_tab", "stop_worker"])
         self.assertEqual(orca.calls[1], ("send_text", {"terminal": started["terminal"], "text": "hi"}))
 
-    def test_a_start_refused_before_it_launches_records_no_start(self):
+    def test_a_refused_attempt_records_the_call_but_creates_no_worker(self):
         orca = FakeOrca()
 
         def refuse():
@@ -37,12 +37,12 @@ class FakeOrcaTest(unittest.TestCase):
 
         with self.assertRaises(OrcaError):
             start(orca, before_start=refuse)
-        self.assertEqual([name for name, _ in orca.calls], ["send_text"])
+        self.assertEqual([name for name, _ in orca.calls], ["start_worker", "send_text"])
         self.assertEqual(orca.workers, [])
         start(orca)
-        self.assertEqual([name for name, _ in orca.calls], ["send_text", "start_worker"])
+        self.assertEqual([name for name, _ in orca.calls], ["start_worker", "send_text", "start_worker"])
 
-    def test_a_start_runs_before_start_ahead_of_recording_the_launch(self):
+    def test_preparation_updates_the_recorded_attempt(self):
         orca = FakeOrca()
         seen = []
 
@@ -52,23 +52,23 @@ class FakeOrcaTest(unittest.TestCase):
             return "/prepared", "prepared brief"
 
         start(orca, before_start=prepare)
-        self.assertEqual(seen, [[]])
-        self.assertEqual([name for name, _ in orca.calls], ["send_text", "start_worker"])
-        self.assertEqual((orca.calls[1][1]["worktree"], orca.calls[1][1]["brief"]),
+        self.assertEqual(seen, [["start_worker"]])
+        self.assertEqual([name for name, _ in orca.calls], ["start_worker", "send_text"])
+        self.assertEqual((orca.calls[0][1]["worktree"], orca.calls[0][1]["brief"]),
                          ("/prepared", "prepared brief"))
 
-    def test_a_refused_before_start_leaves_a_queued_start_failure_unfired(self):
+    def test_a_queued_start_failure_precedes_preparation(self):
         orca = FakeOrca()
         orca.fail_next("start_worker")
 
         def refuse():
             raise OrcaError("account held")
 
+        with self.assertRaisesRegex(OrcaError, "start_worker failed"):
+            start(orca, before_start=refuse)
         with self.assertRaisesRegex(OrcaError, "account held"):
             start(orca, before_start=refuse)
-        self.assertEqual(orca.calls, [])
-        with self.assertRaisesRegex(OrcaError, "start_worker failed"):
-            start(orca)
+        self.assertEqual(orca.workers, [])
 
     def test_lists_workers_of_a_run(self):
         orca = FakeOrca()

@@ -213,11 +213,11 @@ class HandoffTest(unittest.TestCase):
         self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
         self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})
 
-    def test_a_successor_start_that_fails_after_the_fence_leaves_the_incumbent_stopped(self):
+    def test_a_failed_successor_start_stops_nothing(self):
         before = self.coder()
         self.orca.fail_next("start_worker")
         self.assertEqual(self.handoff()[0], 1)
-        self.assertIn("stop_worker", [name for name, _ in self.orca.calls])
+        self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
         [lease] = self.leases()
         self.assertEqual((lease.session, lease.updated_at), (before.session, before.updated_at))
 

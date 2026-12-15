@@ -222,7 +222,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(self.fleet("reroute", "7", "--tier", "hard")[0], 0)
         self.assertEqual(self.named_terminals(), {"term_third"})
 
-    def test_a_start_refused_after_the_fence_leaves_no_live_worker_and_retries_with_a_new_request(self):
+    def test_a_refused_start_retries_with_a_new_request_and_the_current_terminal(self):
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         started = {fields["request"] for fields in self.starts()}
@@ -233,7 +233,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(code, 1)
         self.assertIn("start_worker failed", err)
         self.assertEqual(self.leases()[0].restarts, 0)
-        self.assertEqual(len(self.live_workers()), 0)
+        self.assertEqual(len(self.live_workers()), 1)
         refused = self.starts()[-1]["request"]
         self.assertNotIn(refused, started)
         self.assertEqual(self.named_terminals(), {"term_second"})

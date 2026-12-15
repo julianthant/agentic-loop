@@ -150,3 +150,21 @@ Retry the same cut with its original request ID. Updates and release require the
 record, including revision, attempt and operation. On a stale result, read the record again
 and reconcile the saved receipts before retrying. Completed generations remain available through
 `store.landing_batch(generation)`.
+
+### Batch member admission
+
+Landing remains serial by default. The batch caller uses `batch_admission.candidates` to
+select owned task PRs in readiness order and passes those records unchanged to
+`store.start_batch`. A candidate still needs admission under the slot before assembly.
+Run `batch_admission.admit` off the loop thread with the current record for both passes.
+
+- A `reserved` batch advances to `admitted` only after every member qualifies and its
+  own auto-merge is confirmed off. A saved disarm operation requires readback before
+  continuing. An uncertain write stays on hold.
+- A `tested` batch with a built head advances to `merge_ready` only after the same checks
+  pass again for the entire snapshot. The merger must separately verify the tested
+  tree and batch checks. A moved base requires a rebuild.
+
+Use only the returned revision. A missing result means stop and reread landing status.
+Never remove a failing member from a tested tree. A task CI skip permits review of that
+one head only. It supplies no admission evidence.

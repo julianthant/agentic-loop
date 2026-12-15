@@ -1,11 +1,12 @@
 import io
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from hashlib import sha256
 from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.github.client import GitHubError
-from fleet.loop.run.batch_admission import admit, candidates
+from fleet.loop.run.batch_admission import admit, candidates, operator_failure
 from fleet.store import open_project
 
 from .support import REPO
@@ -112,11 +113,9 @@ class BatchAddTest(LandingCase):
         self.assertEqual(self.store.batch_pulls(REPO), [])
 
     def test_operator_outcomes_hold_only_the_pinned_generation(self):
-        from fleet.loop.run.batch_admission import operator_failure
-
         self.assertEqual(self.add(), 0)
         [pin] = self.members()
-        leases = self.leases()
+        leases = [replace(lease, age_seconds=0) for lease in self.leases()]
         batch = self.store.start_batch(REPO, self.base, [pin], "cut")
         self.assertIsNone(operator_failure(self.store, batch, self.base, "conflict"))
         for reason in ("conflict", "failed checks"):
@@ -127,7 +126,7 @@ class BatchAddTest(LandingCase):
             self.assertIsNone(operator_failure(self.store, batch, self.head, reason))
             self.assertIsNone(admit(self.loop, self.project, self.store, held))
             batch = held
-        self.assertEqual(self.leases(), leases)
+        self.assertEqual([replace(lease, age_seconds=0) for lease in self.leases()], leases)
         self.assertEqual(self.writes, [])
         self.assertEqual(self.store.ticket_rounds(REPO), {})
         self.assertTrue(self.store.finish_batch(batch))

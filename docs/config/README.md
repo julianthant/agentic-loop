@@ -23,7 +23,7 @@ handoff commands.
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
 | `landing_batch_prefix` | no | Branch prefix such as `landing/batch/`. Set both batch keys together or omit both. |
-| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair is validated only. Landing stays serial. |
+| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair allows operator PR intake. The loop still lands serially. |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | One workflow file such as `"release.yml"` or a list such as `["staging.yml", "production.yml", "codeql.yml"]`. All names must be distinct, existing `.yml` or `.yaml` files in the project’s `.github/workflows`. An empty list fails to load. One name in either form keeps branch alerts only. With two or more names the service also [alerts on failed runs on open pull requests](../install.md) into staging or production. |
@@ -145,7 +145,7 @@ It prints JSON with the current stage, generation, ordered members, blockers and
 shows `empty` and a ticket owner shows `serial`. An interrupted operation keeps its saved stage,
 operation and receipts. A slot missing its batch record shows `interrupted`.
 
-The store reserves the same slot for a batch and records its base and ordered issue heads once.
+The store reserves the same slot for a batch and records its base and ordered member heads once.
 Retry the same cut with its original request ID. Updates and release require the full current
 record, including revision, attempt and operation. On a stale result, read the record again
 and reconcile the saved receipts before retrying. Completed generations remain available through
@@ -160,7 +160,7 @@ Batch admission also requires an explicit `Gate:` line. Use `Gate: none` when th
 no gate. Serial landing still treats an omitted line as no gate.
 
 The batch caller uses `batch_admission.candidates` to
-select owned task PRs in readiness order and passes those records unchanged to
+select owned task PRs and queued operator PRs in readiness order and passes those records unchanged to
 `store.start_batch`. A candidate still needs admission under the slot before assembly.
 Run `batch_admission.admit` off the loop thread with the current record for both passes.
 
@@ -174,3 +174,31 @@ Run `batch_admission.admit` off the loop thread with the current record for both
 Use only the returned revision. A missing result means stop and reread landing status.
 Never remove a failing member from a tested tree. A task CI skip permits review of that
 one head only. It supplies no admission evidence.
+
+### Add a non-ticket PR
+
+On the loop host, use a private operator shell with the project's separate
+`FLEET_OPERATOR_TOKEN`. Both batch settings must be configured. Supply the full
+reviewed SHA and repeat `--scope` for each allowed path or glob.
+
+```sh
+fleet batch add-pr 42 --project . --repo owner/repo --branch task/update-guide \
+  --head "$reviewed_sha" --scope 'docs/**'
+```
+
+The open, ready PR must come from the same repository on a task CI branch
+outside the batch prefix and target the configured base. Fleet checks for a
+trusted author, a trusted GitHub approval on that commit, passing task CI,
+required metadata, a clean merge and a nonempty diff inside the supplied scope.
+A ticket claim, hold, closing reference or change requiring separate ticket
+approval prevents adoption. No issue or coder is created.
+
+Fleet disables auto-merge and confirms it before queueing the PR. Repeat the
+same command after a lost reply. A retry cannot replace the saved head or
+repeat an uncertain write. An active batch refuses additions. Queueing does
+not start a batch or change the project's landing mode.
+
+An operator member has a PR number and a null issue. The batch caller passes
+its pinned head and the conflict or isolated failure reason to
+`batch_admission.operator_failure`. Check `fleet landing status` for the
+operator hold. Keep these members out of ticket dispatch, closure and cleanup.

@@ -69,7 +69,8 @@ def changes(ticket, row, state, live, hosts, tiers, *, migrate=False):
         if migrate and "later" in labels:
             wanted.add("held")
             managed.add("later")
-    return status if status != ticket.card else None, wanted - labels, managed - wanted
+    current = "Active" if ticket.card == "In Progress" and not migrate else ticket.card
+    return status if status != current else None, wanted - labels, managed - wanted
 
 
 def apply_changes(tracking, repo, issue, status, add, remove):

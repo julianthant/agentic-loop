@@ -129,7 +129,8 @@ class LoopOrca(FakeOrca):
 
     def stop_worker(self, dispatch, *, terminal=None):
         result = super().stop_worker(dispatch, terminal=terminal)
-        self.harness.setdefault(dispatch, {"worker": {"state": "stopped"}})
+        shown = self.harness.get(dispatch) or {}
+        self.harness[dispatch] = shown | {"worker": (shown.get("worker") or {}) | {"state": "stopped"}}
         return result
 
 

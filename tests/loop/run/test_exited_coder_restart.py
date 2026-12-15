@@ -271,6 +271,7 @@ class ExitedCoderRestartTest(LoopCase):
     def test_restart_reports_started_only_after_a_launch_receipt(self):
         self.open_lease(age=16 * 60)
         orca = self.loop.orcas["mac"] = HangingOrca()
+        orca.lease_terminals = {"ctx_old_1": "term_old_1"}
         self.addCleanup(orca.release.set)
 
         self.assertEqual(self.restarts(self.loop.check()), ["queued"])

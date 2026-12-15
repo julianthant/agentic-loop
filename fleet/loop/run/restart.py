@@ -1,15 +1,19 @@
 from contextlib import contextmanager
 from functools import partial
+from pathlib import Path
 from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import gone, recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.custody import GONE, recover_replacement, replacement_lock, restart_request_key
 from fleet.loop.run.fenced import report_stopped
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.log import NO_SUCCESSOR, UNCONFIRMED_SUCCESSOR
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
+from fleet.loop.run.questions import cancel_replacement
+from fleet.orca import OrcaError
+from fleet.orca.harness import matches_worker, read_harness
 from fleet.orca.launch import launched
 from fleet.store import Decision, DecisionsStore, lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
@@ -175,19 +179,66 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
                     cleanup_failed("predecessor exit could not be confirmed")
             clear_replacement_decisions(accounts, lease)
 
-    stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
+    def stopped_first():
+        if not fence(old_orca, accounts, machine["accounts"], project.database, lease, request):
+            key = predecessor_key(accounts, project.database, lease, request)
+            if not proven_exit(old_orca, accounts, key, old):
+                raise held_predecessor(accounts, project.database, lease, request)
+        return old.host == seat.host
+
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
-                     fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old(),
-                     publish_restart=transfer)
+                     fenced=stopped_first, publish_restart=transfer)
     try:
         session, _ = launch(answers=answers)
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
-        if old_orca is not None and not launched(old.dispatch) and gone(old_orca, old.dispatch, {"terminal": old.terminal}):
-            accounts.reservations(seats.record_exit, old.dispatch, now(), host=old.host, terminal=old.terminal)
+        if not launched(old.dispatch):
+            key = accounts.reservations(seats.predecessor, project.database, lease, request, now(), register_only=True)
+            exited = proven_exit(old_orca, accounts, key, old)
+            if exited is None:
+                cancel_replacement(project.database, request, machine["accounts"])
+                raise held_predecessor(accounts, project.database, lease, request) from error
+            if exited:
+                accounts.reservations(seats.record_exit, old.dispatch, now(), host=old.host, terminal=old.terminal)
         with open_project(project.database, accounts=machine["accounts"]) as store:
             answers = [answer for _, answer in store.freeze_brief(lease, request)]
         session, _ = launch(answers=answers)
     return session
+
+
+STOP_UNCONFIRMED = "predecessor stop unconfirmed"
+
+
+def predecessor_key(accounts, database, lease, request):
+    return accounts.reservations(seats.predecessor, str(Path(database).resolve()), lease, request, time())
+
+
+def proven_exit(orca, accounts, key, old) -> bool | None:
+    if orca is None or launched(old.dispatch) or accounts.reservations(seats.uncertain, key):
+        return None
+    try:
+        info = orca.worker_state(old.dispatch, terminal=old.terminal)
+    except OrcaError as error:
+        return True if error.code in GONE else None
+    except OSError:
+        return None
+    if not matches_worker(info, old.dispatch, old.terminal):
+        return None
+    shown, worker, resource = read_harness(info, 0), info.get("worker") or {}, info.get("terminalResource") or {}
+    process = worker.get("state") in ("stopped", "lost") or shown["liveness"] in ("exited", "dead")
+    closed = (resource.get("releaseState") == "released" or shown["terminal_state"] in ("exited", "released")
+              or shown["connected"] is False)
+    return process and closed
+
+
+def held_predecessor(accounts, database, lease, request):
+    key = predecessor_key(accounts, database, lease, request)
+    accounts.reservations(seats.flag_replacement, key, STOP_UNCONFIRMED)
+    worker = next(iter(accounts.reservations(seats.replacements, key)), None)
+    reason = (worker or {}).get("uncertain") or STOP_UNCONFIRMED
+    error = OrcaError(f"the old coder {lease.session.dispatch} is not confirmed stopped ({reason}); "
+                      "no replacement started until fleet release clears the hold")
+    error.refused = True
+    return error

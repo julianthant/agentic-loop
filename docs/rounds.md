@@ -84,8 +84,7 @@ lease. A round parked for an operator decision keeps its existing reason.
 
 ## Resource custody
 
-Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true`.
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
@@ -110,13 +109,14 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
-starts on the resource's host across projects. Other hosts remain eligible.
-Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
-The command is safe to repeat during the grant. The hold ends at the first of
-that mark, release, or 20 minutes from the grant. Each promotion gets its own
-hold. The grant's time budget continues to run from the grant.
+Both quiet modes hold fresh automatic coder and reviewer starts across projects on the resource's host.
+Other hosts, running sessions, prompts, wakes and replacements for existing leases continue.
+Each promotion gets a new hold and budget, both timed from the grant.
+
+- `quiet_start = "release"` holds starts until release or budget expiry (`max_minutes`, default 60), whichever comes first.
+  `fleet custody started` leaves the hold intact. Budget expiry allows starts while the holder keeps custody.
+- `quiet_start = true` holds starts until the first of measurement start, release or 20 minutes.
+  Mark measurement start with `fleet custody started <resource>` (add `--operator` for operator grants). Repeating it is safe.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff

@@ -84,3 +84,21 @@ class LandingBatchTest(unittest.TestCase):
                 with self.subTest(members=members), self.assertRaises(ValueError):
                     store.start_batch(REPO, "a" * 40, members, "cut")
             self.assertEqual(store.landing_slot(), [])
+
+    def test_mixed_cut_preserves_queue_order_and_consumes_only_the_reserved_pins(self):
+        with open_project(self.path, clock=lambda: 10) as store:
+            for number in (22, 21):
+                pin = dict(repository=REPO, issue=None, kind="operator", branch=f"task/extra-{number}",
+                           pull=number, head=str(number) * 20)
+                self.assertTrue(store.adopt_pull(pin, disarm=False))
+            first, second = store.batch_pulls(REPO)
+            ticket = dict(MEMBERS[0], ready_at=9)
+            self.assertIsNone(store.start_batch(REPO, "b" * 40, [ticket, second, first], "cut"))
+            self.assertIsNone(store.start_batch(REPO, "b" * 40, [first, ticket], "cut"))
+            self.assertIsNone(store.start_batch(REPO, "b" * 40, [dict(first, head="a" * 40)], "cut"))
+            batch = store.start_batch(REPO, "b" * 40, [ticket, first], "cut")
+        with open_project(self.path) as store:
+            self.assertEqual(store.landing_batch(), batch)
+            self.assertEqual(store.batch_pulls(REPO), [second])
+            self.assertEqual(store.batch_pulls(REPO, batch["generation"]), [first])
+            self.assertEqual(store.start_batch(REPO, "b" * 40, [ticket, first], "cut"), batch)

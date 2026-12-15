@@ -90,7 +90,7 @@ export function Panel({ title, meta, right, children, className, id, sub }: {
 
 export function Region({ title, meta, right, children, id }: { title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; id: string }) {
   return (
-    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <h2 id={id} className="scroll-mt-16 text-lg font-bold tracking-[-0.015em]">{title}</h2><Meta meta={meta} right={right} />
       </div>
@@ -107,7 +107,7 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-1.5 text-[13px] text-muted-foreground">{children}</p>
 }
 
-export function Pop({ trigger, children }: { trigger: ReactNode; children: ReactNode }) {
+export function Pop({ trigger, label, narrow, children }: { trigger: ReactNode; label?: string; narrow?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -121,13 +121,14 @@ export function Pop({ trigger, children }: { trigger: ReactNode; children: React
     <P.Root open={open} onOpenChange={setOpen}>
       <P.Trigger asChild ref={anchor}>{trigger}</P.Trigger>
       <P.Portal>
-        <P.Content side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+        <P.Content aria-label={label} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always"
           onCloseAutoFocus={(event) => { event.preventDefault(); anchor.current?.focus({ preventScroll: true }) }}
-          className="pop relative z-50 flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[min(440px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
-          <P.Close aria-label="Close details" className="absolute top-2 right-2 z-10 grid size-8 place-items-center rounded-md bg-popover text-muted-foreground hover:bg-accent hover:text-foreground">
+          className={cn('pop relative z-50 flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]',
+            narrow ? 'w-[min(380px,calc(100vw-24px))]' : 'w-[min(440px,calc(100vw-24px))]')}>
+          <P.Close aria-label="Close details" className="absolute top-2 right-2 z-10 grid size-8 place-items-center rounded-md bg-popover pointer-coarse:size-11 text-muted-foreground hover:bg-accent hover:text-foreground">
             <X aria-hidden className="size-4" />
           </P.Close>
-          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain p-4 pr-12">{children}</div>
+          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain p-4 pr-12 pointer-coarse:pr-14">{children}</div>
         </P.Content>
       </P.Portal>
     </P.Root>

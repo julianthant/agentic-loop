@@ -9,6 +9,7 @@ from fleet.cli.review import SHA
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import task_branch_problem
+from fleet.loop.decide.ci_steps import before_check
 from fleet.loop.escalation import RED, trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import read_ticket
@@ -16,10 +17,6 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 
 ISSUE_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]*", re.ASCII)
-SETUP_STEP = re.compile(
-    r"Set up job|Complete job|Install lint tool|Run npm ci|"
-    r"(?:Post )?Run actions/(?:checkout|setup-node|setup-python)@[\w./-]+"
-)
 
 
 def add_parser(verbs):
@@ -119,11 +116,3 @@ def cancelled_before_checks(repo, run_id, commit):
     cancelled = [job.get("steps") for job in jobs if job.get("conclusion") == "cancelled"]
     return bool(cancelled) and all(isinstance(steps, list) and steps and all(before_check(step) for step in steps)
                                    for steps in cancelled)
-
-
-def before_check(step):
-    return isinstance(step, dict) and (
-        step.get("conclusion") == "skipped"
-        or (step.get("status") in ("pending", "queued") and not step.get("started_at") and not step.get("conclusion"))
-        or (isinstance(step.get("name"), str) and SETUP_STEP.fullmatch(step["name"]) is not None)
-    )

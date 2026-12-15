@@ -164,7 +164,7 @@ class CheckerTest(TestCase):
         other = AccountKey("local", "codex", "other")
 
         def unreadable(host):
-            raise ConnectionError("unreachable")
+            raise TimeoutError("unreachable")
 
         config = {"accounts": {"other": {"agent": "codex", "hosts": ["local"]}}}
         check_accounts(self.store, config, read_host=unreadable, now=21)

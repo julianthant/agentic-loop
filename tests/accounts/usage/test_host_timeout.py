@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from time import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fleet.accounts.usage import check_accounts
 from fleet.config.machine import load_machine
@@ -10,6 +10,18 @@ from tests.cli.controls_support import ControlsCase, SOL
 
 
 class HostTimeoutTest(ControlsCase):
+    def test_start_can_use_a_fresh_account_when_the_probe_times_out(self):
+        probe = Mock(side_effect=TimeoutError("timed out"))
+
+        def refresh(store, machine):
+            check_accounts(store, machine, read_host=probe)
+
+        with patch("fleet.cli.start.check_accounts", refresh):
+            code, _, error = self.fleet("start", "7", "--route", SOL)
+        probe.assert_called_once_with("mac")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(self.leases()[0].session.route, SOL)
+
     def test_start_and_roadmap_report_the_last_successful_probe_when_usage_expires(self):
         at = int(time()) + 10
         machine = load_machine()

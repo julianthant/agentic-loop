@@ -47,6 +47,14 @@ class LandingBatchTest(unittest.TestCase):
             self.assertEqual(store.landing_batch(1), checking)
             self.assertEqual(store.landing_batch(), next_batch)
 
+    def test_plain_release_preserves_published_generation_with_structured_pull(self):
+        with open_project(self.path) as store:
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut")
+            saved = store.update_batch(batch, stage="checking", branch="batch/1", built_head="b" * 40,
+                                       pull={"number": 42, "node": "PR_42"}, receipts={"push": "b" * 40, "open": 42})
+            self.assertTrue(store.finish_batch(saved))
+            self.assertEqual(store.landing_batch(saved["generation"]), saved)
+
     def test_the_cut_pins_its_workflow(self):
         with open_project(self.path) as store:
             batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut", workflow="batch.yml")

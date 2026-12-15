@@ -9,7 +9,8 @@ from urllib.request import Request, urlopen
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.client import GitHub
 from fleet.github.labels import update_labels
-from fleet.github.tickets import REF, branch_name, tier_kind_lines
+from fleet.github.blockers import named_blockers
+from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.jobs import CARD_RETRY
@@ -262,18 +263,16 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
 
 
 def _unlinked_blockers(row):
-    named = _line(row.get("body"), "Blocked by")
-    if not named or named.casefold() == "none":
-        return ()
-    linked = [((link.get("repository") or {}).get("nameWithOwner"), link["number"])
-              for link in row.get("blocked_by") or ()]
-    matches = [REF.fullmatch(text.strip().strip("`").strip()) for text in named.split(",")]
-    return tuple(int(match[2]) for match in matches
-                 if match and not any(_same_issue(match[1], int(match[2]), *link) for link in linked))
+    repo = _repository(row)
+    linked = {((link.get("repository") or {}).get("nameWithOwner") or repo or "").casefold(), link["number"])
+              for link in row.get("blocked_by") or ()}
+    return tuple(number for name, number in named_blockers(row.get("body"), repo)
+                 if ((name or "").casefold(), number) not in linked)
 
 
-def _same_issue(repo, number, link_repo, link_number):
-    return number == link_number and (None in (repo, link_repo) or repo.casefold() == link_repo.casefold())
+def _repository(row):
+    match = re.fullmatch(r"https://api\.github\.com/repos/([\w.-]+/[\w.-]+)", str(row.get("repository_url") or ""))
+    return match[1] if match else None
 
 
 def issue_comments(row):

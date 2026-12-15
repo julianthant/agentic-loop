@@ -63,7 +63,7 @@ def worker_verdict(orca, worker, *, local_host=None):
     if not stale or not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):
         return Verdict.UNKNOWN
     if listing["terminals"] and listing_absent(listing, terminal, pane, execution, dispatch,
-                                               require_identity=True):
+                                               require_identity=True, pane_identity=True):
         return Verdict.GONE
     return Verdict.UNKNOWN
 

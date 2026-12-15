@@ -19,8 +19,8 @@ class BatchRequiredTest(BatchRedCase):
         self.job_rows[number] = [self.job(sample, *steps, **job)]
         return self.required_row(number, self.job_rows[number][0]["name"])
 
-    def required_row(self, number, name, bucket="fail"):
-        return {"name": name, "bucket": bucket, "link": f"/actions/runs/{number}/job/1"}
+    def required_row(self, number, name, bucket="fail", job=None):
+        return {"name": name, "bucket": bucket, "link": f"/actions/runs/{number}/job/{job or number * 10 + 1}"}
 
     def step_required(self, *rows, pending=False):
         self.required.return_value = pending, list(rows)
@@ -72,6 +72,36 @@ class BatchRequiredTest(BatchRedCase):
 
     def test_setup_failure_waits_for_every_failed_required_row_before_its_one_rerun(self):
         batch, held = self.hold_unresolved(*NO_RUNNER)
+        self.assertEqual((held["generation"], held["receipts"]["rerun"]["run"]), (batch["generation"], 202))
+        self.reruns.assert_called_once_with(REPO, 202)
+
+    def hold_unlinked(self, *steps):
+        self.add_members(2)
+        batch = self.green_batch()
+        first = self.fail_required(batch, 202, *steps)
+        second = self.required_row(202, "checks", job=2022)
+        [known] = self.job_rows[202]
+        other = known | {"id": 2022}
+        unlinked = second | {"link": "/actions/runs/202"}
+        gaps = {"missing": ([known], second), "earlier attempt": ([known, known | {"id": 2023}], second),
+                "same job twice": ([known, other], first), "no job link": ([known, other], unlinked),
+                "repeated job": ([known, other, other], second), "no job ID": ([known, known | {"id": None}], second),
+                "passed": ([known, other | {"conclusion": "success"}], second)}
+        for name, (jobs, row) in gaps.items():
+            for rows in ((first, row), (row, first)):
+                with self.subTest(gap=name, first=rows[0]["link"]):
+                    self.job_rows[202] = jobs
+                    self.assert_untouched(batch, self.step_required(*rows))
+        self.job_rows[202] = [known, other]
+        return batch, self.step_required(first, second)
+
+    def test_confirmed_check_needs_the_linked_job_of_every_row(self):
+        batch, split = self.hold_unlinked()
+        self.assertGreater(split["generation"], batch["generation"])
+        self.assertEqual((self.issues(split), self.pending(split)), ([2], [[1]]))
+
+    def test_setup_failure_needs_the_linked_job_of_every_row_before_its_one_rerun(self):
+        batch, held = self.hold_unlinked(*NO_RUNNER)
         self.assertEqual((held["generation"], held["receipts"]["rerun"]["run"]), (batch["generation"], 202))
         self.reruns.assert_called_once_with(REPO, 202)
 

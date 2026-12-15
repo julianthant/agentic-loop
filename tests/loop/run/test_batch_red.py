@@ -66,7 +66,7 @@ class BatchRedCase(BatchLandingCase):
         return batch
 
     def job(self, sample, *steps, **fields):
-        return {"name": "checks", "run_id": sample["id"], "run_attempt": sample["run_attempt"], "status": "completed",
+        return {"id": sample["id"] * 10 + 1, "name": "checks", "run_id": sample["id"], "run_attempt": sample["run_attempt"], "status": "completed",
                 "head_sha": sample["head_sha"], "conclusion": "failure", "steps": list(steps or (SETUP, TESTS))} | fields
 
     def redden(self, batch, number, *steps, job=None, **fields):

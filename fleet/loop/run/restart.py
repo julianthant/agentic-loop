@@ -3,15 +3,57 @@ from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.custody import gone, recover_replacement, replacement_lock, restart_request_key
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
-from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.launch import launched
-from fleet.store import lease_activity, open_project, record_session_base, seats
+from fleet.store import Decision, DecisionsStore, events, lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
+
+
+def replacement_id(lease):
+    return f"{lease.repository}#{lease.issue}:replacement:{lease.session.dispatch}"
+
+
+def replacement_flags(path, leases):
+    coders = {replacement_id(row): row for row in leases if row.role == "coder"}
+    for decision in DecisionsStore(path).list_decisions():
+        if lease := coders.get(decision.message_id):
+            yield {"repository": lease.repository, "issue": lease.issue, "tier": lease.session.tier,
+                   "condition": "coder-replacement", "reason": decision.body, "at": decision.received_at}
+
+
+def seat_refused(accounts, lease, error):
+    if lease.role == "coder":
+        DecisionsStore(accounts.path).add(Decision(
+            replacement_id(lease), "replacement", lease.repository, f"#{lease.issue} no successor seat",
+            f"#{lease.issue} no successor seat: {error}", time()))
+
+
+def replacement_failed(accounts, project, lease, error):
+    if lease.role != "coder":
+        return
+    old = lease.session
+    if not accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal):
+        if isinstance(error, AccountHeld):
+            seat_refused(accounts, lease, error)
+        return
+    with open_project(project.database) as store:
+        if not any(row.issue == lease.issue and row.role == lease.role and row.session == old
+                   for row in store.list_leases()):
+            return
+        pending = store.replacement_request(old.dispatch)
+    # A lost reply can leave a live successor. Preserve custody until its receipt is reconciled.
+    reason = "successor unconfirmed" if pending else "successor start failed"
+    subject = f"#{lease.issue} {reason} after the coder stopped"
+    decisions = DecisionsStore(accounts.path)
+    key = replacement_id(lease)
+    decisions.resolve(key)
+    decisions.add(Decision(key, "replacement", lease.repository, subject, f"{subject}: {error}", time()))
+    if not pending and events.confirm_exit(project.database, old.dispatch, time(), host=old.host, terminal=old.terminal):
+        accounts.request_check("loop", follow_up=True)
 
 
 def queue_publications(loop, project, store, leases):
@@ -60,9 +102,13 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tra
                     or lease_activity(current.harness, now()) != "idle"):
                 return "skipped: worker is live or its exit is unconfirmed"
         info = fresh_coder_info(tracking, project, info)
-        return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
-                        now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
-                        committed=committed, cleanup_failed=cleanup_failed)
+        try:
+            return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
+                            now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
+                            committed=committed, cleanup_failed=cleanup_failed)
+        except (RuntimeError, OSError) as error:
+            replacement_failed(accounts, project, lease, error)
+            raise
 
 
 def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,
@@ -108,20 +154,21 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             if old_orca is not None and old.dispatch != session.dispatch:
                 if not retire_predecessor(old_orca, accounts, machine["accounts"], project.database, lease, request):
                     cleanup_failed("predecessor exit could not be confirmed")
+            DecisionsStore(accounts.path).resolve(replacement_id(lease))
 
+    stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
+                     fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old(),
                      publish_restart=transfer)
-    stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
     try:
-        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old())
+        session, _ = launch(answers=answers)
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
+        if old_orca is not None and not launched(old.dispatch) and gone(old_orca, old.dispatch, {"terminal": old.terminal}):
+            accounts.reservations(seats.record_exit, old.dispatch, now(), host=old.host, terminal=old.terminal)
         with open_project(project.database, accounts=machine["accounts"]) as store:
             answers = [answer for _, answer in store.freeze_brief(lease, request)]
-        if not stop_old():
-            cancel_replacement(project.database, request, machine["accounts"])
-            raise
-        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host)
+        session, _ = launch(answers=answers)
     return session

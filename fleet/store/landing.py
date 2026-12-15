@@ -6,7 +6,7 @@ SLOT_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (repository, issue))""",
+        held_at REAL, PRIMARY KEY (repository, issue))""",
     "CREATE UNIQUE INDEX IF NOT EXISTS landing_slot_holder ON landing_slot (held) WHERE held = 1",
     """CREATE TRIGGER IF NOT EXISTS landing_slot_forget AFTER DELETE ON tickets
     BEGIN DELETE FROM landing_slot WHERE repository = OLD.repository AND issue = OLD.issue; END""",
@@ -27,7 +27,8 @@ class LandingRounds:
                                              "ORDER BY held DESC, ready_at, issue LIMIT 1").fetchone()
             if tuple(first) != current.key:
                 return False
-            self._connection.execute("UPDATE landing_slot SET held = 1 WHERE repository = ? AND issue = ?", current.key)
+            self._connection.execute("UPDATE landing_slot SET held = 1, held_at = ? "
+                                     "WHERE repository = ? AND issue = ? AND held = 0", (self._clock(), *current.key))
             return True
 
     def release_landing_slot(self, repo, issue):
@@ -37,6 +38,10 @@ class LandingRounds:
     def landing_slot(self):
         return [(row["repository"], row["issue"], bool(row["held"])) for row in self._connection.execute(
             "SELECT repository, issue, held FROM landing_slot ORDER BY held DESC, ready_at, issue")]
+
+    def landing_times(self, repo):
+        return dict(self._connection.execute(
+            "SELECT issue, held_at FROM landing_slot WHERE repository = ?", (repo,)))
 
     def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):
@@ -130,8 +135,9 @@ class LandingRounds:
                 raise RuntimeError("another ticket holds the landing slot")
             previous = next((held for repo, issue, held in rows if (repo, issue) == current.key), None)
             self._connection.execute(
-                "INSERT INTO landing_slot (repository, issue, ready_at, held) VALUES (?, ?, ?, 1) "
-                "ON CONFLICT(repository, issue) DO UPDATE SET held = 1", (*current.key, current.updated_at))
+                "INSERT INTO landing_slot (repository, issue, ready_at, held, held_at) VALUES (?, ?, ?, 1, ?) "
+                "ON CONFLICT(repository, issue) DO UPDATE SET held = 1, held_at = COALESCE(held_at, excluded.held_at)",
+                (*current.key, current.updated_at, self._clock()))
             return previous
 
     def restore_force_slot(self, current, previous):
@@ -139,5 +145,5 @@ class LandingRounds:
             if previous is None:
                 self.release_landing_slot(*current.key)
             elif not previous:
-                self._connection.execute("UPDATE landing_slot SET held = 0 WHERE repository = ? AND issue = ?",
+                self._connection.execute("UPDATE landing_slot SET held = 0, held_at = NULL WHERE repository = ? AND issue = ?",
                                          current.key)

@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import conflicts, landing_tracking, metadata, parking, rounds
+from fleet.loop.run import conflicts, landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -50,24 +50,28 @@ def decision_reason(error, state):
     return f"landing could not advance from {state} ({kind})"
 
 
-def flags(loop, project, pending):
+def flags(loop, project, pending, tickets):
     down, now = loop._down(), loop.clock()
-    found = []
+    times, found = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
+    stranded = found[0]["issue"] if found else None
     for state in pending:
-        if state.state not in LANDING_STATES or not landing_ci_allowed(state):
+        if state.state not in LANDING_STATES or not landing_ci_allowed(state) or state.issue == stranded:
             continue
+        at = state.updated_at
         if host_unavailable(loop, project, state, down):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
             reason = decision_reason(error, state.state)
-        elif (state.state == "landing" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS
-              and loop.missing_landing_ci.get(state.key) == state.head_sha):
-            reason = f"no CI run on landing head {state.head_sha[:10]} after {int((now - state.updated_at) // 60)} min"
-        elif state.state == "push" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS:
-            reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
+        elif state.state == "landing" and now - at > rounds.IDLE_ROUND_SECONDS and loop.missing_landing_ci.get(state.key) == state.head_sha:
+            reason = f"no CI run on landing head {state.head_sha[:10]} after {int((now - at) // 60)} min"
+        elif state.state == "push" and (taken := times.get(state.issue, at)) is not None:
+            at = max(at, taken)
+            if now - at < rounds.IDLE_ROUND_SECONDS:
+                continue
+            reason = f"push has not advanced for {int((now - at) // 60)} min"
         else:
             continue
-        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": state.updated_at, "reason": reason})
+        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": at, "reason": reason})
     return found
 
 
@@ -237,9 +241,9 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     number = pull["number"]
     workflow, runs, sample = landing_tracking.landing_runs(loop, state)
-    if landing_ci_allowed(state) and conflicting(pull) and (not sample or sample.get("status") == "completed"):
-        if conflicts.retry_landing(loop, project, state, store, git, pulls, pull, sample):
-            return
+    if (landing_ci_allowed(state) and conflicting(pull) and (not sample or sample.get("status") == "completed")
+            and conflicts.retry_landing(loop, project, state, store, git, pulls, pull, sample)):
+        return
     if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):
         pulls.draft(pull)
         if loop.clock() - state.updated_at >= METADATA_TIMEOUT and pulls.requires_check(rounds.METADATA_CHECK, pull):
@@ -256,7 +260,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             return
         metadata_only = metadata.only_metadata_failed(jobs)
         if metadata_only:
-            if sample != latest_landing_run(loop.tracking, state, workflow):
+            if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow):
                 return
         elif conclusion == "cancelled":
             store.settle_landing(state, "landing", blocked="Landing CI ended with cancelled.")
@@ -265,7 +269,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             return
         else:
             notes, errors = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
-            if sample == latest_landing_run(loop.tracking, state, workflow):
+            if sample == landing_tracking.latest_landing_run(loop.tracking, state, workflow):
                 stale = partial(rounds.stale_check, rounds.admitted_failure(state))
                 retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
                               {"run": sample, "jobs": jobs, "errors": errors, "required": (pulls, pull, stale)},
@@ -294,7 +298,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if metadata_pending(loop, store, state, pulls, current, runs, checks, sample, metadata_only) or pending or (
             state.blocked and state.blocked != approval.WAIT and not gate_wait):
         return
-    if sample != latest_landing_run(loop.tracking, state, workflow):
+    if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow):
         return
     if gate_wait and handed_back_at(state) is not None:
         return
@@ -369,10 +373,6 @@ def retry_landing(loop, project, store, state, number, notes, compared, **eviden
     blocked, parked = landing_tracking.park(loop.tracking, state, project, **compared)
     failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
-
-
-def latest_landing_run(tracking, state, workflow):
-    return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
 
 
 def landing_metadata(loop, project, state, pull):

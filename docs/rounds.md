@@ -57,35 +57,34 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Save the continuation point in `progress.md` and run
-`fleet done --blocked "Waiting on: issue:<n>"` when a round discovers a dependency.
-`ticket:<n>` also works. Fleet releases the coder lease on handoff, links each
-confirmed open dependency in GitHub, and sets the card to Waiting with the
-blocker in Step. Once the blockers close, a coder resumes from the saved
-progress in the same worktree. The roadmap shows dependency waits, seat waits
-and custody queues as Waiting. A wait on the operator appears as Needs you.
+Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
+when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
+links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
+Once the blockers close, a coder resumes from the saved progress in the same worktree.
+The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
-Other `fleet done --blocked` reasons can put the round on the decision list.
-A coder whose session disappears before `fleet done` can
-be restarted in the same round. The loop restarts a coder at the next check once
-Orca confirms its session exited. An open operator question holds that restart until
-the answer arrives, and the answer restarts it. A coder that
-ends its turn is prompted once. If it then stays idle for 15 minutes after that
-prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
-with an overdue tool restarts after 15 quiet minutes from the single interrupt attempt,
-even if Orca refuses it or the worker has no Dispatch. A live coder queued for custody or waiting on an open
-question is still left alone. Tickets using the existing workflow keep
-their coder lease until the coder explicitly hands off the round.
+After resolving an operator wait, link the open blocker in the same repository. From the project checkout
+in a [private operator shell](#resource-custody), supply the exact saved `round.blocked` text and blocker number.
+For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to choose a window" --dependency 57`.
+The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
+`changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
+A changed hold, lease, claim, pending start, release or open question prevents the redirect.
+The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
 
-An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
-without progress if it has no lease, flag, open blocker, pending CI or landing
-wait, or planned action. The idle flag clears when the round moves or gets a
-lease. A round parked for an operator decision keeps its existing reason.
+Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
+`fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question
+defers restart until the answer arrives. The loop prompts a coder once when its turn ends and restarts it
+after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers
+a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker
+has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
+Tickets using the existing workflow keep their coder lease until explicit handoff.
+
+After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
+pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.
 
 ## Resource custody
 
-Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
-and optionally `quiet_start = true`.
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
 Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
 only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
@@ -110,13 +109,14 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
-starts on the resource's host across projects. Other hosts remain eligible.
-Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
-The command is safe to repeat during the grant. The hold ends at the first of
-that mark, release, or 20 minutes from the grant. Each promotion gets its own
-hold. The grant's time budget continues to run from the grant.
+Both quiet modes hold fresh automatic coder and reviewer starts across projects on the resource's host.
+Other hosts, running sessions, prompts, wakes and replacements for existing leases continue.
+Each promotion gets a new hold and budget, both timed from the grant.
+
+- `quiet_start = "release"` holds starts until release or budget expiry (`max_minutes`, default 60), whichever comes first.
+  `fleet custody started` leaves the hold intact. Budget expiry allows starts while the holder keeps custody.
+- `quiet_start = true` holds starts until the first of measurement start, release or 20 minutes.
+  Mark measurement start with `fleet custody started <resource>` (add `--operator` for operator grants). Repeating it is safe.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff

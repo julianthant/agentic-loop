@@ -42,6 +42,10 @@ def retry_tracking(work, state, no_base):
     _REPEATS.pop(key, None)
 
 
+def latest_landing_run(tracking, state, workflow):
+    return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
+
+
 def landing_runs(loop, state):
     repo = state.repository
     workflow = loop.tracking.task_workflow(repo)

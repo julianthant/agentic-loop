@@ -76,6 +76,9 @@ def load_project(root, *, known_hosts=None):
     for name, resource in custody.items():
         if not isinstance(resource, dict) or resource.get("host") not in list(config["hosts"]):
             raise ConfigError(f"{path}: 'custody.{name}.host' must name a host in 'hosts'")
+        quiet = resource.get("quiet_start", False)
+        if not isinstance(quiet, bool) and quiet != "release":
+            raise ConfigError(f"{path}: 'custody.{name}.quiet_start' must be true, false or 'release'")
     work_dir = config.get("work_dir")
     if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
                                  or ".." in Path(work_dir).parts):

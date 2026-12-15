@@ -1,12 +1,19 @@
 from unittest.mock import patch
 
 from fleet.loop.run import landing, rounds
+from fleet.loop.run.inputs import read_ticket
 
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
 
 
-class LandingWithoutCITest(LandingCase):
+class LandingFlagsCase(LandingCase):
+    def flags(self, state):
+        ticket, _ = read_ticket(self.tracking.rows[0], self.loop.machine["tiers"])
+        return landing.flags(self.loop, self.project, [state], {ticket.issue: ticket})
+
+
+class LandingWithoutCITest(LandingFlagsCase):
     def setUp(self):
         super().setUp()
         self.approve()
@@ -49,10 +56,10 @@ class LandingWithoutCITest(LandingCase):
         state = self.ticket()
         self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS
         self.check()
-        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])
+        self.assertEqual(self.flags(state), [])
         self.clock.now += 1
         self.check()
-        [flag] = landing.flags(self.loop, self.project, [state])
+        [flag] = self.flags(state)
         self.assertEqual((flag["issue"], flag["condition"]), (1, "landing"))
         self.assertIn("no CI run", flag["reason"])
         self.assertIn(self.head[:10], flag["reason"])
@@ -64,19 +71,19 @@ class LandingWithoutCITest(LandingCase):
         during = []
 
         def refresh(repo, sha):
-            during.extend(landing.flags(self.loop, self.project, [state]))
+            during.extend(self.flags(state))
             return {101: run(sha, status="queued", conclusion=None)}
 
         self.tracking.commit_runs = refresh
         self.check()
         self.assertTrue(any("no CI run" in flag["reason"] for flag in during))
-        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])
+        self.assertEqual(self.flags(state), [])
 
     def test_active_ci_does_not_raise_a_missing_run_decision(self):
         self.runs(run(self.head, status="in_progress", conclusion=None))
         self.clock.now += rounds.IDLE_ROUND_SECONDS + 1
         self.check()
-        self.assertEqual(landing.flags(self.loop, self.project, [self.ticket()]), [])
+        self.assertEqual(self.flags(self.ticket()), [])
 
 
 class CleanLandingPreviewTest(LandingCase):
@@ -121,7 +128,7 @@ class CleanLandingPreviewTest(LandingCase):
         self.assertEqual(self.ticket().blocked, "Landing CI ended with cancelled.")
 
 
-class GatedLandingWithoutCITest(LandingCase):
+class GatedLandingWithoutCITest(LandingFlagsCase):
     def setUp(self):
         super().setUp()
         self.tracking.rows[0]["body"] += "\nGate: `copy proof`\n"
@@ -158,7 +165,7 @@ class GatedLandingWithoutCITest(LandingCase):
         state = self.ticket()
         self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS + 1
         self.check()
-        [flag] = landing.flags(self.loop, self.project, [state])
+        [flag] = self.flags(state)
         self.assertIn("no CI run", flag["reason"])
         self.assertIn(state.head_sha[:10], flag["reason"])
 
@@ -176,4 +183,4 @@ class GatedLandingWithoutCITest(LandingCase):
         self.assertEqual(state.state, "landing")
         self.assertIn("gate pending: copy proof", state.blocked)
         self.clock.now = state.updated_at + rounds.IDLE_ROUND_SECONDS + 1
-        self.assertEqual(landing.flags(self.loop, self.project, [state]), [])
+        self.assertEqual(self.flags(state), [])

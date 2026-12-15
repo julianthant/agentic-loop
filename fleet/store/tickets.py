@@ -1,5 +1,4 @@
 import json
-from dataclasses import dataclass
 
 from .authors import write_head_author
 from .columns import known
@@ -9,23 +8,23 @@ from .lease_rows import LeaseNotFound, LeaseSession, SessionMismatch
 from .owned import OwnedResources
 from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
 from .review_attempts import ReviewAttempts, migrate_attempts
+from .ticket_row import TicketRound
 from .verdicts import VERDICT_STAGE, Verdicts, migrate_verdicts, publication_hold
 
 TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
-    repository TEXT NOT NULL,
-    issue INTEGER NOT NULL,
+    repository TEXT NOT NULL, issue INTEGER NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('coding', 'ci_pending', 'ci_failed', 'ci_green', 'reviewing', 'fix', 'push',
                                             'landing', 'landing_retry', 'landing_check')),
     head_sha TEXT, branch TEXT NOT NULL, worktree TEXT NOT NULL,
     ci_rounds INTEGER NOT NULL, tier TEXT NOT NULL, updated_at REAL NOT NULL,
     host TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
-    blocked TEXT, notes TEXT,
-    fix_rounds INTEGER NOT NULL DEFAULT 0,
-    coder_route TEXT, source TEXT,
-    reviewed_sha TEXT, landing_base TEXT, failure TEXT,
+    blocked TEXT, notes TEXT, fix_rounds INTEGER NOT NULL DEFAULT 0,
+    coder_route TEXT, source TEXT, reviewed_sha TEXT, landing_base TEXT, failure TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
+
+
 def migrate_tickets(connection):
     columns = [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]
     if columns and "landing_base" not in columns:
@@ -46,35 +45,6 @@ def migrate_tickets(connection):
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
     migrate_attempts(connection)
-
-
-@dataclass(frozen=True)
-class TicketRound:
-    repository: str
-    issue: int
-    state: str
-    head_sha: str | None
-    branch: str
-    worktree: str
-    ci_rounds: int
-    tier: str
-    updated_at: float
-    host: str
-    dispatch: str
-    terminal: str
-    blocked: str | None
-    notes: str | None
-    fix_rounds: int = 0
-    coder_route: str | None = None
-    source: str | None = None
-    reviewed_sha: str | None = None
-    landing_base: str | None = None
-    failure: str | None = None
-    resume_rounds: int = 0
-
-    @property
-    def key(self):
-        return self.repository, self.issue
 
 
 class RoundConflict(StoreError):
@@ -267,9 +237,24 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
         return "released"
 
-    def block_round(self, current, reason):
+    def redirect_wait(self, accounts, database, current, reason):
+        issue = current.issue
+        pending = accounts.execute("""
+            SELECT json_extract(slot, '$[2]'), dispatch, uncertain FROM seat_reservations
+            WHERE (settled_at IS NULL OR uncertain IS NOT NULL)
+              AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""", (database, issue))
         with self._transaction(immediate=True):
-            if self.match_unleased_round(current):
+            for role, dispatch, uncertain in pending:
+                if uncertain is not None or not self._connection.execute(
+                        "SELECT 1 FROM prior_lease_seats WHERE (issue, role, dispatch) = (?, ?, ?)",
+                        (issue, role, dispatch)).fetchone():
+                    raise RoundConflict("A worker start is pending.")
+            if current.state != "coding" or not self.match_unleased_round(current):
+                raise RoundConflict("The coding round changed or gained a lease.")
+            if (self.release_operation(issue) or self.review_attempt(issue) or self.hold(issue) or self.hold_operations(issue)
+                    or self._connection.execute("SELECT 1 FROM questions WHERE issue = ?", (issue,)).fetchone()):
+                raise RoundConflict("Resolve the outstanding release, review, hold or question first.")
+            if current.blocked != reason:
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
 

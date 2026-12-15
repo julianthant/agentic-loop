@@ -35,6 +35,8 @@ def _header_int(headers, name):
 
 
 def never_sent(error):
+    if getattr(error, "answered", False):
+        return False
     if isinstance(error, URLError) and not isinstance(error, HTTPError):
         error = error.reason
     if isinstance(error, (ConnectionRefusedError, socket.gaierror)):
@@ -51,19 +53,26 @@ class Quota:
         self._counts = {name: Counter() for name in RESERVES}
         self._sources = {name: Counter() for name in RESERVES}
         self._issue_reads = Counter()
+        self._unsent = {name: deque() for name in RESERVES}
         self._in_flight = dict.fromkeys(RESERVES, 0)
         self._remote = {name: (None, None) for name in RESERVES}
         self._retry_at = 0
         self._lock = Lock()
 
+    def _forget(self, issue):
+        if issue is not None:
+            self._issue_reads[issue] -= 1
+            if not self._issue_reads[issue]:
+                del self._issue_reads[issue]
+
     def _budget(self, name, now, *, card=False):
         calls, counts, sources = self._calls[name], self._counts[name], self._sources[name]
+        unsent = self._unsent[name]
+        while unsent and unsent[0][0] <= now - 3600:
+            self._forget(unsent.popleft()[1])
         while calls and calls[0][0] <= now - 3600:
             _, cost, source, issue, _ = calls.popleft()
-            if issue is not None:
-                self._issue_reads[issue] -= 1
-                if not self._issue_reads[issue]:
-                    del self._issue_reads[issue]
+            self._forget(issue)
             counts[cost] -= 1
             if not counts[cost]:
                 del counts[cost]
@@ -149,9 +158,12 @@ class Quota:
     def _charge(self, name, reserve, source, issue, origin, result, *, sent=True):
         with self._lock:
             self._in_flight[name] -= reserve
-            if not sent:
-                return
             now = self._clock()
+            if not sent:
+                if issue is not None:
+                    self._unsent[name].append((now, issue))
+                    self._issue_reads[issue] += 1
+                return
             cost = self._record(name, result, now) if result is not None else reserve
             self._calls[name].append((now, cost, source, issue, origin))
             if issue is not None:

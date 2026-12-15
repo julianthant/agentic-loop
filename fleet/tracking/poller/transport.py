@@ -174,7 +174,12 @@ class GitHubTransport:
             location = response.headers.get("Location", "")
         if not log_download_url(location):
             return Response(502, headers, None)
-        with self._open(Request(location), deadline) as download:
+        try:
+            download = self._open(Request(location), deadline)
+        except OSError as error:
+            error.answered = True
+            raise
+        with download:
             if download.code != 200:
                 return Response(502, headers, None)
             return Response(200, headers, consume(download))

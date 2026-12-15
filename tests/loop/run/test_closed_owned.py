@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.store import DecisionsStore, open_project
 
 from .support import LoopCase, row
 
@@ -48,3 +48,45 @@ class ClosedOwnedTest(LoopCase):
         self.tracking.rows = [self.ticket]
         self.check()
         self.assertEqual(self.reads(), (0, 0))
+
+    def test_surviving_branch_backs_off_and_raises_one_decision_until_gone(self):
+        self.record()
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        decisions = DecisionsStore(self.accounts.path)
+        self.check()
+        self.assertEqual(self.kinds(), ["remote_branch"])
+        for attempt in (1, 2, 3, 4):
+            self.clock.now += 899
+            self.check()
+            self.assertEqual(self.reads(), (attempt, attempt))
+            if attempt < 3:
+                self.assertEqual(decisions.list_decisions(), [])
+            else:
+                [decision] = decisions.list_decisions()
+                self.assertIn("remote_branch task/a", decision.subject)
+                if attempt == 3:
+                    first = decision.message_id
+                else:
+                    self.assertEqual(decision.message_id, first)
+                    self.tracking.branch_heads.clear()
+            self.clock.now += 1
+            self.check()
+        self.assertEqual(self.kinds(), [])
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+        self.assertEqual(self.reads(), (5, 5))
+
+    def test_missing_pull_and_unreachable_host_are_not_absence_proof(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "worktree", "offline", "/keep", "task/a")
+        self.check()
+        self.clock.now += 300
+        self.check()
+        self.assertEqual(self.reads(), (1, 1))
+        self.assertEqual(self.kinds(), ["pr", "worktree"])
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "closed"}
+        self.clock.now += 600
+        self.check()
+        self.assertEqual(self.kinds(), ["worktree"])

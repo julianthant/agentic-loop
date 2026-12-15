@@ -189,11 +189,10 @@ def resolve(loop, project, store, batch, config, samples):
     if any(select_run(runs.values(), batch, project.base_branch, workflow=sample["workflow"]) != sample
            for sample in samples):
         return block(store, batch, "The batch run changed while Fleet read its jobs.")
-    found = {sample["id"]: classify(sample, [job for job in jobs[sample["id"]] if job.get("name") != rounds.METADATA_CHECK])
-             for sample in samples}
+    found = {sample["id"]: classify(sample, jobs[sample["id"]], rounds.METADATA_CHECK) for sample in samples}
     if red := [sample for sample in samples if found[sample["id"]] == "check"]:
         return isolate(loop, project, store, batch, [(runs[sample["id"]], jobs[sample["id"]]) for sample in red])
-    if repair := [sample["id"] for sample in samples if metadata.only_metadata_failed(jobs[sample["id"]])]:
+    if repair := [sample["id"] for sample in samples if found[sample["id"]] == "metadata"]:
         known = batch["receipts"].get("metadata_runs", [])
         if set(repair) - set(known):
             batch = store.update_batch(batch, receipts=batch["receipts"] | {"metadata_runs": sorted({*known, *repair})})
@@ -276,6 +275,8 @@ def merge(loop, project, store, batch, config):
         if guard(project, store, batch, operation={"ready": pull["number"]}):
             pulls.cli("ready", pull["number"])
         return
+    if failed := required_failures(loop, project, batch, pulls, pull):
+        return resolve(loop, project, store, batch, config, failed)
     if pull["mergeable"] != "MERGEABLE" or pull["mergeStateStatus"] != "CLEAN":
         return block(store, batch, "The batch pull is not mergeable.")
     tree = batch_tree(project.root, batch)
@@ -287,6 +288,14 @@ def merge(loop, project, store, batch, config):
         block(store, batch, "Final batch proof unavailable.")
 
 
+def required_failures(loop, project, batch, pulls, pull):
+    pending, rows = pulls.required_checks(pull)
+    if pending or all(row["bucket"] != "fail" for row in rows):
+        return []
+    runs = {run["id"]: run for run in loop.tracking.commit_runs(batch["repository"], batch["built_head"]).values()}
+    return red_runs(batch, project.base_branch, runs, [dict(row, id=metadata.run_id(row)) for row in rows])
+
+
 def submit(loop, project, store, batch, config, pulls, pull, tree):
     repo, head = batch["repository"], batch["built_head"]
     pending, rows = pulls.required_checks(pull)
@@ -296,8 +305,6 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
-    if not pending and (failed := red_runs(batch, project.base_branch, runs, rows)):
-        return resolve(loop, project, store, batch, config, failed)
     if {row["id"] for row in rows} & set(batch["receipts"].get("metadata_runs", [])):
         return block(store, batch, METADATA_WAIT)
     if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows,

@@ -29,10 +29,10 @@ class BatchAdmissionCase(LandingCase):
     def members(self):
         return candidates(self.loop, self.project, self.store, self.base)
 
-    def add_second_member(self, name="other.txt", start=None):
+    def add_second_member(self, name="other.txt", start=None, head=None):
         branch = "task/b"
-        self.command("switch", "-c", branch, start or self.base)
-        other = self.commit_file(name, "second task\n")
+        self.command("switch", "-c", branch, head or start or self.base)
+        other = head or self.commit_file(name, "second task\n")
         self.command("push", "origin", branch)
         self.command("switch", BRANCH)
         body = self.body.parent.parent / "2" / "pr-body.md"

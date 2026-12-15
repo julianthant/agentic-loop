@@ -222,6 +222,22 @@ class BatchConflictTest(BatchConflictCase):
         for stage in ("admitted", "built", "published", "checking"):
             self.step(stage)
 
+    def test_tickets_sharing_a_commit_each_get_their_own_coder_round(self):
+        self.clash()
+        self.add_second_member("task.txt", head=self.reviewed)
+        for issue, pull in ((2, 17), (1, 16)):
+            batch = self.step("reserved")
+            self.assertEqual([member["issue"] for member in batch["members"]], [issue])
+            self.step("admitted")
+            self.assertIsNone(self.step())
+            self.assertEqual(self.store.ticket_round(REPO, issue).state, "landing_retry")
+            self.assertEqual(self.store.landing_batch(batch["generation"])["receipts"]["conflicts"],
+                             [self.evidence(issue, pull, self.reviewed, "base", "task.txt")])
+        for _ in range(2):
+            self.assertIsNone(self.step())
+        self.assertEqual((self.ticket().ci_rounds, self.second().ci_rounds), (1, 1))
+        self.assertIsNone(self.store.landing_batch(batch["generation"] + 1))
+
     def test_all_members_conflicting_publishes_no_batch(self):
         self.clash()
         self.add_second_member("shared.txt", f"{self.base}^^")
@@ -302,6 +318,77 @@ class SharedDependencyTest(BatchConflictCase):
             self.land(batch)
             rebuilt = self.step("reserved")
         self.assertEqual(([member["pull"] for member in rebuilt["members"]], rebuilt["base"]), ([16], self.base))
+
+
+class CombinedDependencyTest(BatchConflictCase):
+    def review_push(self):
+        self.command("switch", "main")
+        (self.worktree / "a").mkdir()
+        self.commit_file("a/one", "one\n")
+        self.base = self.commit_file("a/two", "two\n")
+        self.command("push", "origin", "main")
+        self.command("switch", "-C", BRANCH)
+        self.commit_file("task.txt", "reviewed task\n")
+        self.reviewed = self.commit_file("a/new", "addition\n")
+        self.command("push", "--force", "origin", BRANCH)
+        super().review_push()
+
+    def add_pull(self, number, change):
+        branch = f"task/extra-{number}"
+        self.command("switch", "-c", branch, self.base)
+        change()
+        head = self.command("rev-parse", "HEAD")
+        self.command("push", "origin", branch)
+        self.command("switch", BRANCH)
+        self.assertTrue(self.store.adopt_pull(dict(
+            repository=REPO, issue=None, kind="operator", pull=number, branch=branch, head=head,
+            base_branch="main", scope=["**"]), disarm=False))
+
+    def move(self, name, target):
+        (self.worktree / target).mkdir()
+        self.command("mv", f"a/{name}", f"{target}/{name}")
+        self.command("commit", "-m", f"Move {name}")
+
+    def defer(self, edited):
+        self.row["body"] = self.row["body"].replace("Owned paths: task.txt", "Owned paths: task.txt, a/**")
+        self.add_pull(31, lambda: self.move("one", "b"))
+        self.add_pull(32, lambda: self.move("two", "c"))
+        self.add_pull(33, lambda: self.commit_file(edited, "operator edit\n"))
+        with self.store._connection as db:
+            db.execute("UPDATE batch_pulls SET ready_at = pull")
+            db.execute("UPDATE tickets SET updated_at = 40 WHERE issue = 1")
+        self.ready = {31, 32, 33}
+        self.enterContext(patch("fleet.loop.run.batch_admission.operator_problem",
+                                side_effect=lambda *args: None if args[-1]["pull"] in self.ready else "not ready"))
+        self.assertEqual([member["pull"] for member in self.reach("admitted")["members"]], [31, 32, 33, 16])
+        recut = self.step("reserved")
+        self.assertTrue(self.store.finish_batch(recut))
+        [conflict] = recut["receipts"]["conflicts"]
+        return {row["pull"]: row["paths"] for row in conflict["earlier"]}
+
+    def land_ready(self, *pulls):
+        self.ready = set(pulls)
+        batch = self.reach("built")
+        self.assertEqual([member["pull"] for member in batch["members"]], list(pulls))
+        self.land(batch)
+        self.ready = set()
+
+    def test_landing_the_named_edit_alone_keeps_the_combined_dependency(self):
+        self.assertEqual(self.defer("task.txt"), {31: [], 32: [], 33: ["task.txt"]})
+        self.land_ready(33)
+        with open_project(self.project.database) as reopened:
+            advance(self.loop, self.project)
+            self.assertIsNone(reopened.landing_batch())
+        self.assertEqual(self.ticket().state, "push")
+        self.land_ready(31, 32)
+        self.assertEqual([member["pull"] for member in self.step("reserved")["members"]], [16])
+
+    def test_unrelated_edit_is_not_a_prerequisite(self):
+        self.assertEqual(self.defer("unrelated.txt"), {31: [], 32: []})
+        self.land_ready(31, 32)
+        with open_project(self.project.database) as reopened:
+            advance(self.loop, self.project)
+            self.assertEqual([member["pull"] for member in reopened.landing_batch()["members"]], [16])
 
 
 class DirectorySplitTest(BatchRunCase):

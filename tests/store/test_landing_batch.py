@@ -85,6 +85,8 @@ class LandingBatchTest(unittest.TestCase):
             for members in ([], MEMBERS * 2, [{"issue": 1}], [{"issue": 1, "head": "short"}]):
                 with self.subTest(members=members), self.assertRaises(ValueError):
                     store.start_batch(REPO, "a" * 40, members, "cut")
+            shared = [MEMBERS[0], dict(MEMBERS[1], head=MEMBERS[0]["head"])]
+            self.assertIsNone(store.start_batch(REPO, "a" * 40, shared, "cut"))
             self.assertEqual(store.landing_slot(), [])
 
     def test_mixed_cut_preserves_queue_order_and_consumes_only_the_reserved_pins(self):

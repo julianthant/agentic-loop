@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import Conflict, build_batch, publish_batch, remote_batch_head
+from fleet.github.batch import Conflict, build_batch, contributors, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingGit
@@ -178,10 +178,27 @@ class BatchTest(TestCase):
             self.git("mv", f"a/{name}", f"{target}/{name}")
             self.git("commit", "-m", f"Move {name}")
             moves.append(self.git("rev-parse", "HEAD"))
+        edit = self.member("x", "earlier")
         addition = self.member("a/new", "omitted")
-        result = build_batch(self.root, self.start, [*moves, addition])
-        self.assertEqual(result.included, tuple(moves))
-        self.assertEqual(result.conflicts, (Conflict(addition, "member", (), tuple((head, ()) for head in moves)),))
+        both = self.commit("x", "later")
+        split = [(head, ()) for head in moves]
+        for order, later, paths, earlier in (
+                (moves, addition, (), split), ([edit, *moves], addition, (), split),
+                ([moves[0], edit, moves[1]], both, ("x",), [split[0], (edit, ("x",)), split[1]])):
+            with self.subTest(order=order, later=later):
+                result = build_batch(self.root, self.start, [*order, later])
+                self.assertEqual(result.included, tuple(order))
+                self.assertEqual(result.conflicts, (Conflict(later, "member", paths, tuple(earlier)),))
+
+    def test_overlapping_combined_conflicts_name_every_contributor(self):
+        checks = []
+
+        def conflicts(heads):
+            checks.append(heads)
+            return ("x",) if {"a", "b"} <= set(heads) or {"a", "c"} <= set(heads) else None
+
+        self.assertEqual(contributors(("a", "b", "c", "d"), conflicts), {"a": ("x",), "b": ("x",), "c": ("x",)})
+        self.assertEqual(len(checks), len(set(checks)))
 
     def test_checkout_normalization_preserves_the_committed_crlf_blob(self):
         (self.root / "legacy").write_bytes(b"original\r\n")

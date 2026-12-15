@@ -7,7 +7,7 @@ from fleet.github.checkout import ensure_commit
 from fleet.github.client import GitHub
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_red import classify, halves, red_notes, red_runs
+from fleet.loop.decide.batch_red import classify, halves, red_notes, red_runs, unproven
 from fleet.loop.decide.batch_run import (branch_name, coder_notes, conflict_evidence, conflict_reason, describe, drifted,
                                          identity, label, order, proofs_pass, pull_problem, select_run, split_conflicts)
 from fleet.loop.escalation import RED

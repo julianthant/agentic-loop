@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 from unittest import TestCase
 
-from fleet.ticket_contract import audit_report, audit_ticket
+from fleet.ticket_contract import acceptance_items, audit_report, audit_ticket
 
 REPO = "team/project"
 TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/high"], "top": ["claude/c/high"]}
@@ -155,6 +155,15 @@ class FieldsTest(TestCase):
                 result = audit(body(old, new))
                 self.assertIn((field, code), found(result))
                 self.assertEqual({item["field"] for item in result["findings"]}, {field})
+
+    def test_an_empty_checkbox_is_not_an_item(self):
+        item = "- [ ] A report downloads. (seam: report API)"
+        for empty in ("- [ ]", "- [x]", "* [X] ", "1. [ ]", f"{item}\n- [ ]"):
+            with self.subTest(empty=empty):
+                self.assertEqual(found(audit(body(item, empty))), {("Acceptance", "invalid")})
+        result = audit(body("- Saved files open in a spreadsheet.", "- [ ]"))
+        self.assertEqual((found(result), result["summary"]), ({("Summary", "invalid")}, ["Reports can be saved."]))
+        self.assertEqual(acceptance_items("Acceptance:\n- [ ]\n- [x] Done."), ["[ ]", "Done."])
 
     def test_milestone_card_and_labels_are_compared_with_the_body(self):
         for changes, expected in (

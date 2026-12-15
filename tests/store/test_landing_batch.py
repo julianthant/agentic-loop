@@ -1,0 +1,76 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from fleet.store import open_project
+from tests.store.test_landing_slot import REPO, COLUMNS
+
+MEMBERS = [{"issue": i, "head": str(i) * 40, "pull": i + 10} for i in (3, 1, 2)]
+
+
+class LandingBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "project.db"
+
+    def test_reopen_preserves_the_cut_and_rejects_stale_results(self):
+        with open_project(self.path) as store, open_project(self.path) as peer:
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut-1")
+            self.assertEqual(peer.start_batch(REPO, "a" * 40, MEMBERS, "cut-1"), batch)
+            self.assertIsNone(peer.start_batch(REPO, "a" * 40, MEMBERS[::-1], "cut-1"))
+            self.assertIsNone(peer.start_batch(REPO, "a" * 40, MEMBERS, "cut-2"))
+            build = peer.update_batch(batch, stage="building", operation="build-1",
+                                      branch="batch/1", attempt=1)
+            self.assertIsNone(store.update_batch(batch, stage="failed"))
+            self.assertIsNone(store.update_batch(dict(build, operation="other"), stage="failed"))
+            self.assertIsNone(store.update_batch(dict(build, attempt=2), stage="failed"))
+            checking = store.update_batch(build, stage="checking", operation="check-1",
+                                          built_head="b" * 40, pull=42, run=123,
+                                          checks={"ci": "red"}, receipts={"push": "b" * 40},
+                                          pending_halves=[[3, 1], [2]], blockers=["ci"])
+        with open_project(self.path) as store:
+            self.assertEqual(store.landing_batch(), checking)
+            self.assertEqual(checking["members"], MEMBERS)
+            self.assertEqual(checking["base"], "a" * 40)
+            self.assertEqual(checking["generation"], 1)
+            self.assertEqual(checking["pending_halves"], [[3, 1], [2]])
+            self.assertEqual(checking["receipts"], {"push": "b" * 40})
+            with self.assertRaises(ValueError):
+                store.update_batch(checking, members=MEMBERS[::-1])
+            self.assertFalse(store.finish_batch(build))
+            self.assertTrue(store.finish_batch(checking))
+            self.assertIsNone(store.landing_batch())
+            self.assertIsNone(store.start_batch(REPO, "a" * 40, MEMBERS, "cut-1"))
+            next_batch = store.start_batch(REPO, "c" * 40, MEMBERS[:2], "cut-2")
+            self.assertEqual(next_batch["generation"], 2)
+            self.assertIsNone(store.update_batch(checking, stage="merged"))
+            self.assertFalse(store.finish_batch(checking))
+            self.assertEqual(store.landing_batch(1), checking)
+            self.assertEqual(store.landing_batch(), next_batch)
+
+    def test_upgrade_preserves_serial_owner_and_batch_excludes_serial_and_force(self):
+        with open_project(self.path) as store, store._connection as db:
+            db.execute(f"INSERT INTO tickets ({COLUMNS}) VALUES (?, 1, 'push', ?, 'task/1', '/w', "
+                       "0, 'normal', 1, 'mac', 'd', 't', NULL)", (REPO, "1" * 40))
+            db.commit()
+            current = store.ticket_round(REPO, 1)
+            self.assertTrue(store.take_landing_slot(current))
+            db.execute("DROP TABLE IF EXISTS landing_batches")
+        with open_project(self.path) as store:
+            self.assertIsNone(store.start_batch(REPO, "a" * 40, MEMBERS, "cut"))
+            self.assertEqual(store.landing_slot(), [(REPO, 1, True)])
+            store.release_landing_slot(REPO, 1)
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut")
+            self.assertFalse(store.take_landing_slot(current))
+            with self.assertRaisesRegex(RuntimeError, "landing slot"):
+                store.take_force_slot(current)
+            store.release_landing_slot(REPO, 1)
+            self.assertEqual(store.landing_batch(), batch)
+            self.assertTrue(store.finish_batch(batch))
+            self.assertTrue(store.take_landing_slot(current))
+
+    def test_invalid_cuts_leave_slot_free(self):
+        with open_project(self.path) as store:
+            for members in ([], MEMBERS * 2, [{"issue": 1}], [{"issue": 1, "head": "short"}]):
+                with self.subTest(members=members), self.assertRaises(ValueError):
+                    store.start_batch(REPO, "a" * 40, members, "cut")
+            self.assertEqual(store.landing_slot(), [])

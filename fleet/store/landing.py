@@ -1,8 +1,10 @@
 from .authors import NOW, record_session_base
+from .landing_batch import BATCH_SCHEMA, LandingBatches
 
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
+    BATCH_SCHEMA,
     "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
@@ -22,7 +24,7 @@ SLOT_SCHEMA = (
 )
 
 
-class LandingRounds:
+class LandingRounds(LandingBatches):
     def take_landing_slot(self, current):
         with self._transaction(immediate=True):
             if current.state != "push" or current.blocked or not self.match_unleased_round(current):
@@ -38,6 +40,8 @@ class LandingRounds:
             return True
 
     def release_landing_slot(self, repo, issue):
+        if not repo:
+            return
         with self._transaction(immediate=True):
             self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND issue = ?", (repo, issue))
 

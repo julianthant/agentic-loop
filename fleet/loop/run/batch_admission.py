@@ -93,3 +93,53 @@ def inspect(loop, project, store, base, state):
     pin = dict(issue=issue, head=state.head_sha, branch=state.branch, pull=pull["number"], node=pull["id"],
                ready_at=state.updated_at, metadata=sha256(f"{title}\0{body}".encode()).hexdigest())
     return pin, pulls, pull
+
+
+def admit(loop, project, store, batch):
+    """Return the next revision only when the entire reservation is safe for this pass."""
+    if not batch or batch != store.landing_batch() or batch["repository"] != project.repository:
+        return
+    assembling = batch["stage"] == "reserved"
+    if not assembling and (batch["stage"] != "tested" or not batch["built_head"]):
+        return
+    members = batch["members"]
+    operation = batch["operation"]
+    if operation is not None and (not assembling or operation not in [{"disarm": m["issue"]} for m in members]):
+        return
+
+    def hold(reason):
+        store.update_batch(batch, blockers=[reason])
+
+    repo, base = project.repository, batch["base"]
+    if fresh_head(repo, project.base_branch) != base:
+        return hold("Base moved or unavailable. Rebuild before landing.")
+    states = store.ticket_rounds(repo)
+    selected = ready(states[m["issue"]] for m in members if m["issue"] in states)
+    if [s.issue for s in selected] != [m["issue"] for m in members]:
+        return hold("Reserved rounds changed or are no longer ready.")
+    try:
+        for state, member in zip(selected, members):
+            result = inspect(loop, project, store, base, state)
+            if not result or result[0] != member:
+                return hold(f"#{state.issue} no longer matches its reservation or lacks evidence.")
+            _, pulls, pull = result
+            if pull["autoMergeRequest"] is not None:
+                if not assembling or operation is not None or not isinstance(pull["autoMergeRequest"], dict):
+                    return hold(f"#{state.issue} auto-merge is not confirmed off.")
+                batch = store.guard_batch(batch, selected, operation={"disarm": state.issue})
+                if not batch:
+                    return
+                pulls.cli("merge", member["pull"], "--disable-auto")
+                result = inspect(loop, project, store, base, state)
+                if not result or result[0] != member or result[2]["autoMergeRequest"] is not None:
+                    return hold(f"#{state.issue} auto-merge is not confirmed off.")
+            if batch["operation"] == {"disarm": state.issue}:
+                batch = store.guard_batch(batch, selected, operation=None)
+                if not batch:
+                    return
+                operation = None
+    except UNAVAILABLE:
+        return hold(f"#{state.issue} admission evidence unavailable.")
+    if fresh_head(repo, project.base_branch) != base:
+        return hold("Base moved or unavailable. Rebuild before landing.")
+    return store.guard_batch(batch, selected, stage="admitted" if assembling else "merge_ready", blockers=[])

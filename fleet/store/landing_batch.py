@@ -83,6 +83,21 @@ class LandingBatches:
                                      (encode(progress), active["generation"]))
             return self.landing_batch()
 
+    def guard_batch(self, current, states, **changes):
+        with self._transaction(immediate=True):
+            if self.landing_batch() != current or len(states) != len(current["members"]):
+                return None
+            resources = self.owned()
+            for state, member in zip(states, current["members"]):
+                if (state.key != (current["repository"], member["issue"]) or state.head_sha != member["head"]
+                        or not self.match_unleased_round(state) or self.review_attempt(state.issue)
+                        or self.release_operation(state.issue)):
+                    return None
+                for kind, name in (("pr", str(member["pull"])), ("remote_branch", state.branch)):
+                    if {r.issue for r in resources if r.kind == kind and r.identity == name} != {state.issue}:
+                        return None
+            return self.update_batch(current, **changes)
+
     def finish_batch(self, current):
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.github.batch import build_batch
+from fleet.github.batch import Conflict, build_batch
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 
@@ -101,7 +101,7 @@ class BatchTest(TestCase):
     def test_ambiguous_preview_or_wrong_commit_never_becomes_a_conflict_or_a_branch(self):
         member = self.member("one", "first")
         tree = self.git("rev-parse", "HEAD^{tree}")
-        for command, reply in (("merge-tree", (1, tree + "\0")), ("merge-tree", (128, "failed")),
+        for command, reply in (("merge-tree", (1, tree + "\0\0")), ("merge-tree", (128, "failed")),
                                ("merge-tree", (0, tree + "\0unexpected\0")), ("commit-tree", (0, member))):
             def fail(path, *args, **kwargs):
                 if command in args:
@@ -128,3 +128,39 @@ class BatchTest(TestCase):
         self.assertEqual(result.included, (member,))
         self.assertEqual(self.git("rev-parse", "HEAD"), member)
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_conflict_exit_without_paths_has_no_publishable_tree(self):
+        member = self.member("one", "first")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+
+        def pathless(path, *args, **kwargs):
+            if "merge-tree" in args:
+                return 1, tree + "\0"
+            return git(path, *args, **kwargs)
+
+        with patch("fleet.github.batch.git", pathless):
+            result = build_batch(self.root, self.base, [member])
+        self.assertEqual(result.conflicts, (Conflict(member, "base", ()),))
+        self.assertIsNone(result.head)
+        self.assertIsNone(result.branch)
+
+    def test_directory_split_skips_the_addition_and_keeps_the_next_clean_member(self):
+        (self.root / "a").mkdir()
+        self.commit("a/one", "one")
+        self.start = self.commit("a/two", "two")
+        for target, name in (("b", "one"), ("c", "two")):
+            (self.root / target).mkdir()
+            self.git("mv", f"a/{name}", f"{target}/{name}")
+        self.git("commit", "-m", "Split directory evenly")
+        split = self.git("rev-parse", "HEAD")
+        addition = self.member("a/new", "omitted")
+        good = self.member("good", "included")
+        last = self.member("last", "also included")
+        for against, base, first in (("base", split, good), ("member", self.start, split)):
+            with self.subTest(against=against):
+                result = build_batch(self.root, base, [first, addition, last])
+                self.assertEqual(result.conflicts, (Conflict(addition, against, ()),))
+                self.assertEqual(result.included, (first, last))
+                self.assertEqual(self.git("rev-parse", result.head + "^2"), last)
+                self.assertEqual(self.git("ls-tree", "-r", "--name-only", result.head, "a", "b", "c"),
+                                 "b/one\nc/two")

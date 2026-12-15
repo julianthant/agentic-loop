@@ -95,3 +95,10 @@ class PushAlertTest(unittest.TestCase):
         self.clock.now += 1
         [alert] = self.flags(3)
         self.assertIn("0 tickets waiting", alert["reason"])
+
+    def test_specific_failure_for_the_first_waiter_stays_visible(self):
+        self.times = {2: None, 3: None}
+        self.unheld_since = 1
+        self.states[2].host = "gone"
+        [alert] = self.flags(2, 3)
+        self.assertEqual(alert["reason"], "the landing worktree host is unavailable")

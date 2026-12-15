@@ -131,6 +131,8 @@ class LandingSlotTest(unittest.TestCase):
             db.execute("DROP TABLE landing_slot")
             db.execute("PRAGMA user_version = 7")
         self.assertTrue(self.take(1))
+        with open_project(self.path) as store, store._connection as db:
+            db.execute("UPDATE landing_clock SET released_at = 1")
         self.update(1, state="landing_retry")
         self.assertEqual(self.slot(), [])
 
@@ -141,6 +143,8 @@ class LandingSlotTest(unittest.TestCase):
         self.assertTrue(self.take(1))
         self.assertFalse(self.take(2))
         self.assertFalse(self.take(3))
+        with open_project(self.path) as store, store._connection as db:
+            db.execute("UPDATE landing_clock SET released_at = 1")
         self.update(1, state="landing_retry")
         with open_project(self.path) as store:
             times, released = store.landing_snapshot(REPO)

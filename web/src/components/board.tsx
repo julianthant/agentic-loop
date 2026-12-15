@@ -1,19 +1,24 @@
-import { isMerged, isOpen, type Row } from '../lib/model.ts'
+import { isOpen, type Row } from '../lib/model.ts'
 import { useState, type ReactNode } from 'react'
+import { headlineOf } from '../lib/attention.ts'
 import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Details, Halt, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
+import { Details, IssueLink, Notes, Square, StageTrack, TicketButton, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
 import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
 
 function Status({ m, row }: { m: Model; row: Row }) {
-  const s = statusOf(row)
+  const head = headlineOf(row, m.haltOf(row))
   return (
-    <div className="grid gap-0.5">
-      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="size-3.5" />{isOpen(row) || isMerged(row) ? s.label : 'Closed'}</span>
-      <RoundNotes status={s} />
+    <div className="grid min-w-0 gap-1">
+      <span className="inline-flex items-center gap-1.5 text-[13px] font-medium"><Mark kind={head.kind} className="size-3.5" />{head.label}</span>
+      <Notes notes={head.notes} compact />
       <Chain m={m} row={row} />
-      <Halt m={m} row={row} />
+      {head.counters && <p className="text-xs text-muted-foreground">{head.counters}</p>}
+      <Warnings warnings={head.warnings} compact />
+      <Pop trigger={
+        <button type="button" aria-label={`Details for #${row.number}`} className="-ml-1.5 justify-self-start rounded-md px-1.5 py-1 text-xs font-medium underline decoration-faint hover:bg-accent hover:decoration-foreground data-[state=open]:bg-accent">Details</button>
+      }><Details m={m} row={row} /></Pop>
     </div>
   )
 }
@@ -45,27 +50,6 @@ export function ActiveTable({ m, sections }: { m: Model; sections: Section[] }) 
   return <>{sections.length ? <Active m={m} sections={sections} /> : <Empty>No ticket is active right now.</Empty>}</>
 }
 
-export function NextUp({ m, note }: { m: Model; note: string | null }) {
-  return (
-    <div className="grid gap-4">
-      {note && <p role="status" className="text-[13px] text-muted-foreground">{note}</p>}
-      {m.next.length > 0 && (
-        <ol aria-label="Starts next, in order" className="-mx-1.5 grid">
-          {m.next.map((row, i) => <TicketButton key={row.number} m={m} row={row} label={`${i + 1}. ${row.title}`} note={`#${row.number} · ${row.milestone?.title ?? ''}`} />)}
-        </ol>
-      )}
-      {m.nextWaiting.length > 0 && (
-        <section aria-labelledby="h-next-waiting" className="grid gap-1 border-t pt-3">
-          <h3 id="h-next-waiting" className="text-xs font-medium text-muted-foreground">Waiting · {m.nextWaiting.length}</h3>
-          <ul className="-mx-1.5 grid">
-            {m.nextWaiting.map((w) => <TicketButton key={w.row.number} m={m} row={w.row} note={w.reason} />)}
-          </ul>
-        </section>
-      )}
-    </div>
-  )
-}
-
 function Active({ m, sections }: { m: Model; sections: Section[] }) {
   const head = (s: Section) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
   return (
@@ -75,7 +59,7 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
           <section key={s.name} aria-label={s.name}>
             <h3 className="rounded-md bg-muted px-2 py-1.5 text-[13px]">{head(s)}</h3>
             <ul>{s.rows.map((row) => (
-              <li key={row.number} className="grid gap-2 border-b py-3 last:border-b-0">
+              <li key={row.number} className="grid grid-cols-[minmax(0,1fr)] gap-2 border-b py-3 last:border-b-0">
                 <Title m={m} row={row} /><Status m={m} row={row} /><StageTrack row={row} compact /><Who row={row} />
               </li>
             ))}</ul>
@@ -94,7 +78,7 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
               <tr key={row.number} className="border-b align-top last:border-b-0">
                 <td className="max-w-[340px] py-2.5 pr-3"><Title m={m} row={row} /></td>
                 <td className="py-2.5 pr-3"><StageTrack row={row} /></td>
-                <td className="max-w-[320px] py-2.5 pr-3"><Status m={m} row={row} /></td>
+                <td className="w-[30%] max-w-[360px] py-2.5 pr-4"><Status m={m} row={row} /></td>
                 <td className="py-2.5"><Who row={row} /></td>
               </tr>
             ))}

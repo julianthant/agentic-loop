@@ -3,13 +3,12 @@ import { CustodyPanel } from './components/custody.tsx'
 import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
-import { ActiveTable, Milestones, NextUp, RoadmapGrid } from './components/board.tsx'
+import { ActiveTable, Milestones, RoadmapGrid } from './components/board.tsx'
 import { Heading, Panel, Tabs, cn } from './components/ui.tsx'
 import { activeView } from './lib/active.ts'
 import { openingProject } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build } from './lib/roadmap.ts'
-import { nextUpNote } from './lib/next-up.ts'
 import { useFeed } from './lib/use-data.ts'
 import { custodyLines, liveLabel, staleNotes, withSignals } from './lib/panels.ts'
 import { CiPanel, LoopButton, nextRead } from './panels.tsx'
@@ -44,9 +43,6 @@ export default function App() {
     <Panel id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
       <ActiveTable m={m} sections={view.groups} />
     </Panel>
-  )
-  const next = m && repo && (
-    <Panel id="h-next" title="Next up" meta="What the loop starts next, in its order"><NextUp m={m} note={nextUpNote(m.next, store.loop, repo)} /></Panel>
   )
   const road = m && (
     <Panel id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
@@ -91,7 +87,6 @@ export default function App() {
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           <Tabs tabs={[
             { value: 'active', label: 'Active', content: <div className="grid gap-4">{m && view && <NeedsYou m={m} view={view} />}{activePanel}</div> },
-            { value: 'next', label: 'Next up', content: next },
             { value: 'roadmap', label: 'Roadmap', content: road },
             { value: 'milestones', label: 'Milestones', content: ms },
             { value: 'outcomes', label: 'Outcomes', content: outcomes },

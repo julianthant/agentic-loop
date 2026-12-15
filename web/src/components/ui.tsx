@@ -34,12 +34,12 @@ export function Closed({ n, label }: { n: number; label?: string }) {
   return <span aria-label={label} className="inline-flex items-center gap-0.5 text-xs font-semibold text-done">{n}<Check aria-hidden className="size-3.5" strokeWidth={2.5} /></span>
 }
 
-export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
+export function StatusBadge({ kind, label }: { kind: Kind | 'done'; label?: string }) {
   return (
     <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-semibold',
       kind === 'run' && 'bg-run-bg text-run', kind === 'you' && 'bg-you-bg text-you', kind === 'blk' && 'bg-blk-bg text-blk',
       (kind === 'ready' || kind === 'held' || kind === 'wait') && 'bg-accent text-muted-foreground', kind === 'done' && 'bg-done-bg text-done')}>
-      <Mark kind={kind} className="size-3.5" />{kind === 'done' ? 'Done' : KIND_LABEL[kind]}
+      <Mark kind={kind} className="size-3.5" />{label ?? (kind === 'done' ? 'Done' : KIND_LABEL[kind])}
     </span>
   )
 }
@@ -95,7 +95,7 @@ export function Pop({ trigger, children, side }: { trigger: ReactNode; children:
       <P.Trigger asChild>{trigger}</P.Trigger>
       <P.Portal>
         <P.Content side={side ?? 'bottom'} align="start" sideOffset={6} collisionPadding={12}
-          className="pop z-50 grid w-[min(380px,calc(100vw-24px))] gap-3 rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
+          className="pop z-50 grid max-h-(--radix-popover-content-available-height) w-[min(420px,calc(100vw-24px))] grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
           {children}
         </P.Content>
       </P.Portal>

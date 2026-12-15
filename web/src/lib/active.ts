@@ -1,4 +1,5 @@
 import { isOpen, type Ref, type Row } from './model.ts'
+import { NO_TEXT, excerptOf, questionsOf } from './attention.ts'
 import { nextUp } from './next-up.ts'
 import { isFeature } from './roadmap.ts'
 
@@ -27,7 +28,7 @@ const refName = (ref: Ref, repo: string) => {
 }
 
 function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<typeof nextUp>) {
-  const step = row.card?.step?.text?.trim()
+  const step = briefStep(row)
   if (bucket === 'Blocked') {
     const open = (row.blocked_by ?? []).filter((ref) => ref.state.toLowerCase() === 'open')
     return open.length ? `Blocked by ${open.map((ref) => refName(ref, repo)).join(', ')}` : step || 'Blocked'
@@ -42,13 +43,17 @@ function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<type
   return queue.waiting.find((w) => w.row === row)?.reason ?? 'In the queue'
 }
 
-const decisionOf = (row: Row) => row.waiting?.questions.find((q) => q.text?.trim())?.text ?? (row.waiting?.questions.length ? 'Open decision' : null)
+const decisionOf = (row: Row) => questionsOf(row)[0]?.lead ?? (row.waiting?.questions.length ? NO_TEXT : null)
+const briefStep = (row: Row) => {
+  const step = row.card?.step?.text?.trim()
+  return step ? excerptOf(step).lead : undefined
+}
 
 function needsYou(row: Row): string | null {
   if (!isOpen(row)) return null
   const decision = decisionOf(row)
   if (decision) return decision
-  return labels(row).includes('wait:operator') ? row.card?.step?.text?.trim() || 'wait:operator' : null
+  return labels(row).includes('wait:operator') ? briefStep(row) ?? 'wait:operator' : null
 }
 
 export function activeView(rows: Row[], repo: string): ActiveView {

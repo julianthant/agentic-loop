@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fleet.github.batch import Conflict, build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
+from fleet.github.landing import LandingGit
 
 
 class BatchTest(TestCase):
@@ -190,3 +191,21 @@ class BatchTest(TestCase):
         self.git("remote", "set-url", "origin", remote + "/missing")
         with self.assertRaises(GitHubError):
             remote_batch_head(self.root, branch)
+
+    def test_resolving_a_pathless_conflict_needs_review_instead_of_failing_the_carry_check(self):
+        (self.root / "a").mkdir()
+        self.commit("a/one", "one")
+        self.start = self.commit("a/two", "two")
+        for target, name in (("b", "one"), ("c", "two")):
+            (self.root / target).mkdir()
+            self.git("mv", f"a/{name}", f"{target}/{name}")
+        self.git("commit", "-m", "Split directory evenly")
+        split = self.git("rev-parse", "HEAD")
+        reviewed = self.member("a/new", "addition")
+        self.git("switch", "-c", "task/a")
+        self.assertNotEqual(git(self.root, "merge", "--no-edit", split)[0], 0)
+        (self.root / "b").mkdir(exist_ok=True)
+        self.git("mv", "a/new", "b/new")
+        self.git("commit", "-m", "Resolve directory split")
+        landing = LandingGit(None, self.root, "task/a", "main")
+        self.assertFalse(landing.equivalent(reviewed, split, self.git("rev-parse", "HEAD"), []))

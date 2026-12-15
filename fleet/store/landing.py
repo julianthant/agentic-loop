@@ -53,15 +53,17 @@ class LandingRounds:
             self._connection.execute("UPDATE tickets SET updated_at = ? WHERE repository = ? AND issue = ? "
                                      "AND head_sha = ?", (self._clock(), *current.key, current.head_sha))
 
-    def enter_landing(self, current, state, *, head=None, base=None, notes=None):
+    def enter_landing(self, current, state, *, head=None, base=None, notes=None, clear_hold=False):
         with self._transaction(immediate=True):
             if not self.match_unleased_round(current):
                 return False
             self._connection.execute(
                 "UPDATE tickets SET state = ?, head_sha = ?, reviewed_sha = ?, landing_base = ?, "
-                "notes = ?, updated_at = ?, ci_rounds = ci_rounds + ?, failure = ? WHERE repository = ? AND issue = ?",
+                "notes = ?, updated_at = ?, ci_rounds = ci_rounds + ?, failure = ?, blocked = ? "
+                "WHERE repository = ? AND issue = ?",
                 (state, head or current.head_sha, current.head_sha, base, notes, self._clock(),
-                 int(state == "landing_retry"), None if state == "landing_retry" else current.failure, *current.key),
+                 int(state == "landing_retry"), None if state == "landing_retry" else current.failure,
+                 None if clear_hold else current.blocked, *current.key),
             )
             return True
 

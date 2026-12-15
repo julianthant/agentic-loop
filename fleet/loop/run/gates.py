@@ -67,6 +67,11 @@ def handed_back_at(state):
         return None
 
 
+def landing_ci_allowed(state):
+    return not state.blocked or (state.state == "landing" and state.blocked.startswith(GATE_PENDING)
+                                 and handed_back_at(state) is None)
+
+
 def gate_held(loop, state):
     at = handed_back_at(state)
     return at is not None and loop.clock() - at <= loop.machine.get("gate_hold_minutes", 120) * 60

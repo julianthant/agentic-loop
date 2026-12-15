@@ -12,7 +12,7 @@ from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receip
 from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import exited, stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
-                                  update_gate)
+                                  landing_ci_allowed, update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
@@ -54,7 +54,7 @@ def flags(loop, project, pending):
     down, now = loop._down(), loop.clock()
     found = []
     for state in pending:
-        if state.state not in LANDING_STATES or state.blocked:
+        if state.state not in LANDING_STATES or not landing_ci_allowed(state):
             continue
         if host_unavailable(loop, project, state, down):
             reason = "the landing worktree host is unavailable"
@@ -237,7 +237,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     number = pull["number"]
     workflow, runs, sample = landing_tracking.landing_runs(loop, state)
-    if not state.blocked and conflicting(pull) and (not sample or sample.get("status") == "completed"):
+    if landing_ci_allowed(state) and conflicting(pull) and (not sample or sample.get("status") == "completed"):
         if conflicts.retry_landing(loop, project, state, store, git, pulls, pull, sample):
             return
     if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):

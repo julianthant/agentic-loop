@@ -36,7 +36,7 @@ def retry_landing(loop, project, state, store, git, pulls, pull, sample):
         return False
     pulls.draft(pull)
     if notes:
-        store.enter_landing(state, "landing_retry", base=base, notes=notes)
+        store.enter_landing(state, "landing_retry", base=base, notes=notes, clear_hold=True)
     else:
         store.settle_landing(state, "push")
     return True

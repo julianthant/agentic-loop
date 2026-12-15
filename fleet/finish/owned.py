@@ -39,15 +39,18 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
-        results, unavailable = [], set(down)
+        results, blocked = [], {}
         for row in rows:
             label = f"{row.kind} {row.identity}"
             if row.kind == "pr":
                 if act and not any(failed for _, failed in results):
                     store.forget_owned(row)
                 continue
-            if row.kind not in HOSTLESS and (row.host in unavailable or row.host not in orcas):
+            if row.kind not in HOSTLESS and (row.host in down or row.host not in orcas):
                 results.append((f"keep {label}: host {row.host} is unavailable", True))
+                continue
+            if row.kind in ("worktree", "local_branch") and row.host in blocked:
+                results.append((f"keep {label}: {blocked[row.host]}", True))
                 continue
             try:
                 if act:
@@ -56,7 +59,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
                 if row.kind == "terminal":
-                    unavailable.add(row.host)
+                    blocked.setdefault(row.host, f"terminal cleanup refused: {error}")
                 results.append((f"keep {label}: {error}", True))
         return results
 

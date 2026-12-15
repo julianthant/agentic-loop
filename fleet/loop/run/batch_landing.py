@@ -253,7 +253,7 @@ def resolve(loop, project, store, batch, config, pulls, pull, samples):
     beside = [sample for sample in beside if sample["id"] not in jobs]
     jobs |= {sample["id"]: loop.tracking.jobs(batch["repository"], sample["id"]) for sample in beside}
     if not unclear:
-        unresolved += unproven(rows, jobs)
+        unresolved += unproven(rows, jobs, [*samples, *beside])
     if unclear or unresolved:
         return block(store, batch, *unclear, *(f"Required check {row['name']} lacks complete evidence from a current run."
                                                for row in unresolved))

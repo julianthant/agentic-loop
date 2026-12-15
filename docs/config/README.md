@@ -268,9 +268,9 @@ even while GitHub reports the PR as blocked.
 
 Fleet acts only when no required check is still running and every failed or cancelled one
 matches a current, completed red run and its own linked job there. A passing one needs a current
-passed run, or its own passed job when another job turned that run red. Every failed job in those runs
-needs named, completed failed steps or a proven timeout. One gap holds the whole batch: no
-split, return, repair record or rerun.
+passed run, or its own passed job from that run and head when another job turned that run red.
+Every failed job behind a failed check needs named, completed failed steps or a proven timeout.
+One gap holds the whole batch: no split, return, repair record or rerun.
 
 - With two or more members, Fleet splits the batch into two halves in the same order. The
   left half is the larger one when the count is odd. Both halves are saved with the old generation

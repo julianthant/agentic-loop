@@ -100,16 +100,18 @@ def linked_job(row):
     return int(found[1]) if found else None
 
 
-def unproven(rows, jobs):
+def unproven(rows, jobs, samples):
     """Each row of a red run needs the one current job its link names. A shared or repeated job proves neither row."""
     expected = {"fail": RED, "cancel": {"cancelled"}} | dict.fromkeys(PASSING, PASSED)
     linked = [row for row in rows if row["bucket"] in expected and row["id"] in jobs]
     links = Counter((row["id"], linked_job(row)) for row in linked)
+    runs = {sample["id"]: sample for sample in samples}
 
     def proven(row):
         number = linked_job(row)
         matches = [job for job in jobs[row["id"]] if number is not None and job.get("id") == number]
-        return (len(matches) == links[row["id"], number] == 1 and matches[0]["name"] == row["name"]
+        return (len(matches) == links[row["id"], number] == 1 and current(matches[0], runs[row["id"]])
+                and matches[0]["name"] == row["name"]
                 and matches[0]["conclusion"] in expected[row["bucket"]])
 
     return [row for row in linked if not proven(row)]

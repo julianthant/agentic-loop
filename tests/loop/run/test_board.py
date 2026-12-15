@@ -96,9 +96,10 @@ class BoardTest(LoopCase):
         options = [{"id": str(i), "name": name} for i, name in enumerate(names)]
         field = {"id": "status", "dataType": "SINGLE_SELECT", "options": options}
         card = self.tracking.rows[0]["card"]
-        mutations = []
+        reads, mutations = [], []
 
         def read(item, name):
+            reads.append(name)
             node = {"id": item, "isArchived": False, "current": card["status"],
                     "project": {"id": "board", "field": field}}
             return Response(200, {}, {"data": {"node": node}})
@@ -118,6 +119,7 @@ class BoardTest(LoopCase):
         self.check()
         self.assertEqual(len(self.leases()), 1)
         self.assertEqual(card["status"], {"name": "In Progress"})
+        self.assertEqual(reads, ["Status"])
         self.assertEqual(mutations, [{"singleSelectOptionId": "2"}])
         self.assertIsNone(self.jobs.error((REPO, "board", 1)))
 

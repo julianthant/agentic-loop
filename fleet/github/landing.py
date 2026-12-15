@@ -9,6 +9,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 SAFE_GITHUB_REASONS = frozenset({
+    "operator_approval_paths must list repository-relative paths",
     "landing requires the ticket's configured task branch",
     "landing worktree does not match the ticket branch",
     "landing worktree has local changes",
@@ -163,7 +164,7 @@ class LandingGit:
         return code == 0
 
     def approval_diff(self, base, head, paths):
-        return self.checked("diff", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
+        return self.checked("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
                             "--no-ext-diff", base, head, "--", *(f":(top,literal){path}" for path in paths))
 
     def approved(self, base, head, paths, approvals):
@@ -172,9 +173,21 @@ class LandingGit:
             or "\\" in path or "\0" in path for path in paths
         ):
             raise GitHubError("operator_approval_paths must list repository-relative paths")
-        if not paths or not self.approval_diff(base, head, paths):
+        if not paths:
             return True
-        return any(self.checked("rev-parse", f"--disambiguate={sha}") == head for sha in approvals)
+        delta = self.approval_diff(base, head, paths)
+        if not delta:
+            return True
+        for sha in approvals:
+            prior = self.checked("rev-parse", f"--disambiguate={sha}")
+            if prior == head:
+                return True
+            if not COMMIT.fullmatch(prior) or self.checked("cat-file", "-t", prior) != "commit":
+                continue
+            code, origin = self.run("merge-base", base, prior)
+            if not code and self.approval_diff(origin.strip(), prior, paths) == delta:
+                return True
+        return False
 
     def equivalent(self, reviewed, base, head, allowed):
         if self.worktree_head() != head or not self.ancestor(base, head):

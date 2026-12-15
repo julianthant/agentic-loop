@@ -18,6 +18,7 @@ from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadlin
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
+from .ticket_contract import contracts, issue_row
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
 PERSON_WAIT = re.compile(
@@ -157,6 +158,7 @@ class Tracking:
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
+        audited = sources if use_poll else {"issues": sample, "issue_details": sample, "pulls": sources["pulls"]}
         if cached:
             discussion, sample = discussion_sample["data"], with_oldest(sample, discussion_sample)
         elif comments and (use_poll or fresh):
@@ -164,9 +166,10 @@ class Tracking:
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number),
                 fresh=fresh, deadline=deadline)["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
-        data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
-                              round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
-                              tracked=tracked)
+        data = issue_row(self.cards, repo, number, row, details, leases, sources["pulls"]["data"] or {},
+                         contracts(self.poller, self.projects, repo, audited),
+                         round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
+                         tracked=tracked)
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
@@ -183,22 +186,6 @@ class Tracking:
         if len(rows) != 1:
             raise APIError(409, "Multiple issues have that exact title")
         return rows[0]
-
-    def issue_row(self, repo, number, row, details, leases, pulls, *, round_state=None, waiting=None, tracked=True):
-        cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
-        refs = details.get("pull_requests", [])
-        pull = next((ref for ref in refs if ref["state"] == "OPEN"), refs[0] if refs else None)
-        if pull and pull["repository"]["nameWithOwner"].casefold() == repo.casefold():
-            cached = pulls.get(pull["number"], pull)
-            if pull["state"] == "MERGED" and not cached.get("merged_at"):
-                cached = cached | {"state": "MERGED"}
-            pull = cached
-        revision = details.get("card_revision", 0)
-        card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
-        public_details = {key: value for key, value in details.items()
-                          if key not in {"card_revision", "cards", "detail_poll_start"}}
-        return row | public_details | {"card": card, "leases": leases, "pull_request": pull,
-                                       "round": round_state, "waiting": waiting}
 
     def _write_card_field(self, card_id, field, value):
         writer = self.card_writer
@@ -280,9 +267,10 @@ class Tracking:
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
         rounds, waiting = self.rounds(repo), self.waiting(repo)
+        contract = contracts(self.poller, self.projects, repo, sources, whole=True)
         return sample | {"data": [
-            self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
-                           round_state=rounds.get(number), waiting=waiting.get(number))
+            issue_row(self.cards, repo, number, row, details.get(number, {}), leases.get(number, []), pulls, contract,
+                      round_state=rounds.get(number), waiting=waiting.get(number))
             | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}

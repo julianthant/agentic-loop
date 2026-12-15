@@ -102,11 +102,16 @@ def tier_kind_lines(body):
     return found, unread
 
 
-def ticket_lines(body):
+def ticket_fields(body, label=LABEL):
     found = {}
-    for line in body.splitlines():
-        if match := LABEL.match(line.strip()):
+    for line in (body or "").splitlines():
+        if match := label.match(line.strip()):
             found.setdefault(match[1], []).append(match[2].strip())
+    return found
+
+
+def ticket_lines(body):
+    found = ticket_fields(body)
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")
@@ -133,7 +138,10 @@ def ref(text, repo):
     match = REF.fullmatch(text.strip())
     if not match:
         raise TicketRefused(f"not an issue reference: {text.strip()!r}")
-    return match[1] or repo, int(match[2])
+    try:
+        return match[1] or repo, int(match[2])
+    except ValueError as error:
+        raise TicketRefused(f"issue number has too many digits ({len(match[2])})") from error
 
 
 def branch_name(value):

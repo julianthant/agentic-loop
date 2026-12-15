@@ -11,15 +11,17 @@ from fleet.config.machine import load_machine
 from fleet.config.project import load_project
 from fleet.github.blockers import unblock
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs, tier_kind_lines
+from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
+from fleet.ticket_contract import audit_report, check_tier_and_kind
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("ticket", help="create a ticket or remove a blocker")
+    parser = verbs.add_parser("ticket", help="create a ticket, remove a blocker or audit tickets")
     parser.add_argument("--project", help="tracked repository, as owner/name or name")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--body-file", type=Path)
     action.add_argument("--unblock", type=int, help="ticket number in --project or the current checkout")
+    action.add_argument("--audit", action="store_true", help="report incomplete tickets without changing them")
     parser.add_argument("--blocker", type=int, help="same-project blocker to remove with --unblock")
     parser.add_argument("--reason", help="explanation to include in the unblock comment")
     parser.add_argument("--issue", type=int, help="resume a ticket whose issue was already created")
@@ -28,6 +30,9 @@ def add_parser(verbs):
 
 def run(args):
     try:
+        if args.audit:
+            print(json.dumps(audit(args), indent=2))
+            return 0
         if args.unblock is not None:
             if args.issue is not None or args.unblock <= 0 or not args.blocker or args.blocker < 0:
                 raise TicketRefused("--unblock requires positive ticket and --blocker numbers and no --issue")
@@ -60,20 +65,16 @@ def run(args):
     return 0
 
 
-def check_tier_and_kind(text, tiers):
-    found, unread = tier_kind_lines(text)
-    if unread:
-        raise TicketRefused(f"{unread[0]!r} is not an exact 'Tier: ' or 'Kind: ' line")
-    for label, values in found.items():
-        if len(values) > 1:
-            raise TicketRefused(f"'{label}:' occurs {len(values)} times: {', '.join(map(repr, values))}")
-    for tier in found["Tier"]:
-        if tier not in tiers:
-            raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
-    for kind in found["Kind"]:
-        if kind not in ("backend", "ui"):
-            raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
-    return tuple(f"{key.lower()}:{value}" for key, values in found.items() for value in values)
+def audit(args):
+    if any(value is not None for value in (args.issue, args.blocker, args.reason)):
+        raise TicketRefused("--audit takes only --project")
+    repo, _ = project(args.project or load_project(Path.cwd())["repository"])
+    sample = tracking("issues", repo=repo)
+    if not isinstance(sample.get("data"), list):
+        raise TicketRefused("issues are not available from tracking yet")
+    if any("contract" not in row for row in sample["data"]):
+        raise TicketRefused("the tracking service returns no ticket contract; restart fleet serve on this version")
+    return audit_report(repo, sample)
 
 
 def project(name):

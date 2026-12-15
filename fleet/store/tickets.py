@@ -251,12 +251,15 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                     raise RoundConflict("A worker start is pending.")
             if current.state != "coding" or not self.match_unleased_round(current):
                 raise RoundConflict("The coding round changed or gained a lease.")
-            if (self.release_operation(issue) or self.review_attempt(issue) or self.hold(issue) or self.hold_operations(issue)
-                    or self._connection.execute("SELECT 1 FROM questions WHERE issue = ?", (issue,)).fetchone()):
+            if self.pending_control(issue):
                 raise RoundConflict("Resolve the outstanding release, review, hold or question first.")
             if current.blocked != reason:
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
+
+    def pending_control(self, issue):
+        return (self.release_operation(issue) or self.review_attempt(issue) or self.hold(issue) or self.hold_operations(issue)
+                or self._connection.execute("SELECT 1 FROM questions WHERE issue = ?", (issue,)).fetchone())
 
     def clear_blocked_handoff(self, repo, issue):
         self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? AND issue = ? "

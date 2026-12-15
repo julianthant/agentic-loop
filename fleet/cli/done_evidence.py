@@ -92,7 +92,7 @@ def usable_link(link):
     try:
         parsed = urlsplit(link)
         host = parsed.hostname
-        _ = parsed.port  # urlsplit validates the port only on access.
+        _ = parsed.port
     except ValueError:
         return False
     return bool(host and HOST.fullmatch(host))

@@ -101,24 +101,34 @@ def safe_ref(name, head, initial, merged_branch, merged_head):
     return bool(head) and (head == initial or (name, head) == (merged_branch, merged_head))
 
 
+def host_git(project, orca, host, *args):
+    if getattr(orca, "environment", None) in (None, "local"):
+        return git(project.root, *PINNED, *args)
+    checkout = project.hosts[host]
+    script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
+    return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
+
+
+def local_head(project, orca, row):
+    code, head = host_git(project, orca, row.host, "rev-parse", "--verify", "--quiet", f"refs/heads/{row.identity}")
+    if code == 1:
+        return None
+    if code or not COMMIT.fullmatch(head.strip()):
+        raise GitHubError("cannot verify local branch head")
+    return head.strip()
+
+
 def delete_local(project, orca, row, branch, sha):
     name = row.identity
     if task_branch_problem(name) or name == project.base_branch:
         raise GitHubError("the owned local branch is outside task refs")
 
-    def run(*args):
-        if getattr(orca, "environment", None) in (None, "local"):
-            return git(project.root, *PINNED, *args)
-        checkout = project.hosts[row.host]
-        script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
-        return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
-
-    code, head = run("rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
-    if code == 1:
+    head = local_head(project, orca, row)
+    if head is None:
         return
-    if code or not safe_ref(name, head.strip(), row.head, branch, sha):
+    if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")
-    code, output = run("branch", "-d", "--", name)
+    code, output = host_git(project, orca, row.host, "branch", "-d", "--", name)
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")
 

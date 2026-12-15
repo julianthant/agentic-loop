@@ -1,5 +1,7 @@
 """Read-only probes for a closed ticket without a merge receipt."""
 
+from fleet.finish.owned import local_head
+from fleet.github.client import GitHubError
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 
@@ -7,15 +9,21 @@ RETRY_INTERVAL = 15 * 60
 DECISION_AFTER = 3
 
 
+def finished(pull):
+    return (pull.get("state") or "").lower() in ("merged", "closed")
+
+
 def label(item):
     name = item.identity if item.kind in ("pr", "remote_branch", "local_branch") else f"on {item.host or 'loop host'}"
     return f"{item.kind} {name}"
 
 
-def absent(item, orcas, down):
+def absent(project, item, orcas, down):
     if item.host in down or item.host not in orcas:
         return False
     orca = orcas[item.host]
+    if item.kind == "local_branch":
+        return local_head(project, orca, item) is None
     if item.kind == "terminal":
         return not orca.terminal_alive(item.identity)
     if item.kind == "worktree":
@@ -28,8 +36,9 @@ def absent(item, orcas, down):
     return False
 
 
-def forget_absent(store, repo, number, pulls, tracking, orcas, down, log):
-    closed = {str(pull["number"]) for pull in pulls if pull.get("state", "").lower() == "closed"}
+def forget_absent(store, project, number, pulls, tracking, orcas, down, log):
+    repo = project.repository
+    closed = {str(pull["number"]) for pull in pulls if finished(pull)}
     heads = None
     for item in store.owned(number):
         try:
@@ -40,8 +49,8 @@ def forget_absent(store, repo, number, pulls, tracking, orcas, down, log):
                     heads = tracking.heads(repo)
                 gone = item.identity not in heads
             else:
-                gone = absent(item, orcas, down)
-        except (OrcaError, TrackingError) as error:
+                gone = absent(project, item, orcas, down)
+        except (GitHubError, OSError, OrcaError, TrackingError) as error:
             log(f"fleet loop: {repo}#{number}: cannot verify {item.kind}: {error}")
             continue
         if gone:

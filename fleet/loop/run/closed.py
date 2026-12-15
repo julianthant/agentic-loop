@@ -8,7 +8,7 @@ from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.closed_resources import RETRY_INTERVAL, cleanup_flags, forget_absent
+from fleet.loop.run.closed_resources import RETRY_INTERVAL, cleanup_flags, finished, forget_absent
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release, requeue_card
@@ -140,10 +140,13 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 store.attempt_cleanup(number, ticket.tier, now)
         pulls = receipt_candidates(tracking, repo, registered, linked if use_link else None)
         missing = registered - {str(item["number"]) for item in pulls}
-        pulls.extend(ref for ref in row.get("pull_requests") or ()
-                     if str(ref["number"]) in missing and ref.get("state") == "CLOSED"
-                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold())
+        archived = [ref for ref in row.get("pull_requests") or ()
+                     if str(ref["number"]) in missing and finished(ref)
+                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold()]
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
+        pulls.extend(archived)
+        if not (round_state or leases) and registered and all(item.kind == "pr" for item in resources):
+            action = "none"
         if owned and not (round_state or registered) and action == "settle":
             branches = {item.identity for item in resources if item.kind in ("remote_branch", "local_branch")}
             branches.update(item.detail for item in resources if item.kind == "worktree")
@@ -197,7 +200,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 if owned:
                     if round_state or leases:
                         store.attempt_cleanup(number, ticket.tier, now)
-                    forget_absent(store, repo, number, pulls, tracking, orcas, down(), log)
+                    forget_absent(store, project, number, pulls, tracking, orcas, down(), log)
         pending.pop(key, None)
 
 

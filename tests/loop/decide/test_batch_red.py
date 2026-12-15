@@ -1,0 +1,47 @@
+from unittest import TestCase
+
+from fleet.loop.decide.batch_red import classify, halves
+
+RUN = {"id": 201, "attempt": 1, "head": "a" * 40, "conclusion": "failure"}
+SETUP = {"name": "Set up job", "status": "completed", "conclusion": "success"}
+TESTS = {"name": "Run tests", "status": "completed", "conclusion": "failure"}
+
+
+def job(*steps, **fields):
+    return {"name": "checks", "run_id": 201, "run_attempt": 1, "head_sha": "a" * 40, "status": "completed",
+            "conclusion": "failure", "steps": list(steps)} | fields
+
+
+class ClassifyTest(TestCase):
+    def test_a_failed_check_step_confirms_a_red_run(self):
+        cancelled = job(SETUP, conclusion="cancelled")
+        self.assertEqual(classify(RUN, [job(SETUP, TESTS), cancelled]), "check")
+        timed_out = job(SETUP, TESTS | {"conclusion": "cancelled"}, conclusion="timed_out")
+        self.assertEqual(classify(RUN, [timed_out]), "check")
+
+    def test_only_a_failed_runner_or_checkout_step_proves_infrastructure(self):
+        skipped = TESTS | {"conclusion": "skipped"}
+        for name in ("Set up job", "Run actions/checkout@v7", "Run actions/setup-python@v6"):
+            with self.subTest(name=name):
+                broken = job(SETUP | {"name": name, "conclusion": "failure"}, skipped)
+                self.assertEqual(classify(RUN, [broken, job(SETUP, conclusion="cancelled")]), "infrastructure")
+                self.assertEqual(classify(RUN, [broken, job(SETUP, TESTS)]), "check")
+
+    def test_missing_stale_cancelled_or_unproven_evidence_is_unclear(self):
+        red = job(SETUP, TESTS)
+        for change in ({"run_id": 200}, {"run_attempt": 2}, {"head_sha": "b" * 40}, {"status": "in_progress"},
+                       {"steps": []}, {"steps": None}, {"conclusion": "cancelled"}, {"steps": [SETUP]},
+                       {"steps": [SETUP, SETUP | {"name": "Run npm ci", "conclusion": "failure"}]},
+                       {"steps": [SETUP, TESTS | {"conclusion": "cancelled"}]}):
+            with self.subTest(change=change):
+                self.assertEqual(classify(RUN, [red | change]), "unclear")
+        self.assertEqual(classify(RUN, []), "unclear")
+        for conclusion in ("cancelled", "stale", "action_required", None):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(classify(RUN | {"conclusion": conclusion}, [red]), "unclear")
+
+
+class HalvesTest(TestCase):
+    def test_halves_are_ordered_and_never_empty(self):
+        self.assertEqual(halves([1, 2]), ([1], [2]))
+        self.assertEqual(halves([3, 1, 2]), ([3, 1], [2]))

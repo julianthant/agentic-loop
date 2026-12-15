@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fleet.store import open_project
+from fleet.store import StoreError, open_project
 from tests.store.test_landing_slot import REPO, COLUMNS
 
 MEMBERS = [{"issue": i, "head": str(i) * 40, "pull": i + 10} for i in (3, 1, 2)]
@@ -64,6 +64,22 @@ class LandingBatchTest(unittest.TestCase):
             retired = store.landing_batch(saved["generation"])
             self.assertEqual(retired["receipts"]["cleanup"], {"branch": "batch/1", "head": "b" * 40, "pull": 42})
             self.assertEqual(store.landing_batch()["base"], "c" * 40)
+
+    def test_next_half_replaces_the_generation_in_one_step_and_keeps_the_rest(self):
+        left, *rest = [[member] for member in MEMBERS]
+        with open_project(self.path) as store:
+            batch = store.start_batch(REPO, "a" * 40, left, "cut")
+            saved = store.update_batch(batch, stage="returned", pending_halves=rest)
+            with self.assertRaises(StoreError):
+                store.next_half(saved, "b" * 40, rest[0], rest[1:], "cut")
+            self.assertEqual(store.landing_batch(), saved)
+            self.assertTrue(store.next_half(saved, "b" * 40, rest[0], rest[1:], "next"))
+            self.assertFalse(store.next_half(saved, "b" * 40, rest[0], rest[1:], "stale"))
+        with open_project(self.path) as store:
+            current = store.landing_batch()
+            self.assertEqual((current["base"], current["members"], current["pending_halves"]), ("b" * 40, rest[0], rest[1:]))
+            self.assertTrue(store.next_half(current, None, [], [], "end"))
+            self.assertEqual(store.landing_slot(), [])
 
     def test_the_cut_pins_its_workflow(self):
         with open_project(self.path) as store:

@@ -56,9 +56,9 @@ def write_custody(tracking, repo, issue, body):
                     with tracking.cards.lock_for(repo, issue):
                         _check_take(tracking, repo, issue)
                         result = custody.take(store, resource, issue, **options, **owner)
-                if not (result.get("fresh") and named.get(resource, {}).get("quiet_start") is True):
+                if not (result.get("fresh") and entry.get("quiet_start")):
                     return result
-                result["quiet_start"] = True
+                result["quiet_start"] = entry["quiet_start"]
             elif action == "started":
                 if operator:
                     custody.operator_started(store, resource)

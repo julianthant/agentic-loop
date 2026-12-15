@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 
 from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
+from fleet.store.accounts import HOST_TIMEOUT
 
 
 SAFE_STATES = frozenset({
@@ -64,6 +65,8 @@ PERCENT = r"[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%"
 def safe_reason(blocker):
     if blocker in SAFE_REASONS:
         return blocker
+    if blocker.startswith(HOST_TIMEOUT):
+        return HOST_TIMEOUT
     for reason in ("usage stale", "usage read failing", "usage read failed"):
         if blocker.startswith(reason + ": "):
             return reason

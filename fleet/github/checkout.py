@@ -29,11 +29,13 @@ def _credentials():
             for part in ("-c", record.replace("\n", "=", 1))]
 
 
-def git(path, *args):
+def git(path, *args, extra_env=None):
     """Run git in path with system and global config ignored, so only the repository's own config applies."""
     if "fetch" in args:
         args = (*_credentials(), *args)
     env = {**os.environ, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    if extra_env:
+        env.update(extra_env)
     reply = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
                            timeout=TIMEOUT, check=False, env=env)
     stdout, stderr = reply.stdout.strip(), reply.stderr.strip()

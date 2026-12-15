@@ -248,7 +248,8 @@ class LandingPulls:
         return pulls[0] if pulls else None
 
     def history(self):
-        return self.listed(FIND_PULL.replace("[OPEN]", "[OPEN, CLOSED, MERGED]"))
+        query = FIND_PULL.replace("[OPEN]", "[OPEN, CLOSED, MERGED]")
+        return self.listed(query.replace(PULL_FIELDS, PULL_FIELDS + " baseRefOid mergeCommit { oid }"))
 
     def force_merge(self, head, before_merge):
         def current():
@@ -315,12 +316,17 @@ class LandingPulls:
         rule = ((pull or {}).get("baseRef") or {}).get("branchProtectionRule") or {}
         if rule.get("requiresStatusChecks") and name in rule.get("requiredStatusCheckContexts", []):
             return True
+        return name in self.required_contexts(pull)
+
+    def required_contexts(self, pull):
+        rule = ((pull or {}).get("baseRef") or {}).get("branchProtectionRule") or {}
+        classic = rule["requiredStatusCheckContexts"] if rule.get("requiresStatusChecks") else []
         result = gh(["api", "--paginate", f"repos/{self.repo}/rules/branches/{quote(self.base, safe='')}", "--jq",
                      '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'],
                     None)
         if result.returncode:
             raise GitHubError("could not read required checks: base branch rules unavailable")
-        return name in result.stdout.decode().splitlines()
+        return set(classic) | set(result.stdout.decode().splitlines())
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,

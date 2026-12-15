@@ -154,6 +154,13 @@ class LandingBatches:
                     return None
             return self.update_batch(current, **changes)
 
+    def rebuild_batch(self, current, base, request):
+        with self._transaction(immediate=True):
+            if current["operation"] or not self.finish_batch(current):
+                return
+            if not self.start_batch(current["repository"], base, current["members"], request, current["workflow"]):
+                raise StoreError("Could not reserve the same batch on the new base")
+
     def finish_batch(self, current):
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:

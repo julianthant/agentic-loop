@@ -112,3 +112,16 @@ def publish_batch(root, branch, head):
     """Create the branch. The empty lease refuses a ref that already exists."""
     ref = f"refs/heads/{branch}"
     _remote(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:", "origin", f"{head}:{ref}")
+
+
+def batch_tree(root, batch):
+    head = batch["built_head"]
+    tree = _checked(root, "rev-parse", f"{head}^{{tree}}")
+    for member in reversed(batch["members"]):
+        parents = _checked(root, "show", "-s", "--format=%P", head).split()
+        if len(parents) != 2 or parents[1] != member["head"]:
+            raise GitHubError("unexpected batch member")
+        head = parents[0]
+    if head != batch["base"]:
+        raise GitHubError("unexpected batch base")
+    return tree

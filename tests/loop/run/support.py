@@ -50,6 +50,7 @@ class FakeTracking:
         self.rows = rows
         self.lookup_rows = []
         self.cards = []
+        self.active_status = {}
         self.status_options = ["Todo", "Blocked", "Active", "Waiting", "Held", "Done"]
         self.branch_heads = {}
         self.pull_requests = {}

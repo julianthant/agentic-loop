@@ -11,12 +11,22 @@ class CardWriteError(RuntimeError):
     pass
 
 
+class CardRateLimited(CardWriteError):
+    pass
+
+
 class CardFieldError(ValueError):
     pass
 
 
 def _data(response):
     if response.status != 200 or not isinstance(response.data, dict) or response.data.get("errors"):
+        body = response.data if isinstance(response.data, dict) else {}
+        errors = str(body.get("errors") or body.get("message") or "").lower()
+        if response.status == 429 or "rate limit" in errors or "rate_limited" in errors:
+            reset = str(getattr(response, "headers", {}).get("x-ratelimit-reset"))
+            timing = f", retry_at={int(reset)}" if reset.isdecimal() and len(reset) <= 10 else ""
+            raise CardRateLimited(f"GitHub GraphQL rate limit reached{timing}")
         raise CardWriteError("GitHub did not confirm the card operation")
     data = response.data.get("data")
     if not isinstance(data, dict):

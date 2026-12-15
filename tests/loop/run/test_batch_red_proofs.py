@@ -43,3 +43,35 @@ class BatchRedProofTest(BatchProofCase, BatchRedCase):
         held = self.step()
         self.assertEqual((held["stage"], held["generation"]), ("checking", batch["generation"]))
         self.assertEqual(held["blockers"], ["Extra proof package.yml run 300 attempt 1 ended with failure."])
+
+    def assert_no_proof(self, held, reason):
+        self.assertEqual((held["stage"], held["checks"], self.dispatches), ("checking", {}, []))
+        self.assertIn(reason, held["blockers"][0])
+
+    def test_missing_or_older_run_dispatches_no_proof_until_a_newer_attempt_passes(self):
+        batch = self.reach("checking")
+        self.runs(self.batch_run(batch, run_attempt=2, conclusion="failure"))
+        self.step("checking")
+        for runs in ((), (self.batch_run(batch),), (self.batch_run(batch, 200),)):
+            with self.subTest(runs=[(run["id"], run["run_attempt"]) for run in runs]):
+                self.runs(*runs)
+                for _ in range(2):
+                    self.assert_no_proof(self.step(), "does not show the recorded batch run attempt")
+        self.runs(self.batch_run(batch, run_attempt=3))
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["id"], 300)
+        self.assertEqual(len(self.dispatches), 1)
+
+    def test_rerun_of_a_metadata_failure_dispatches_no_proof_until_a_new_run_passes(self):
+        batch = self.reach("checking")
+        red = self.batch_run(batch, conclusion="failure")
+        self.job_rows[201] = [self.job(red, name="PR metadata")]
+        self.runs(red)
+        self.step("checking")
+        self.assertEqual(self.step()["receipts"]["metadata_runs"], [201])
+        self.runs(red | {"run_attempt": 2, "conclusion": "success"})
+        self.assertEqual((self.step("checking")["checks"], self.dispatches), ({}, []))
+        for _ in range(2):
+            self.assert_no_proof(self.step(), "PR metadata failed")
+        self.runs(red | {"run_attempt": 2, "conclusion": "success"}, self.batch_run(batch, 202))
+        self.assertEqual(self.step("checking")["checks"]["package.yml"]["id"], 300)
+        self.assertEqual(len(self.dispatches), 1)

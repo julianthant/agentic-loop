@@ -1,7 +1,9 @@
+import json
 from contextlib import nullcontext
+from io import BytesIO
 from unittest.mock import patch
 
-from fleet.loop.run.inputs import TrackingError
+from fleet.loop.run.inputs import TrackingClient, TrackingError
 from fleet.loop.run.settlement import fresh_head
 from fleet.tracking.poller import Poller
 from fleet.tracking.poller.deadline import UNBOUNDED
@@ -13,6 +15,12 @@ from .test_batch_required import BatchRequiredCase
 from .test_rounds import BRANCH
 
 MOVED = "f" * 40
+CHANGED = "The batch checks changed while Fleet read their evidence."
+
+
+def client(sample):
+    return TrackingClient("http://tracking.example",
+                          opener=lambda request, timeout: BytesIO(json.dumps(sample()).encode()))
 
 
 class BatchConfirmTest(BatchRequiredCase):
@@ -40,6 +48,13 @@ class BatchConfirmTest(BatchRequiredCase):
         yield "unavailable runs", patch.object(self.tracking, "fresh_runs", side_effect=TrackingError("down"))
         yield "newer poll", patch.object(self.tracking, "runs", return_value=green)
         yield "unavailable poll", patch.object(self.tracking, "runs", side_effect=TrackingError("down"))
+        failed = client(lambda: {"data": self.tracking.workflow_runs, "stale": False, "error": "TimeoutError"})
+        yield "failed poll", patch.object(self.tracking, "polled_runs", failed.polled_runs)
+        late = self.required_row(204, "package")
+        for name, rows in (("pending", (True, [late | {"bucket": "pending"}])), ("red", (False, [late])),
+                           ("passing without a run", (False, [late | {"bucket": "pass"}]))):
+            yield f"required check {name}", patch("fleet.github.landing.LandingPulls.required_checks",
+                                                  side_effect=[(False, []), rows])
 
     def hold_every_gap(self, *steps, cut=None, **job):
         with cut or nullcontext():
@@ -152,7 +167,7 @@ class BatchConfirmTest(BatchRequiredCase):
             self.step("checking")
         held = step()
         self.assertEqual(len(reads), 1)
-        self.assertEqual(held["blockers"], ["The batch checks changed while Fleet read their evidence."])
+        self.assertEqual(held["blockers"], [CHANGED])
         self.assertEqual(self.coders(), [])
         self.serve(self.commit, *before, green)
         return held, step
@@ -180,3 +195,88 @@ class BatchConfirmTest(BatchRequiredCase):
         self.ticks.now += 1
         for _ in range(3):
             self.assert_untouched(batch, step())
+
+    def test_failed_repository_poll_confirms_no_action_until_it_recovers(self):
+        batch = self.publish()
+        red = self.batch_run(batch, 201, conclusion="failure")
+        self.job_rows[201] = [self.job(red)]
+        poller = self.use_poller(batch)
+        tracking = client(lambda: poller.snapshot(REPO)["runs"])
+        self.tracking.polled_runs = tracking.polled_runs
+        self.serve(self.feed, red)
+        self.serve(self.commit, red)
+        poller.poll()
+        self.step("checking")
+
+        def offline(_):
+            raise TimeoutError()
+
+        self.github.replies[self.feed] = offline
+        self.ticks.now += 5
+        poller.poll()
+        sample = poller.snapshot(REPO)["runs"]
+        self.assertEqual((sample["stale"], sample["error"]), (False, "TimeoutError"))
+        self.assertEqual([run["id"] for run in tracking.runs(REPO).values()], [201])
+        self.assert_untouched(batch, self.step(), stage="checking")
+        self.assertEqual(self.coders(), [])
+        self.serve(self.feed, red)
+        self.ticks.now += 5
+        poller.poll()
+        self.assertEqual(self.step()["stage"], "returned")
+        self.assertEqual(self.store.ticket_round(REPO, 1).ci_rounds, 1)
+
+    def beside(self, batch, **fields):
+        return self.batch_run(batch, 203, path=".github/workflows/other-203.yml", **fields)
+
+    def test_passing_required_check_that_changes_while_logs_are_read_returns_no_ticket(self):
+        batch, report = self.green_batch(), self.tracking.ci_errors
+        failed, passed = self.fail_required(batch, 202), self.required_row(203, "package", "pass")
+        green, red = self.beside(batch), self.beside(batch, run_attempt=2, conclusion="failure")
+        running = red | {"status": "in_progress", "conclusion": None}
+        newer = self.beside(batch, conclusion="failure") | {"id": 205, "run_number": green["run_number"] + 1}
+        relinked = passed | {"link": "/actions/runs/203/job/2032"}
+        changes = {"row pending": (True, passed | {"bucket": "pending"}, {"203": running}),
+                   "row red": (False, relinked | {"bucket": "fail"}, {"203": red}),
+                   "row relinked": (False, relinked, {"203": green}), "row gone": (False, None, {"203": green}),
+                   "run red": (False, passed, {"203": red}), "run running": (False, passed, {"203": running}),
+                   "run cancelled": (False, passed, {"203": red | {"conclusion": "cancelled"}}),
+                   "newer run red": (False, passed, {"203": green, "205": newer}), "run gone": (False, passed, {})}
+        known = dict(self.tracking.workflow_runs)
+        for name, (pending, row, runs) in changes.items():
+            reads = []
+
+            def errors(*args):
+                reads.append(args)
+                self.required.return_value = pending, [failed, row] if row else [failed]
+                self.tracking.workflow_runs = known | runs
+                return report(*args)
+
+            with self.subTest(change=name), patch.object(self.tracking, "ci_errors", errors):
+                self.tracking.workflow_runs = known | {"203": green}
+                held = self.step_required(failed, passed)
+                self.assertTrue(reads)
+                self.assert_untouched(batch, held)
+                self.assertEqual((held["blockers"], self.coders()), ([CHANGED], []))
+        self.tracking.workflow_runs = known | {"203": red}
+        rows = failed, relinked | {"bucket": "fail"}
+        self.assert_untouched(batch, self.step_required(*rows))
+        self.job_rows[203] = [self.job(red, id=2032, name="package")]
+        returned = self.step_required(*rows)
+        self.assertEqual(returned["stage"], "returned")
+        self.assertEqual(returned["receipts"]["failure"], {"runs": [[202, 1], [203, 2]], "jobs": ["checks", "package"]})
+        self.assertEqual(self.store.ticket_round(REPO, 1).ci_rounds, 1)
+
+    def test_passing_required_row_of_a_red_run_needs_its_own_passed_job(self):
+        batch = self.green_batch()
+        failed, passed = self.fail_required(batch, 202), self.required_row(203, "package", "pass")
+        red = self.beside(batch, conclusion="failure")
+        self.tracking.workflow_runs["203"] = red
+        package, optional = self.job(red, name="package"), self.job(red, id=2032, name="optional")
+        for jobs in ([], [optional], [package], [package | {"id": 2033}, optional]):
+            with self.subTest(jobs=[job["id"] for job in jobs]):
+                self.job_rows[203] = jobs
+                self.assert_untouched(batch, self.step_required(failed, passed))
+        self.job_rows[203] = [package | {"conclusion": "success"}, optional]
+        returned = self.step_required(failed, passed)
+        self.assertEqual((returned["stage"], returned["receipts"]["failure"]),
+                         ("returned", {"runs": [[202, 1]], "jobs": ["checks"]}))

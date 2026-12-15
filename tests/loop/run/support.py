@@ -80,6 +80,9 @@ class FakeTracking:
     def runs(self, repo):
         return self.workflow_runs
 
+    def polled_runs(self, repo):
+        return self.runs(repo)
+
     def fresh_runs(self, repo, sha):
         return self.commit_runs(repo, sha)
 

@@ -48,6 +48,15 @@ def candidates(loop, project, store, base):
     return sorted(members, key=lambda member: member["ready_at"])
 
 
+def member_problem(loop, project, store, base, member):
+    if member["issue"] is None:
+        return operator_problem(loop, project, store, base, member)
+    state = store.ticket_round(project.repository, member["issue"])
+    result = state and ready([state]) and inspect(loop, project, store, base, state)
+    if not result or result[0] != member:
+        return "it no longer matches its reservation or lacks evidence"
+
+
 def review_ok(store, state, info, git, base, config):
     head = state.head_sha
     verdict = store.canonical_verdict(*state.key, head)

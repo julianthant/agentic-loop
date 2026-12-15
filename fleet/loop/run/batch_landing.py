@@ -1,16 +1,26 @@
+from dataclasses import replace
+from functools import partial
 from uuid import uuid4
 
 from fleet.github.batch import batch_tree, build_batch, publish_batch, remote_batch_head
 from fleet.github.checkout import ensure_commit
+from fleet.github.client import GitHub
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
-from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, order, proofs_pass,
-                                         pull_problem, select_run)
-from fleet.loop.run import batch_settle, metadata
+from fleet.loop.decide.batch_red import classify, coder_notes, halves, red_runs
+from fleet.loop.decide.batch_run import (branch_name, conflict_reason, describe, drifted, identity, label, order,
+                                         proofs_pass, pull_problem, select_run)
+from fleet.loop.escalation import RED
+from fleet.loop.run import batch_settle, landing_tracking, metadata, rounds
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
+from fleet.loop.run.batch_halves import proceed
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.authors import COMMIT
+
+
+METADATA_WAIT = ("Only PR metadata failed on the batch pull request. Correct its title or body. "
+                 "Fleet waits for the new pull request run.")
 
 
 def advance(loop, project):
@@ -57,14 +67,18 @@ def block(store, batch, *reasons):
 
 
 def guard(project, store, batch, **changes):
+    return guarded(project, store, batch, partial(store.guard_batch, blockers=[], **changes))
+
+
+def guarded(project, store, batch, write):
     if fresh_head(batch["repository"], project.base_branch) != batch["base"]:
         return block(store, batch, "Base moved or unavailable. Rebuild before landing.")
     rounds = store.ticket_rounds(batch["repository"])
     states = ready(rounds[member["issue"]] for member in batch["members"] if member["issue"] in rounds)
-    guarded = store.guard_batch(batch, states, blockers=[], **changes)
-    if not guarded:
+    written = write(batch, states)
+    if not written:
         block(store, batch, "Reserved rounds changed or are no longer ready.")
-    return guarded
+    return written
 
 
 def reserve(loop, project, store, batch, config):
@@ -154,10 +168,93 @@ def watch(loop, project, store, batch, config):
         store.update_batch(batch, run=sample, blockers=[])
     elif not sample or sample["status"] != "completed":
         block(store, batch)
+    elif sample["id"] in batch["receipts"].get("metadata_runs", []):
+        block(store, batch, METADATA_WAIT)
     elif sample["conclusion"] == "success":
         store.update_batch(batch, stage="tested", blockers=[])
     else:
-        block(store, batch, f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}.")
+        resolve(loop, project, store, batch, config, [sample])
+
+
+def ended(sample):
+    return f"Batch run {sample['id']} attempt {sample['attempt']} ended with {sample['conclusion']}."
+
+
+def resolve(loop, project, store, batch, config, samples):
+    repo, head = batch["repository"], batch["built_head"]
+    if any(sample["conclusion"] not in RED for sample in samples):
+        return block(store, batch, *map(ended, samples))
+    jobs = {sample["id"]: loop.tracking.jobs(repo, sample["id"]) for sample in samples}
+    runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, head).values()}
+    if any(select_run(runs.values(), batch, project.base_branch, workflow=sample["workflow"]) != sample
+           for sample in samples):
+        return block(store, batch, "The batch run changed while Fleet read its jobs.")
+    found = {sample["id"]: classify(sample, [job for job in jobs[sample["id"]] if job.get("name") != rounds.METADATA_CHECK])
+             for sample in samples}
+    if red := [sample for sample in samples if found[sample["id"]] == "check"]:
+        return isolate(loop, project, store, batch, [(runs[sample["id"]], jobs[sample["id"]]) for sample in red])
+    if repair := [sample["id"] for sample in samples if metadata.only_metadata_failed(jobs[sample["id"]])]:
+        known = batch["receipts"].get("metadata_runs", [])
+        if set(repair) - set(known):
+            batch = store.update_batch(batch, receipts=batch["receipts"] | {"metadata_runs": sorted({*known, *repair})})
+        return batch and block(store, batch, METADATA_WAIT)
+    for sample in samples:
+        if found[sample["id"]] == "infrastructure":
+            return rerun(project, store, batch, config, sample)
+    block(store, batch, *map(ended, samples))
+
+
+def rerun(project, store, batch, config, sample):
+    repo, head = batch["repository"], batch["built_head"]
+    if config.get("allow_ci_rerun", True) is not True:
+        return block(store, batch, f"{ended(sample)} It failed before its checks and CI reruns are disabled.")
+    if sample["attempt"] == 1 and not store.batch_rerun(repo, head):
+        receipt = {"head": head, "run": sample["id"], "attempt": sample["attempt"]}
+        batch = guard(project, store, batch, receipts=batch["receipts"] | {"rerun": receipt})
+        if not batch:
+            return
+        try:
+            GitHub().rerun_failed_jobs(repo, sample["id"])
+        except UNAVAILABLE:
+            pass
+    block(store, batch, f"{ended(sample)} It failed before its checks. The one rerun for {head} is used.")
+
+
+def isolate(loop, project, store, batch, failed):
+    repo, head = batch["repository"], batch["built_head"]
+    for member in batch["members"]:
+        if fresh_head(repo, member["branch"]) != member["head"]:
+            return block(store, batch, f"{label(member)} head moved or is unavailable. Fleet did not act on the red run.")
+    names = sorted({job["name"] for _, jobs in failed for job in jobs if job.get("conclusion") in RED})
+    failure = {"runs": [[run["id"], run["run_attempt"]] for run, _ in failed], "jobs": names}
+    members = batch["members"]
+    if len(members) > 1:
+        if guarded(project, store, batch, partial(store.halve_batch, halves=halves(members), failure=failure,
+                                                  request=uuid4().hex)):
+            loop.log(f"{repo} batch {batch['generation']} split after {', '.join(names)} failed on {head}")
+        return
+    [member] = members
+    if member["issue"] is None:
+        if current := guard(project, store, batch, receipts=batch["receipts"] | {"failure": failure}):
+            operator_failure(store, current, member["head"], f"batch CI failed {', '.join(names)} on {head}")
+        return
+    state = store.ticket_round(repo, member["issue"])
+    if not state:
+        return block(store, batch, "Reserved rounds changed or are no longer ready.")
+    reports = [rounds.failed_jobs(loop.tracking, repo, head, run) for run, _ in failed]
+    run, jobs = failed[0]
+    tested = replace(state, head_sha=head, branch=batch["branch"], landing_base=batch["base"])
+    blocked, parked = landing_tracking.park(loop.tracking, tested, project, run=run, jobs=jobs, errors=reports[0][1])
+    evidence = rounds.failure_record(state, project.base_branch, [member["pull"]], run=failure["runs"][0], **parked)
+    if guarded(project, store, batch, partial(
+            store.return_member, failure=failure, evidence=evidence, blocked=blocked,
+            notes=coder_notes(batch, member, names, [lines for lines, _ in reports]))):
+        loop.log(f"{repo}#{member['issue']} returned to its landing coder after {', '.join(names)} failed on {head}")
+
+
+def after_return(loop, project, store, batch, config):
+    if batch["stage"] == "returned" or batch["pending_halves"]:
+        proceed(loop, project, store, batch)
 
 
 def merge(loop, project, store, batch, config):
@@ -199,6 +296,10 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
     if sample and order(sample) > order(batch["run"]):
         return store.update_batch(batch, stage="checking", run=sample, blockers=[])
     rows = [dict(row, id=metadata.run_id(row)) for row in rows]
+    if not pending and (failed := red_runs(batch, project.base_branch, runs, rows)):
+        return resolve(loop, project, store, batch, config, failed)
+    if {row["id"] for row in rows} & set(batch["receipts"].get("metadata_runs", [])):
+        return block(store, batch, METADATA_WAIT)
     if pending or not proofs_pass(batch, project.base_branch, runs, contexts, rows,
                                   config.get("landing_batch_extra_workflows", [])):
         return store.update_batch(batch, stage="tested", blockers=["Batch PR checks or extra proofs changed."])
@@ -211,4 +312,5 @@ def submit(loop, project, store, batch, config, pulls, pull, tree):
 
 
 STEPS = {"reserved": reserve, "admitted": build, "built": push, "published": open_pull, "checking": watch,
-         "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile}
+         "tested": merge, "merge_ready": merge, "merged": batch_settle.reconcile,
+         "returned": after_return, "operator": after_return}

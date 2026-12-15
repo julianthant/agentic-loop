@@ -10,6 +10,7 @@ from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_run import identity, label
 from fleet.loop.run._receipt import settle_merged
 from fleet.loop.run.batch_admission import UNAVAILABLE
+from fleet.loop.run.batch_halves import proceed
 from fleet.loop.run.landing_tracking import fresh_issue
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import StoreError
@@ -141,4 +142,4 @@ def reconcile(loop, project, store, batch, config):
     if blockers:
         store.update_batch(batch, blockers=blockers)
     else:
-        store.finish_batch(batch, record_cleanup=True)
+        proceed(loop, project, store, batch)

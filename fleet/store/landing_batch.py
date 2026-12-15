@@ -32,6 +32,14 @@ def saved_pulls(db, generation, repo=None):
         "AND ready_at IS NOT NULL ORDER BY ready_at, rowid", (generation, repo, repo))]
 
 
+def returned_pulls(db):
+    rows = db.execute("SELECT p.pin, b.progress FROM batch_pulls p JOIN landing_batches b ON b.generation = p.generation "
+                      "WHERE p.generation NOT IN (SELECT -issue FROM landing_slot WHERE repository = '' AND held = 1) "
+                      "ORDER BY p.generation, p.rowid")
+    pulls = [(json.loads(pin), json.loads(progress)["receipts"].get("operator_failures", {})) for pin, progress in rows]
+    return [pin for pin, failed in pulls if failed.get(str(pin["pull"])) == pin["head"]]
+
+
 class LandingBatches:
     def landing_batch(self, generation=None):
         if generation is None:
@@ -160,8 +168,52 @@ class LandingBatches:
         with self._transaction(immediate=True):
             if current["operation"] or not self.finish_batch(current, record_cleanup=True):
                 return
-            if not self.start_batch(current["repository"], base, current["members"], request, current["workflow"]):
-                raise StoreError("Could not reserve the same batch on the new base")
+            self._succeed(current, base, current["members"], current["pending_halves"], request)
+
+    def _succeed(self, current, base, members, pending, request):
+        batch = self.start_batch(current["repository"], base, members, request, current["workflow"])
+        if not batch:
+            raise StoreError("Could not reserve the next batch generation")
+        if pending:
+            self.update_batch(batch, pending_halves=pending)
+
+    def halve_batch(self, current, states, *, halves, failure, request):
+        with self._transaction(immediate=True):
+            left, right = halves
+            pending = [right, *current["pending_halves"]]
+            closed = self.guard_batch(current, states, stage="split", blockers=[], pending_halves=[left, *pending],
+                                      receipts=current["receipts"] | {"failure": failure})
+            if not closed or not self.finish_batch(closed, record_cleanup=True):
+                return False
+            self._succeed(current, current["base"], left, pending, request)
+            return True
+
+    def next_half(self, current, base, members, pending, request):
+        with self._transaction(immediate=True):
+            if current["operation"] or not self.finish_batch(current, record_cleanup=True):
+                return False
+            if members:
+                self._succeed(current, base, members, pending, request)
+            return True
+
+    def return_member(self, current, states, *, failure, notes, evidence, blocked):
+        """End the ticket's landing round once. Its saved halves stay with the batch."""
+        with self._transaction(immediate=True):
+            closed = self.guard_batch(current, states, stage="returned", blockers=[],
+                                      receipts=current["receipts"] | {"failure": failure})
+            if not closed:
+                return False
+            [state] = states
+            self.enter_landing(state, "push", base=current["base"])
+            if not self.settle_landing(self.ticket_round(*state.key), "landing_retry", notes=notes, failure=evidence,
+                                       blocked=blocked):
+                raise StoreError("Could not return the ticket to its landing coder")
+            return True
+
+    def batch_rerun(self, repo, head):
+        return bool(self._connection.execute(
+            "SELECT 1 FROM landing_batches WHERE json_extract(snapshot, '$.repository') = ? "
+            "AND json_extract(progress, '$.receipts.rerun.head') = ?", (repo, head)).fetchone())
 
     def finish_batch(self, current, *, record_cleanup=False):
         with self._transaction(immediate=True):
@@ -198,6 +250,8 @@ def landing_status(path):
                 queued = saved_pulls(db, None)
                 if queued:
                     view["queued"] = queued
+                if "landing_batches" in tables and (returned := returned_pulls(db)):
+                    view["returned"] = returned
             owner = db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1").fetchone()
             if owner is None:
                 return view

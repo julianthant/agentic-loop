@@ -83,6 +83,24 @@ class LandingBatches:
                                      (encode(progress), active["generation"]))
             return self.landing_batch()
 
+    def owns_member(self, state, pull):
+        if not self.match_unleased_round(state) or self.pending_control(state.issue):
+            return False
+        rows = self._connection.execute(
+            "SELECT issue, kind FROM owned WHERE (kind = 'pr' AND identity = ?) "
+            "OR (kind = 'remote_branch' AND identity = ?)", (str(pull), state.branch))
+        return set(map(tuple, rows)) == {(state.issue, "pr"), (state.issue, "remote_branch")}
+
+    def guard_batch(self, current, states, **changes):
+        with self._transaction(immediate=True):
+            if self.landing_batch() != current or len(states) != len(current["members"]):
+                return None
+            for state, member in zip(states, current["members"]):
+                if (state.key != (current["repository"], member["issue"]) or state.head_sha != member["head"]
+                        or not self.owns_member(state, member.get("pull"))):
+                    return None
+            return self.update_batch(current, **changes)
+
     def finish_batch(self, current):
         with self._transaction(immediate=True):
             if not current or self.landing_batch() != current:

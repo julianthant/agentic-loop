@@ -8,6 +8,7 @@ from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.closed_resources import RETRY_INTERVAL, cleanup_flags, forget_absent
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release, requeue_card
@@ -16,9 +17,9 @@ from fleet.store import forget_coder_sessions, open_project, session_issues
 from fleet.store.releases import release_fence
 
 
-def closed_flags(project, rows, states, opened):
+def closed_flags(project, rows, states, opened, store, jobs):
     sampled = {row["number"]: row for row in rows}
-    flags = []
+    flags = cleanup_flags(store, project.repository, states, sampled, jobs)
     for number, state in states.items():
         row = sampled.get(number)
         if row and row.get("state") != "closed":
@@ -38,7 +39,7 @@ def closed_flags(project, rows, states, opened):
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, opened, log, *, accounts, rounds,
-                 check_store):
+                 check_store, now):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
@@ -46,24 +47,28 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
         settle_closes(store, repo, rows, log)
         forget_coder_sessions(store, closed)
         unseen = session_issues(store) - known
+        retries = store.cleanup_retries()
         resources = store.owned()
         owned = {item.issue for item in resources}
         recorded = {item.issue for item in resources if item.kind == "pr"}
     candidates = {action.issue for action in actions if action.issue in closed}
-    candidates.update((rounds.keys() | recorded) - (known - closed))
+    candidates.update((rounds.keys() | owned) - (known - closed))
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(recorded & (known - closed) - rounds.keys() - {lease.issue for lease in leases})
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)
     candidates.update(number for number, state in rounds.items() if state.blocked == MISMATCH)
     candidates.update(unseen)
-    candidates.update(row["number"] for row in rows if row["number"] in owned & closed
-                      and merged(row.get("pull_request") or {}))
+    candidates.update(retries)
+    active = rounds.keys() | {lease.issue for lease in leases} | (known - closed)
+    candidates.difference_update(number for number, retry in retries.items()
+                                 if number not in active
+                                 and now < retry["attempted"] + RETRY_INTERVAL)
     records = []
     for number in sorted(candidates):
         key = (repo, "closed", number)
         work = partial(reconcile, project, number, jobs, tracking, orcas, down, pending, opened, log,
-                       accounts=accounts, check_store=check_store)
+                       accounts=accounts, check_store=check_store, now=now, retry=number in retries)
         state = "started" if jobs.submit(key, work) else jobs.state(key)
         for action in actions:
             if action.issue == number and number in closed:
@@ -73,19 +78,25 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     return closed, records
 
 
-def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log, *, accounts, check_store):
+def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log, *, accounts, check_store, now, retry):
     repo = project.repository
     key = (repo, number)
-    if issue_state(tracking, repo, number) != "closed":
+
+    def reopened():
         opened.pop(key, None)
         pending.pop(key, None)
+        if retry:
+            with open_project(project.database) as store:
+                store.clear_cleanup(number)
+
+    if issue_state(tracking, repo, number) != "closed":
+        reopened()
         settled_cleanup(project, number, tracking, orcas, down, log, accounts=accounts)
         return
     with advisor_lock(repo, number):
         row = decision_issue(tracking, repo, number)
         if row.get("state") != "closed":
-            opened.pop(key, None)
-            pending.pop(key, None)
+            reopened()
             return
         with open_project(project.database, accounts=accounts) as store:
             settle_closes(store, repo, [row], log)
@@ -109,13 +120,13 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             return
         registered = {entry.identity for entry in resources if entry.kind == "pr"}
         linked = row.get("pull_request") or {}
-        if not (leases or round_state or key in pending or needs_finish(row)
-                or owned and merged(linked) or registered or parked):
+        if not (leases or round_state or key in pending or needs_finish(row) or owned or parked):
             with open_project(project.database, accounts=accounts) as store:
                 forget_coder_sessions(store, [number])
             return
+        use_link = round_state or not registered
         hosts = pending.setdefault(key, set(project.hosts))
-        ticket, _ = read_ticket(row)
+        ticket, info = read_ticket(row)
         for action in decide([ticket], leases.values(), 0):
             lease = leases[action.role]
             with release_fence(project.database, lease, release_reason(ticket)) as admitted:
@@ -125,8 +136,22 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
             if any(lease.issue == number for lease in store.list_leases()):
                 return
             forget_coder_sessions(store, [number])
-        pulls = receipt_candidates(tracking, repo, registered, linked if round_state or not registered else None)
+            if not round_state and owned and not leases:
+                store.attempt_cleanup(number, ticket.tier, now)
+        pulls = receipt_candidates(tracking, repo, registered, linked if use_link else None)
+        missing = registered - {str(item["number"]) for item in pulls}
+        pulls.extend(ref for ref in row.get("pull_requests") or ()
+                     if str(ref["number"]) in missing and ref.get("state") == "CLOSED"
+                     and (ref.get("repository") or {}).get("nameWithOwner", "").casefold() == repo.casefold())
         action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
+        if owned and not (round_state or registered) and action == "settle":
+            branches = {item.identity for item in resources if item.kind in ("remote_branch", "local_branch")}
+            branches.update(item.detail for item in resources if item.kind == "worktree")
+            head = pull.get("head") or {}
+            branch = head.get("ref")
+            source = (head.get("repo") or {}).get("full_name") or ""
+            if (branch or not leases) and (branch not in (branches or {info.branch}) or source.casefold() != repo.casefold()):
+                action = "none"
         if leases and action != "settle":
             try:
                 requeue_card(tracking, repo, number, row)
@@ -141,11 +166,11 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 with open_project(project.database, accounts=accounts) as store:
                     store.hold_round(round_state, MISMATCH, replace=round_state.blocked)
             return
-        if action == "open":
+        if action == "open" and (round_state or registered or leases):
             pending.pop(key, None)
             return
-        if action == "none" and registered - {str(item["number"]) for item in pulls
-                                               if item.get("state", "").lower() == "closed"}:
+        if round_state and action == "none" and registered - {
+                str(item["number"]) for item in pulls if item.get("state", "").lower() == "closed"}:
             raise TrackingError("waiting for the final state of a recorded pull request")
         with open_project(project.database, accounts=accounts) as store:
             if round_state and action == "settle":
@@ -165,8 +190,14 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 log(f"fleet loop: {repo}#{number}: {error}")
                 raise
         else:
+            if owned and needs_finish(row):
+                finish_card(partial(tracking.write_card, repo, number), row["card"])
             with open_project(project.database, accounts=accounts) as store:
                 store.forget_ticket_round(repo, number)
+                if owned:
+                    if round_state or leases:
+                        store.attempt_cleanup(number, ticket.tier, now)
+                    forget_absent(store, repo, number, pulls, tracking, orcas, down(), log)
         pending.pop(key, None)
 
 

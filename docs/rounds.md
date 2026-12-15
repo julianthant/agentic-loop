@@ -242,6 +242,7 @@ the failed head and run `fleet done --pushed <new sha>`; Fleet accepts a remote 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+See [closed ticket retries](closed-cleanup.md) for ownership records left after a batch merge.
 
 ## Full-suite runner
 

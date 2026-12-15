@@ -1,0 +1,191 @@
+from unittest.mock import Mock
+
+from fleet.orca import OrcaError
+from fleet.store import DecisionsStore, open_project
+
+from .support import REPO, LoopCase, row
+
+
+class ClosedOwnedTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.ticket = row(status="Done") | {"state": "closed", "pull_request": {"number": 9, "state": "MERGED"}}
+        self.tracking.rows = []
+        self.tracking.issue = Mock(return_value=self.ticket)
+        self.tracking.fresh_issue = Mock(return_value=self.ticket)
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "closed", "merged_at": None}
+
+    def record(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "pr", "", "2")
+            store.record_owned(1, "remote_branch", "", "task/a")
+
+    def kinds(self):
+        with open_project(self.project.database) as store:
+            return [item.kind for item in store.owned(1)]
+
+    def issue_reads(self):
+        return self.tracking.issue.call_count, self.tracking.fresh_issue.call_count
+
+    def test_absent_resources_are_logged_once_and_leave_no_numbered_reads(self):
+        self.record()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "worktree", "mac", "/gone", "task/a")
+            store.record_owned(1, "terminal", "mac", "gone")
+        orca = self.orcas["mac"]
+        orca.call = Mock(side_effect=OrcaError("missing", "selector_not_found"))
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.clock.now += 3600
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        for kind in ("worktree", "terminal", "pr", "remote_branch"):
+            self.assertEqual(sum(f"forgot {kind} " in line for line in self.logs), 1)
+        orca.call.assert_called_once_with("worktree", "show", "--worktree", "path:/gone")
+
+    def test_idle_check_does_not_read_a_closed_ticket(self):
+        self.tracking.rows = [self.ticket]
+        self.check()
+        self.assertEqual(self.issue_reads(), (0, 0))
+
+    def test_surviving_branch_backs_off_and_raises_one_decision_until_gone(self):
+        self.record()
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        self.assert_branch_retry()
+
+    def assert_branch_retry(self):
+        decisions = DecisionsStore(self.accounts.path)
+        self.check()
+        self.assertEqual(self.kinds(), ["remote_branch"])
+        for attempt in (1, 2, 3, 4):
+            self.clock.now += 899
+            self.check()
+            self.assertEqual(self.issue_reads(), (attempt, attempt))
+            if attempt < 3:
+                self.assertEqual(decisions.list_decisions(), [])
+            else:
+                [decision] = decisions.list_decisions()
+                self.assertIn("remote_branch task/a", decision.subject)
+                if attempt == 3:
+                    first = decision.message_id
+                else:
+                    self.assertEqual(decision.message_id, first)
+                    self.tracking.branch_heads.clear()
+            self.clock.now += 1
+            self.check()
+        self.assertEqual(self.kinds(), [])
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+        self.assertEqual(self.issue_reads(), (5, 5))
+
+    def test_missing_pull_and_unreachable_host_are_not_absence_proof(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "worktree", "offline", "/keep", "task/a")
+        self.check()
+        self.clock.now += 300
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.assertEqual(self.kinds(), ["pr", "worktree"])
+        self.tracking.pull_requests["2"] = {"number": 2, "state": "closed"}
+        self.clock.now += 600
+        self.check()
+        self.assertEqual(self.kinds(), ["worktree"])
+
+    def test_a_linked_batch_never_authorizes_removing_surviving_task_resources(self):
+        self.record()
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "terminal", "mac", "live")
+            store.record_owned(1, "worktree", "mac", "/keep", "task/a")
+        orca = self.orcas["mac"]
+        orca.titles["live"] = "active"
+        orca.call = Mock(return_value={"worktree": {"path": "/keep"}})
+        for _ in range(2):
+            self.check()
+            self.assertEqual(self.kinds(), ["terminal", "worktree"])
+            self.clock.now += 900
+        self.assertEqual(self.issue_reads(), (2, 2))
+        self.assertEqual([call.args[:2] for call in orca.call.call_args_list], [("worktree", "show")] * 2)
+        self.assertNotIn("close_terminal", [name for name, _ in orca.calls])
+
+    def test_archived_registered_pull_uses_only_matching_fresh_closure(self):
+        self.record()
+        self.tracking.pull_requests.clear()
+        link = {"number": 2, "state": "CLOSED", "repository": {"nameWithOwner": REPO.upper()}}
+        self.ticket["pull_requests"] = [dict(link, number=9), dict(link, repository={"nameWithOwner": "other/repo"})]
+        self.check()
+        self.assertEqual(self.kinds(), ["pr"])
+        self.ticket["pull_requests"].append(link)
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.issue_reads(), (2, 2))
+        self.assertEqual(sum("forgot pr 2" in line for line in self.logs), 1)
+
+    def test_sampled_open_pull_wins_over_a_closed_issue_link(self):
+        self.record()
+        self.tracking.pull_requests["2"]["state"] = "open"
+        self.ticket["pull_requests"] = [{"number": 2, "state": "CLOSED", "repository": {"nameWithOwner": REPO}}]
+        self.check()
+        self.assertIn("pr", self.kinds())
+
+    def test_branch_only_outside_the_issue_sample_is_forgotten_once(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.ticket["pull_request"] = None
+        self.check()
+        self.assertEqual(self.kinds(), [])
+        self.clock.now += 900
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.assertEqual(sum("forgot remote_branch task/a" in line for line in self.logs), 1)
+
+    def test_branch_only_with_a_different_batch_head_backs_off_until_absent(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        self.ticket["pull_request"]["head"] = {"ref": "task/batch", "sha": "b" * 40, "repo": {"full_name": REPO}}
+        self.tracking.rows = [self.ticket]
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        self.assert_branch_retry()
+
+    def linked_worktree(self, state):
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "worktree", "mac", "/task", "task/a")
+        head = {"ref": "task/a", "sha": "a" * 40, "repo": {"full_name": REPO}}
+        self.ticket["pull_request"].update(state=state, head=head)
+        orca = self.orcas["mac"]
+        orca.worktrees["task/a"] = "/task"
+        orca.call = Mock(return_value={"worktree": {"projectId": f"github:{REPO}", "branch": "task/a",
+                                                     "head": head["sha"]}})
+        return orca
+
+    def assert_worktree_retry(self, orca):
+        self.clock.now += 899
+        self.check()
+        self.assertEqual(self.issue_reads(), (1, 1))
+        self.assertEqual(self.kinds(), ["worktree"])
+        self.assertEqual(orca.worktrees, {"task/a": "/task"})
+        self.clock.now += 1
+        self.check()
+        self.assertEqual(self.issue_reads(), (2, 2))
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(orca.worktrees, {})
+
+    def test_matching_merge_retries_after_restart_without_a_registered_pr(self):
+        orca = self.linked_worktree("MERGED")
+        orca.fail_next("remove_unlaunched_worktree")
+        self.check()
+        self.assertIn(("remove_unlaunched_worktree", {"path": "/task"}), orca.calls)
+        self.loop._closed_pending.clear()
+        self.assert_worktree_retry(orca)
+
+    def test_linked_task_pr_can_merge_between_cleanup_attempts(self):
+        orca = self.linked_worktree("OPEN")
+        self.check()
+        self.assertNotIn("remove_unlaunched_worktree", [name for name, _ in orca.calls])
+        self.ticket["pull_request"]["state"] = "MERGED"
+        self.assert_worktree_retry(orca)

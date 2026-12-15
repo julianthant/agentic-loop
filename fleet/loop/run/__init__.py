@@ -221,8 +221,8 @@ class Loop:
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
             with open_project(project.database, accounts=self.machine["accounts"]) as store:
-                states = store.ticket_rounds(project.repository)
-                parked = store.parked_coders()
+                states, parked = store.ticket_rounds(project.repository), store.parked_coders()
+                closing = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs)
         except StoreError as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
@@ -234,7 +234,7 @@ class Loop:
             project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
-            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closed_flags(project, rows, states, self._closed_pulls)
+            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closing
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()
@@ -296,7 +296,7 @@ class Loop:
                    and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log,
-                                        accounts=self.machine["accounts"], rounds=states, check_store=self.accounts)
+                                        accounts=self.machine["accounts"], rounds=states, check_store=self.accounts, now=now)
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:

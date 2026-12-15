@@ -360,6 +360,26 @@ class ClosedOwnedTest(LoopCase):
         self.assertIn("pr 2: malformed pull sample", decision.subject)
         self.assertIn("remote_branch task/a: malformed pull sample", decision.subject)
 
+    def test_not_planned_remote_branch_fetches_the_missing_commit_without_updating_refs(self):
+        head = "a" * 40
+        self.ticket.update(state_reason="not_planned", pull_request=None)
+        self.tracking.branch_heads["task/a"] = head
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "remote_branch", "", "task/a")
+        with patch("fleet.finish.owned.git", side_effect=[(128, "missing object"), *[(0, "2")] * 4]), patch(
+            "fleet.github.checkout.git", side_effect=[(128, ""), (0, "")]
+        ) as git:
+            for _ in range(4):
+                self.check()
+                self.clock.now += 900
+        self.assertEqual(git.call_args_list[0].args[-3:], ("cat-file", "-e", f"{head}^{{commit}}"))
+        self.assertEqual(
+            git.call_args.args[-6:],
+            ("fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", head),
+        )
+        self.assertEqual(self.kinds(), ["remote_branch"])
+        self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
+
     def test_restart_preserves_cleanup_decision_until_the_next_probe(self):
         self.ticket["pull_request"] = None
         self.tracking.branch_heads["task/a"] = "a" * 40

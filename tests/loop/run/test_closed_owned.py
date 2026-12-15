@@ -1,6 +1,6 @@
-from subprocess import TimeoutExpired
 from unittest.mock import Mock, patch
 
+from fleet.github.checkout import GitTimeout
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, open_project
@@ -333,7 +333,7 @@ class ClosedOwnedTest(LoopCase):
         with open_project(self.project.database) as store:
             store.record_owned(1, "local_branch", "mac", "task/a")
             store.record_owned(1, "terminal", "mac", "gone")
-        with patch("fleet.finish.owned.git", side_effect=TimeoutExpired(["git", "rev-parse"], 30)):
+        with patch("fleet.finish.owned.git", side_effect=GitTimeout(["git", "rev-parse"], 30)):
             decision = self.decision_after_retries()
         self.assertEqual(self.kinds(), ["local_branch"])
         self.assertIn("local_branch task/a: git rev-parse timed out", decision.subject)

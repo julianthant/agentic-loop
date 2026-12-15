@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 TIMEOUT = 120
+GitTimeout = subprocess.TimeoutExpired
 # Hooks and the fetch and merge settings a user or repository can set, pinned for every fetch and merge.
 PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false", "-c", "submodule.recurse=false",
           "-c", "fetch.recurseSubmodules=false")
@@ -91,5 +92,5 @@ def fast_forward(path, branch, run=git):
         if code:
             return blocked(f"failed: merge --ff-only: {out}")
         return PullResult("up to date" if out.startswith("Already up to date") else "fast-forwarded")
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except (OSError, GitTimeout) as error:
         return PullResult(f"failed: {type(error).__name__}: {error}")

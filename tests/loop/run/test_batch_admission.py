@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
+from fleet.github.checkout import GitTimeout
 from fleet.github.client import GitHubError
+from fleet.github.landing import LandingGit
 from fleet.loop.run.batch_admission import admit, candidates
 from fleet.loop.run.landing import advance_landing
 from fleet.store import open_project
@@ -109,7 +111,7 @@ class BatchAdmissionTest(LandingCase):
             self.assertIsNone(self.check_batch(current))
             cli.assert_not_called()
 
-    def test_tested_pair_keeps_both_members_when_the_second_gets_a_lease(self):
+    def add_second_member(self):
         branch = "task/b"
         self.command("switch", "-c", branch, self.base)
         other = self.commit_file("other.txt", "second task\n")
@@ -129,15 +131,38 @@ class BatchAdmissionTest(LandingCase):
         second = self.pr | dict(headRefName=branch, headRefOid=other, number=17, id="PR_17",
                                 title="Other", body="Closes #2\n\nSecond task")
         first = self.pr | dict(headRefOid=self.reviewed)
-        with patch("fleet.github.landing.LandingPulls.find", autospec=True,
-                   side_effect=lambda pulls: second if pulls.branch == branch else first):
-            batch = self.reserve()
-            self.assertEqual([item["issue"] for item in batch["members"]], [2, 1])
-            admitted = self.check_batch(batch)
-            tested = self.store.update_batch(admitted, stage="tested", built_head="a" * 40)
-            self.open_lease(age=0)
-            self.assertIsNone(self.check_batch(tested))
-            self.assertEqual(self.store.landing_batch()["members"], batch["members"])
+        self.enterContext(patch("fleet.github.landing.LandingPulls.find", autospec=True,
+                                side_effect=lambda pulls: second if pulls.branch == branch else first))
+
+    def test_tested_pair_keeps_both_members_when_the_second_gets_a_lease(self):
+        self.add_second_member()
+        batch = self.reserve()
+        self.assertEqual([item["issue"] for item in batch["members"]], [2, 1])
+        admitted = self.check_batch(batch)
+        tested = self.store.update_batch(admitted, stage="tested", built_head="a" * 40)
+        self.open_lease(age=0)
+        self.assertIsNone(self.check_batch(tested))
+        self.assertEqual(self.store.landing_batch()["members"], batch["members"])
+    def test_git_timeout_isolated_during_selection_and_holds_each_admission_pass(self):
+        self.add_second_member()
+        fetch = LandingGit.fetch_base
+
+        def slow_fetch(git, base):
+            if git.branch == "task/b":
+                raise GitTimeout("git fetch", 120)
+            return fetch(git, base)
+
+        batch = self.reserve()
+        for stage in ("reserved", "tested"):
+            with self.subTest(stage=stage), patch.object(LandingGit, "fetch_base", slow_fetch):
+                self.assertEqual([item["issue"] for item in self.members()], [1])
+                self.assertIsNone(self.check_batch(batch))
+                held = self.store.landing_batch()
+                self.assertEqual(held["stage"], stage)
+                self.assertEqual(held["members"], batch["members"])
+                self.assertEqual(held["blockers"], ["#2 admission evidence unavailable."])
+            if stage == "reserved":
+                batch = self.store.update_batch(self.check_batch(held), stage="tested", built_head="a" * 40)
 
     def test_review_carry_requires_equivalent_tree_and_a_published_push(self):
         self.command("merge", "--no-edit", self.base)

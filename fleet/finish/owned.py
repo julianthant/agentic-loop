@@ -168,12 +168,20 @@ def safe_ref(name, head, initial, merged_branch, merged_head):
     return bool(head) and (head == initial or (name, head) == (merged_branch, merged_head))
 
 
+def cleanup_git(root, command, *args, authenticated=False):
+    try:
+        credentials = _credentials() if authenticated else ()
+    except GitTimeout as error:
+        raise GitHubError("git credential lookup timed out") from error
+    try:
+        return git(root, *credentials, *PINNED, command, *args)
+    except GitTimeout as error:
+        raise GitHubError(f"git {command} timed out") from error
+
+
 def host_git(project, orca, host, *args):
     if getattr(orca, "environment", None) in (None, "local"):
-        try:
-            return git(project.root, *PINNED, *args)
-        except GitTimeout as error:
-            raise GitHubError(f"git {args[0]} timed out") from error
+        return cleanup_git(project.root, *args)
     checkout = project.hosts[host]
     script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
     return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
@@ -205,14 +213,14 @@ def delete_local(project, orca, row, branch, sha):
 
 def delete_remote(root, branch, sha):
     ref = f"refs/heads/{branch}"
-    code, output = git(root, *_credentials(), *PINNED, "ls-remote", "--refs", "origin", ref)
+    code, output = cleanup_git(root, "ls-remote", "--refs", "origin", ref, authenticated=True)
     if code:
         raise GitHubError(f"remote branch proof failed: {output}")
     if not output:
         return
     if output.split() != [sha, ref]:
         raise GitHubError("remote branch moved after merge")
-    code, output = git(root, *_credentials(), *PINNED, "push", "--recurse-submodules=no",
-                       f"--force-with-lease={ref}:{sha}", "origin", f":{ref}")
+    code, output = cleanup_git(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:{sha}",
+                               "origin", f":{ref}", authenticated=True)
     if code:
         raise GitHubError(f"remote branch cleanup failed: {output}")

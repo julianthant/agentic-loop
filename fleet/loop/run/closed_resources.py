@@ -7,7 +7,7 @@ from fleet.finish.owned import HOSTLESS, branch_head, not_planned, unlanded
 from fleet.github.client import GitHubError
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
-from fleet.store import StoreError, open_project
+from fleet.store import open_project
 
 RETRY_INTERVAL = 15 * 60
 DECISION_AFTER = 3
@@ -27,11 +27,11 @@ def cleanup_attempt(project, number, reasons):
     kept = {}
     try:
         yield kept
-    except (TrackingError, OrcaError, StoreError, OSError) as error:
+    except Exception as error:
         with open_project(project.database) as store:
             if number in store.cleanup_retries():
                 for item in store.owned(number):
-                    kept.setdefault(item, str(error))
+                    kept.setdefault(item, str(error) or type(error).__name__)
         raise
     finally:
         if kept:

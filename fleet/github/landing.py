@@ -47,6 +47,22 @@ mutation LandingDraft($id: ID!) {
 }"""
 
 
+SAFE_FAILURE_PREFIX = re.compile(
+    r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
+)
+
+
+def failure_reason(detail):
+    if detail in SAFE_GITHUB_REASONS:
+        return detail
+    if failure := SAFE_FAILURE_PREFIX.match(detail):
+        return failure[1]
+    if command := re.match(r"git ([a-z-]+) failed:", detail):
+        verb = "merge" if command[1] == "-c" else command[1]
+        return f"git {verb} failed during landing"
+    return "GitHub did not complete a landing request"
+
+
 def conflicting(pull):
     return pull.get("mergeable") == "CONFLICTING" or pull.get("mergeStateStatus") == "DIRTY"
 
@@ -145,6 +161,20 @@ class LandingGit:
         if code not in (0, 1):
             raise GitHubError(f"git merge-base failed: {output}")
         return code == 0
+
+    def approval_diff(self, base, head, paths):
+        return self.checked("diff", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
+                            "--no-ext-diff", base, head, "--", *(f":(top,literal){path}" for path in paths))
+
+    def approved(self, base, head, paths, approvals):
+        if not isinstance(paths, list) or any(
+            not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/")
+            or "\\" in path or "\0" in path for path in paths
+        ):
+            raise GitHubError("operator_approval_paths must list repository-relative paths")
+        if not paths or not self.approval_diff(base, head, paths):
+            return True
+        return any(self.checked("rev-parse", f"--disambiguate={sha}") == head for sha in approvals)
 
     def equivalent(self, reviewed, base, head, allowed):
         if self.worktree_head() != head or not self.ancestor(base, head):

@@ -49,3 +49,91 @@ class BatchSettleTest(BatchLandingCase):
         self.assertNotEqual(built["built_head"], old["built_head"])
         self.assertEqual(self.command("rev-parse", built["built_head"] + "^1", path=self.project.root), base)
         self.cli.assert_not_called()
+
+    def receipt(self, batch, *, wrong_tree=False):
+        head = batch["built_head"]
+        tree = (self.base if wrong_tree else head) + "^{tree}"
+        sha = self.command("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "commit-tree", tree,
+                           "-p", self.base, "-p", head, "-m", "Batch merge", path=self.remote)
+        self.command("update-ref", "refs/heads/main", sha, path=self.remote)
+        self.batch_pulls[0].update(state="MERGED", mergeCommit={"oid": sha})
+        return sha
+
+    def test_lost_merge_reply_waits_for_the_exact_tree_and_parents_without_retry(self):
+        batch = self.tested()
+        self.step()
+        for _ in range(2):
+            self.assertEqual(self.step()["stage"], "merging")
+        self.receipt(batch, wrong_tree=True)
+        self.assertTrue(self.step()["blockers"])
+        self.assertEqual(self.row["state"], "open")
+        sha = self.receipt(batch)
+        merged = self.step("merged")
+        self.assertEqual(merged["receipts"]["merge"], sha)
+        self.assertNotEqual(sha, batch["built_head"])
+        self.assertEqual(self.cli.call_count, 1)
+
+    def merge_pair(self):
+        self.add_second_member()
+        batch = self.tested()
+        self.step()
+        self.receipt(batch)
+        self.step("merged")
+        self.members_by_branch = {
+            m["branch"]: dict(headRefName=m["branch"], headRefOid=m["head"], baseRefName="main",
+                              number=m["pull"], id=m["node"], state="OPEN", headRepository=self.pr["headRepository"])
+            for m in batch["members"]}
+        self.member_writes = []
+        return batch
+
+
+    def github_query(self, query, variables):
+        if pull := getattr(self, "members_by_branch", {}).get(variables.get("branch")):
+            return {"repository": {"pullRequests": {"nodes": [pull]}}}
+        return super().github_query(query, variables)
+
+    def github_rest(self, method, path, fields):
+        if method == "PATCH" and fields == {"state": "closed"}:
+            self.member_writes.append(path)
+            number = int(path.split("/")[-1])
+            if "/issues/" in path:
+                target = self.tracking.issue(None, number)
+                target.update(state="closed")
+            else:
+                target = next(p for p in self.members_by_branch.values() if p["number"] == number)
+                target.update(state="CLOSED")
+            return target
+        return super().github_rest(method, path, fields)
+
+    def test_changed_member_is_quarantined_and_independent_ticket_finishes(self):
+        batch = self.merge_pair()
+        self.command("update-ref", "refs/heads/task/b", self.base, path=self.remote)
+        with patch("fleet.finish.owned.remove_one") as remove:
+            for _ in range(2):
+                held = self.step()
+            self.assertIn("quarantined", " ".join(held["blockers"]))
+            self.assertTrue(all(call.args[2].issue == 1 for call in remove.call_args_list))
+        self.assertEqual(self.remote_sha("task/b"), self.base)
+        self.assertEqual(self.tracking.rows[1]["state"], "open")
+        self.assertEqual(self.row["card"]["status"]["name"], "Done")
+        self.assertEqual(self.member_writes, [f"repos/{batch['repository']}/pulls/16",
+                                              f"repos/{batch['repository']}/issues/1"])
+        self.assertEqual(list(self.store.ticket_rounds(batch["repository"])), [2])
+
+    def test_partial_cleanup_survives_restart_and_does_not_replay_completed_members(self):
+        batch = self.merge_pair()
+
+        def partial(project, orca, row, branch, head):
+            if row.issue == 2 and row.kind == "remote_branch":
+                raise GitHubError("temporarily unavailable")
+
+        with patch("fleet.finish.owned.remove_one", side_effect=partial):
+            self.assertTrue(self.step()["blockers"])
+        self.assertEqual(self.store.owned(1), [])
+        self.assertTrue(self.store.owned(2))
+        self.assertEqual(self.store.ticket_rounds(batch["repository"]), {})
+        with patch("fleet.finish.owned.remove_one") as retry:
+            self.assertIsNone(self.step())
+            self.assertEqual([call.args[2].issue for call in retry.call_args_list], [2])
+        self.assertEqual(len(self.member_writes), 4)
+        self.assertEqual(self.cli.call_count, 1)

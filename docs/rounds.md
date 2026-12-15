@@ -57,30 +57,30 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Save the continuation point in `progress.md` and run
-`fleet done --blocked "Waiting on: issue:<n>"` when a round discovers a dependency.
-`ticket:<n>` also works. Fleet releases the coder lease on handoff, links each
-confirmed open dependency in GitHub, and sets the card to Waiting with the
-blocker in Step. Once the blockers close, a coder resumes from the saved
-progress in the same worktree. The roadmap shows dependency waits, seat waits
-and custody queues as Waiting. A wait on the operator appears as Needs you.
+Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
+when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
+links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
+The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
-Other `fleet done --blocked` reasons can put the round on the decision list.
-A coder whose session disappears before `fleet done` can
-be restarted in the same round. The loop restarts a coder at the next check once
-Orca confirms its session exited. An open operator question holds that restart until
-the answer arrives, and the answer restarts it. A coder that
-ends its turn is prompted once. If it then stays idle for 15 minutes after that
-prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
-with an overdue tool restarts after 15 quiet minutes from the single interrupt attempt,
-even if Orca refuses it or the worker has no Dispatch. A live coder queued for custody or waiting on an open
-question is still left alone. Tickets using the existing workflow keep
-their coder lease until the coder explicitly hands off the round.
+After resolving an operator wait, link the open blocker in the same repository. From the project checkout
+in a [private operator shell](#resource-custody), supply the exact saved `round.blocked` text and blocker number.
+For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to choose a window" --dependency 57`.
+The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
+`changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
+A changed hold, lease, claim, pending start, release or open question prevents the redirect.
+The next loop check updates the card and retires the old decision. Once the blockers close, the existing
+resume rules apply in the same worktree with the saved counters and evidence. Any gate still requires proof.
 
-An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
-without progress if it has no lease, flag, open blocker, pending CI or landing
-wait, or planned action. The idle flag clears when the round moves or gets a
-lease. A round parked for an operator decision keeps its existing reason.
+Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
+`fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question
+defers restart until the answer arrives. The loop prompts a coder once when its turn ends and restarts it
+after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers
+a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker
+has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
+Tickets using the existing workflow keep their coder lease until explicit handoff.
+
+After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
+pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.
 
 ## Resource custody
 

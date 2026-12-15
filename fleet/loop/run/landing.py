@@ -51,11 +51,11 @@ def decision_reason(error, state):
 
 
 def flags(loop, project, pending, tickets):
-    times = landing_slot.snapshot(loop, project, tickets)
     down, now = loop._down(), loop.clock()
-    found = []
+    times, found = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
+    stranded = found[0]["issue"] if found else None
     for state in pending:
-        if state.state not in LANDING_STATES or state.blocked:
+        if state.state not in LANDING_STATES or state.blocked or state.issue == stranded:
             continue
         at = state.updated_at
         if host_unavailable(loop, project, state, down):

@@ -1,3 +1,4 @@
+from subprocess import TimeoutExpired
 from unittest.mock import Mock, patch
 
 from fleet.loop.run.inputs import TrackingError
@@ -326,3 +327,14 @@ class ClosedOwnedTest(LoopCase):
         self.tracking.pulls = Mock(side_effect=[{}, TrackingError("head lookup failed")] * 4)
         decision = self.decision_after_retries()
         self.assertIn("worktree on mac: head lookup failed", decision.subject)
+
+    def test_git_timeout_keeps_the_local_ref_and_probes_the_next_resource(self):
+        self.ticket["pull_request"] = None
+        with open_project(self.project.database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a")
+            store.record_owned(1, "terminal", "mac", "gone")
+        with patch("fleet.finish.owned.git", side_effect=TimeoutExpired(["git", "rev-parse"], 30)):
+            decision = self.decision_after_retries()
+        self.assertEqual(self.kinds(), ["local_branch"])
+        self.assertIn("local_branch task/a: git rev-parse timed out", decision.subject)
+        self.assertEqual(sum("forgot terminal" in line for line in self.logs), 1)

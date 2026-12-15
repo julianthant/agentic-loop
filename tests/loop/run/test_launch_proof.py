@@ -217,6 +217,20 @@ class PredecessorProofTest(LoopCase):
         bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
         self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
+    def test_an_already_absent_goal_first_coder_restarts_once_without_a_close(self):
+        old = self.previous()
+        orca = self.orcas["mac"]
+        listing = {"terminals": [], "hostScope": {"hostIds": ["host-a"]}}
+        with patch.object(orca, "call", return_value=listing) as call:
+            self.check()
+        self.assertEqual({item.args for item in call.call_args_list},
+                         {("terminal", "list", "--worktree", "path:/w", "--limit", "1000")})
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        [lease] = self.leases()
+        self.assertNotEqual(lease.session.dispatch, old.dispatch)
+        self.assertEqual(lease.restarts, 1)
+        self.assertEqual(sum(name == "start_worker" for name, _ in orca.calls), 2)
+
     def test_a_full_seat_waits_for_capacity_before_an_exact_agent_close(self):
         session = self.previous(age=1)
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])

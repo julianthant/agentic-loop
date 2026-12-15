@@ -182,3 +182,36 @@ class BatchProofTest(BatchProofCase):
         self.step("checking")
         self.assertNotEqual(self.key(), old_key)
         self.assertEqual([sent[:2] for sent in self.dispatches], [("package.yml", old["branch"]), ("package.yml", new["branch"])])
+
+
+class StaleRunCacheTest(BatchProofCase):
+    def split(self, cached, fresh):
+        self.tracking.commit_runs = lambda repo, sha: {str(item["id"]): item for item in cached}
+        self.tracking.fresh_runs = lambda repo, sha: {str(item["id"]): item for item in fresh}
+
+    def test_lost_reply_recovers_from_fresh_runs_the_cache_never_shows(self):
+        batch = self.reach("checking")
+        self.reply = "lost"
+        pr_run = self.batch_run(batch)
+        self.runs(pr_run)
+        self.step()
+        proof = self.manual(batch, 301, status="in_progress", conclusion=None)
+        self.split([pr_run], [pr_run, proof])
+        recovered = self.step("checking")["checks"]["package.yml"]
+        self.assertEqual((recovered["id"], recovered["attempt"]), (301, 1))
+        for _ in range(2):
+            self.assertEqual(self.step("checking")["stage"], "checking")
+        self.split([pr_run], [pr_run, proof | {"status": "completed", "conclusion": "success"}])
+        self.step("tested")
+        self.assertEqual(len(self.dispatches), 1)
+
+    def test_cached_red_attempt_does_not_hide_a_fresh_rerun(self):
+        batch = self.pinned()
+        red = self.manual(batch, conclusion="failure")
+        self.split([self.pr_run, red], [self.pr_run, red | {"run_attempt": 2, "status": "in_progress", "conclusion": None}])
+        rerun = self.step("checking")["checks"]["package.yml"]
+        self.assertEqual((rerun["id"], rerun["attempt"]), (300, 2))
+        self.assertEqual(self.step("checking")["stage"], "checking")
+        self.split([self.pr_run, red], [self.pr_run, red | {"run_attempt": 2}])
+        self.step("tested")
+        self.assertEqual(len(self.dispatches), 1)

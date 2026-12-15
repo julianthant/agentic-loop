@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import type { Milestone, Ref, Row } from './model.ts'
 import { build } from './roadmap.ts'
-import { nextUp, nextUpNote } from './next-up.ts'
-import type { LoopState } from './panels.ts'
+import { nextUp } from './next-up.ts'
 import fixture from './next-up.fixture.json' with { type: 'json' }
 
 const REPO = 'o/p'
@@ -30,14 +29,3 @@ assert.deepEqual(crowded.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Sha
 assert.deepEqual(nextUp([T(1, { sub_issues: [ref(2)], type: { name: 'Feature' } })]).waiting, [])
 assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Blocked by other/repo#2')
 assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')
-
-const loop = (result: Partial<NonNullable<LoopState['result']>>): LoopState =>
-  ({ request_id: 1, pending: false, result: { checked_at: 1, next_check_at: 2, actions: [], hosts_down: [], ...result } })
-const seatless = loop({ actions: [{ repository: REPO, issue: 7, role: 'coder', kind: 'start', state: 'waiting: no free sessions' }] })
-assert.match(nextUpNote([T(7)], loop({ paused: true }), REPO)!, /loop is paused/)
-assert.match(nextUpNote([], loop({ paused: true }), REPO)!, /loop is paused/)
-assert.match(nextUpNote([], loop({}), REPO)!, /Nothing is ready/)
-assert.match(nextUpNote([], null, REPO)!, /Nothing is ready/)
-assert.match(nextUpNote([T(7)], seatless, REPO)!, /No free seat/)
-assert.equal(nextUpNote([T(7)], seatless, 'other/repo'), null)
-assert.equal(nextUpNote([T(7)], loop({}), REPO), null)

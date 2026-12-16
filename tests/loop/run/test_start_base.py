@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, rounds
+from fleet.loop.run.log import safe_job_message
 from fleet.orca import OrcaError
 from fleet.store import SessionMismatch, coder_sessions, open_project
 
@@ -48,9 +49,10 @@ class RoundStartBaseTest(RoundCase):
         seat = actions.Seat("mac", "acct-mac", ROUTE, "normal")
         action = Action("ci_retry", 1, "coder", state.ci_rounds, "normal")
         with patch.object(actions, "worktree_head", return_value=None):
-            with self.assertRaisesRegex(OrcaError, "destination HEAD"):
+            with self.assertRaisesRegex(OrcaError, "destination HEAD") as refusal:
                 rounds.start(self.loop, self.project, seat, action, state)
         self.assertEqual((self.orcas["mac"].workers, self.leases()), ([], []))
+        self.assertIn("retry", safe_job_message(str(refusal.exception)))
         self.assertEqual(self.ticket(), state)
         self.assertEqual(rounds.start(self.loop, self.project, seat, action, state), "started")
         self.assertEqual(len(self.orcas["mac"].workers), 1)
@@ -58,6 +60,19 @@ class RoundStartBaseTest(RoundCase):
 
 class HandoffBaseTest(ControlsCase):
     handoff = test_handoff.HandoffTest.handoff
+
+    def test_unconfirmed_stop_with_a_spare_seat_starts_no_successor(self):
+        self.allow_successor()
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [old] = self.leases()
+        self.orca.fail_next("stop_worker", code="runtime_timeout")
+        with patch("fleet.cli.handoff.worktree_head") as read:
+            code, _, error = self.handoff(dispatch=old.session.dispatch)
+        self.assertEqual(code, 1)
+        self.assertIn("not confirmed stopped", error)
+        read.assert_not_called()
+        self.assertEqual(self.leases()[0].session, old.session)
+        self.assertEqual(len(self.orca.workers), 1)
 
     def test_cross_host_write_failure_replays_only_the_reserved_destination_commit(self):
         self.add_remote_host()

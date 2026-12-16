@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.backstop import publish_backstop, round_waits
 from fleet.store import Decision, LeaseSession, open_project
+from fleet.store.landing import GATE_DONE
 from fleet.tracking.api import Project, Tracking
 
 from .fakes import FakePoller
@@ -96,9 +97,18 @@ class AttentionTest(TestCase):
         self.assertEqual(self.attention()["state"], "unknown")
 
     def test_explicit_gate_and_hold_survive_a_blocker_but_not_merge_or_close(self):
+        reason = "gate pending: copy proof (head 0123456789)"
+        self.row["labels"] = []
+        self.card["step"]["text"] = "gate pending: operator preview (head 0123456789)"
+        self.park(reason)
+        self.assertTrue(self.store.enter_landing(self.store.ticket_round(REPO, 7), "landing", head="0123456789" * 4))
+        self.assertEqual(self.attention()["state"], "none")
+        self.assertTrue(self.store.settle_landing(self.store.ticket_round(REPO, 7), "landing",
+                                                  notes=f"{GATE_DONE} 100", blocked=reason))
+        gate = [{"id": f"gate:{reason}", "text": reason}]
+        self.assertEqual(self.attention()["decisions"], gate)
         self.block()
-        self.store.complete_round(REPO, 7, dispatch="worker", terminal="pane", branch="task/x", worktree="work",
-                                  blocked="gate pending: operator preview (head 0123456789)")
+        self.assertEqual(self.attention(), {"state": "operator", "decisions": gate, "blockers": [REF], "delivery": None})
         self.store.settle_hold(7, self.store.begin_operator_hold(7), True)
         attention = self.attention()
         self.assertEqual(attention["state"], "operator")

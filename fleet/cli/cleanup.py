@@ -10,8 +10,11 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
-from fleet.finish.cleanup import clean_worktrees, closed_worktree_leftovers, worktree_leftovers, worktree_listing
+from fleet.finish.cleanup import (
+    clean_worktrees, unlanded_work, unmerged_worktrees, worktree_leftovers, worktree_listing,
+)
 from fleet.finish.owned import clean_abandoned, clean_owned, not_planned
+from fleet.github.client import GitHubError
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
@@ -39,13 +42,11 @@ def run(args):
             return fail(f"terminal {args.after} still open after {WAIT_SECONDS // 60} min; "
                         f"run `fleet cleanup --repo {args.repo} --act` later")
         pulls, heads = sample("pulls", args.repo), sample("heads", args.repo)
-        results, ledger_branches = finish_ledger(args, orca, pulls, heads)
+        results, ledger_branches, owned = finish_ledger(args, orca, pulls, heads)
         legacy = [pull for pull in pulls.values() if (pull.get("head") or {}).get("ref") not in ledger_branches]
         listing = worktree_listing(orca)
         found = worktree_leftovers(orca, args.repo, legacy, heads, args.branch, listing)
-        taken = {row["path"] for row in found}
-        found += [row for row in closed_worktrees(args, listing, pulls, heads, ledger_branches)
-                  if row["path"] not in taken]
+        found += closed_worktrees(args, listing, pulls, owned)
     except (ConfigError, OrcaError, StoreError, TrackingError) as error:
         return fail(str(error))
     results.extend(clean_worktrees(orca, found, act=args.act))
@@ -54,45 +55,44 @@ def run(args):
     return int(any(failed for _, failed in results))
 
 
-def closed_worktrees(args, listing, pulls, heads, ledger_branches):
-    base = base_branch(args)
-    if base is None:
-        return []
-    states = {}
-
-    def closed(branch):
-        if branch in ledger_branches:
-            return False
-        if branch not in states:
-            states[branch] = ticket_closed(args.repo, branch)
-        return states[branch]
-
-    return closed_worktree_leftovers(listing, args.repo, pulls.values(), heads, closed, base, args.branch)
-
-
-def base_branch(args):
+def closed_worktrees(args, listing, pulls, owned):
     root = args.project.resolve()
     if not (root / "fleet.toml").is_file():
-        return None
+        return []
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
-        return None
-    return config["base_branch"]
+        return []
+    base, rows = config["base_branch"], []
+    for row in unmerged_worktrees(listing, args.repo, owned | branches_in_use(pulls), base, args.branch):
+        try:
+            if not ticket_closed(args.repo, row["branch"]):
+                continue
+            reason = unlanded_work(row["path"], row["branch"], base)
+        except (GitHubError, TrackingError, OSError) as error:
+            reason = str(error)
+        rows.append(row | {"proven": reason is None, "keep": reason})
+    return rows
+
+
+def branches_in_use(pulls):
+    return {(pull.get("head") or {}).get("ref") for pull in pulls.values()
+            if merged(pull) or (pull.get("state") or "").lower() != "closed"}
 
 
 def ticket_closed(repo, branch):
-    parts = branch.split("/")
-    if len(parts) == 2 and parts[1].isdigit():
-        number = parts[1]
-    elif len(parts) == 3:
-        rows = api("issue-lookup", repo=repo, prefix=f"{parts[1]} / {parts[2]}:")
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            return False
-        number = rows[0].get("number")
+    _, *name = branch.split("/")
+    if len(name) == 1 and name[0].isdigit():
+        tickets = [api("issue-lookup", repo=repo, number=name[0])]
+    elif len(name) == 2:
+        tickets = api("issue-lookup", repo=repo, prefix=f"{name[0]} / {name[1]}:")
     else:
         return False
-    issue = api("issues", repo=repo, number=number).get("data")
-    return isinstance(issue, dict) and issue.get("state") == "closed" and not issue.get("leases")
+    if not isinstance(tickets, list) or not all(isinstance(ticket, dict) for ticket in tickets):
+        raise TrackingError(f"tracking returned invalid issue matches for {branch}")
+    if len(tickets) != 1 or tickets[0].get("state") != "closed":
+        return False
+    issue = decision_issue(track, repo, tickets[0]["number"])
+    return issue.get("state") == "closed" and issue.get("leases") == []
 
 
 def released(orca, terminal):
@@ -112,17 +112,19 @@ def finish_ledger(args, orca, pulls, heads):
     root = args.project.resolve()
     database = root / "roadmap" / "project.sqlite3"
     if not database.is_file():
-        return [], set()
+        return [], set(), set()
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
-        return [], set()
+        return [], set(), set()
     hosts = {host: entry["checkout"] for host, entry in config["hosts"].items() if host != WSL_HOST}
     project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"],
                               hosts=hosts)
     with open_project(database) as store:
         ledger = store.owned()
     if not ledger:
-        return [], set()
+        return [], set(), set()
+    owned = {row.detail if row.kind == "worktree" else row.identity
+             for row in ledger if row.kind in ("worktree", "local_branch")}
     machine = load_machine()
     local = machine["accounts"].get("local_host", "local")
     orcas = {host: Orca(**orca_target(machine, host)) for host in hosts
@@ -141,14 +143,13 @@ def finish_ledger(args, orca, pulls, heads):
             clean = partial(clean_owned, project, issue, pull, orcas, set(), act=args.act)
             results.extend(unleased(project, issue, clean))
     results.extend(finish_abandoned(args, project, ledger, pulls, heads, orcas))
-    return results, branches
+    return results, branches, owned
 
 
 def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     owned = {(row.issue, row.detail if row.kind == "worktree" else row.identity)
              for row in ledger if row.kind in ("worktree", "local_branch", "remote_branch")}
-    in_use = {(pull.get("head") or {}).get("ref") for pull in pulls.values()
-              if merged(pull) or (pull.get("state") or "").lower() != "closed"}
+    in_use = branches_in_use(pulls)
     results, states = [], {}
     for issue in sorted({issue for issue, _ in owned}):
         branches = {branch for number, branch in owned if number == issue}

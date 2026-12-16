@@ -242,6 +242,8 @@ def finish_ledger(args, orca, pulls, heads):
             branches.add(branch)
             clean = partial(clean_owned, project, issue, pull, orcas, set(), act=args.act)
             results.extend(unleased(project, issue, clean))
+    with open_project(database) as store:
+        ledger = store.owned()
     results.extend(finish_abandoned(args, project, ledger, pulls, heads, orcas))
     return results, branches
 
@@ -262,7 +264,8 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                 if states[number].get("state") != "closed":
                     break
             else:
-                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act,
+                rows = [row for row in ledger if row.issue == issue]
+                clean = partial(clean_abandoned, project, rows, heads, orcas, set(), act=args.act,
                                 guard=partial(shared_resources, project, find_owner, issue, branches))
                 results.extend(unleased(project, issue, clean))
         except TrackingError as error:
@@ -272,6 +275,8 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
 
 def shared_resources(project, find_owner, issue, branches):
     if (owner := find_owner(issue, branches, project)) is None:
+        if branches & branches_in_use(sample("pulls", project.repository)):
+            return [(f"keep owned resources for #{issue}: its branch has an open or merged pull request", True)]
         return []
     return [(f"keep owned resources for #{issue}: #{owner} claims its branch or checkout and is open or has a live lease",
              True)]

@@ -27,6 +27,12 @@ else:
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
+class OwnershipChanged(OrcaError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.refused = True
+
+
 def clean_owned(project, issue, pull, orcas, down, *, act, reasons=None):
     repo = project.repository
     head = pull.get("head") or {}
@@ -158,9 +164,16 @@ def owned_branch(row):
     return row.identity if row.kind in ("local_branch", "remote_branch") else None
 
 
-def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
-    with open_project(project.database) as store:
-        rows = store.owned(issue)
+def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
+    issue = rows[0].issue
+    changed = [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
+
+    def current():
+        with open_project(project.database) as store:
+            return store.owned(issue)
+
+    if current() != rows:
+        return changed
     if retained := retained_work(project, issue, rows, heads, orcas):
         return retained
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
@@ -174,25 +187,20 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
         owners, live = ledger_owners(project, issue, branches, rows)
         return bool(owners - cleared or (owners | {issue}) & live)
 
-    with open_project(project.database) as store:
-        changed = store.owned(issue) != rows
-    if changed or contested():
-        return [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
+    if current() != rows or contested():
+        return changed
 
     retired = []
 
     def confirm(row):
         reason = "its ownership changed during cleanup"
         try:
-            with open_project(project.database) as store:
-                current = store.owned(issue)
-            if row in current and current == [item for item in rows if item not in retired] and not contested():
+            owned = current()
+            if row in owned and owned == [item for item in rows if item not in retired] and not contested():
                 return
         except StoreError as failure:
             reason = f"cannot recheck its ownership: {failure}"
-        error = OrcaError(reason)
-        error.refused = True
-        raise error
+        raise OwnershipChanged(reason)
 
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
@@ -207,7 +215,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
-        results, blocked = [], {}
+        results, blocked, stopped = [], {}, None
 
         def retain(row, reason):
             if reasons is not None:
@@ -215,6 +223,9 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
             results.append((f"keep {row.kind} {row.identity}: {reason}", True))
 
         for row in rows:
+            if stopped:
+                retain(row, stopped)
+                continue
             label = f"{row.kind} {row.identity}"
             if row.kind == "pr":
                 if act and not any(failed for _, failed in results):
@@ -233,12 +244,18 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
                     check = {"confirm": partial(confirm, row)} if confirm else {}
                     remove_one(project, orcas.get(row.host), target, *proof(row), **check)
-                    if retired is None or row in store.owned(issue):
+                    if retired is None:
                         store.forget_owned(row)
-                    if retired is not None:
+                    elif store.retire_owned(row):
                         retired.append(row)
+                    else:
+                        stopped = "its ownership changed during cleanup"
+                        results.append((f"removed {label}, but {stopped}", True))
+                        continue
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
+                if isinstance(error, OwnershipChanged):
+                    stopped = str(error)
                 if row.kind == "terminal":
                     blocked.setdefault(row.host, f"terminal cleanup refused: {error}")
                 retain(row, str(error))

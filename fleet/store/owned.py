@@ -97,6 +97,14 @@ class OwnedResources:
             self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = ? AND host = ? AND identity = ?",
                                      (resource.issue, resource.kind, resource.host, resource.identity))
 
+    def retire_owned(self, resource):
+        with self._transaction(immediate=True):
+            return self._connection.execute(
+                """DELETE FROM owned WHERE issue = ? AND kind = ? AND host = ? AND identity = ?
+                   AND detail IS ? AND head IS ?""",
+                (resource.issue, resource.kind, resource.host, resource.identity, resource.detail, resource.head),
+            ).rowcount == 1
+
     def forget_worktree(self, issue, host, path):
         with self._transaction(immediate=True):
             self._connection.execute(

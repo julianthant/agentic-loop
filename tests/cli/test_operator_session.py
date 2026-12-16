@@ -54,3 +54,26 @@ class OperatorSessionTest(ControlsCase):
             relay.assert_not_called()
             self.assertEqual(self.fleet("restart", "7")[0], 0)
             relay.assert_called_once()
+
+    def test_redirect_reports_service_and_private_shell_authentication_separately(self):
+        for env, reason in (
+            ({"FLEET_OPERATOR_TOKEN": ""}, "operator token is missing"),
+            ({"FLEET_OPERATOR_TOKEN": "wrong-secret"}, "operator token is invalid"),
+            ({"FLEET_API_TOKEN": "shell-secret"}, "separate operator token"),
+            ({"FLEET_API_TOKEN": "api-secret"}, "matching operator wait"),
+        ):
+            with self.subTest(reason=reason), patch.dict("os.environ", env):
+                code, out, err = self.fleet(*REDIRECT)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(reason, err)
+                self.assertNotIn("secret", err)
+
+        with open_project(self.database) as store:
+            store.set_operator_digest("")
+        with patch.dict("os.environ", {"FLEET_OPERATOR_TOKEN_SHA256": sha256(b"shell-secret").hexdigest()}):
+            code, out, err = self.fleet(*REDIRECT)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("tracking service", err)
+            self.assertIn("not configured", err)
+            self.assertNotIn("secret", err)
+            self.assertNotIn(sha256(b"shell-secret").hexdigest(), err)

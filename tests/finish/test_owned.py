@@ -2,9 +2,9 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from fleet.finish.owned import remove_rows
+from fleet.finish.owned import checkout_exists, remove_rows
 from fleet.github.checkout import PINNED, GitTimeout
 from fleet.orca import OrcaError
 from fleet.store import open_project
@@ -73,3 +73,15 @@ class RemovalTest(TestCase):
             self.assertTrue(results[0][1])
             self.assertEqual(command.call_count, 1)
             self.assertEqual(len(store.owned(1)), 1)
+
+
+class CheckoutProbeTest(TestCase):
+    def test_a_paired_host_reports_whether_the_checkout_exists(self):
+        for reply, expected in (((0, "present\n"), True), ((0, "absent\n"), False)):
+            orca = Mock(environment="Runner", timeout=60)
+            orca.terminal_output.return_value = reply
+            self.assertIs(checkout_exists(orca, "/task"), expected)
+        for reply in ((1, "absent"), (0, "")):
+            orca.terminal_output.return_value = reply
+            with self.assertRaisesRegex(OrcaError, "cannot check whether /task exists"):
+                checkout_exists(orca, "/task")

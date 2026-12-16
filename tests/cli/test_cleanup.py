@@ -196,6 +196,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
 
     def abandon(self, *, state="closed", head=None):
         self.tracking = FakeTracking(state=state)
+        self.tracking.lease = False
         self.path = self.enterContext(tempfile.TemporaryDirectory())
         self.command("init", at=self.path)
         self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
@@ -365,3 +366,28 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.tracking.states[16] = "open"
         self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
         self.assert_all_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+
+    def test_keeps_every_resource_when_the_issue_list_predates_a_conflicting_claim(self):
+        self.abandon()
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        before = {"age_seconds": 20, "data": [{"number": 15, "state": "closed"}]}
+        self.tracking.snapshots = [before, {}, before]
+        with patch("fleet.cli.cleanup.sleep") as sleep:
+            self.assert_all_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_keeps_every_resource_of_a_checkout_orca_no_longer_lists(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.orca.worktrees = []
+        self.assert_all_kept(f"keep worktree {self.path}: it still exists but Orca no longer lists it")
+
+    def test_clears_the_rows_of_a_checkout_that_is_gone(self):
+        self.abandon()
+        self.orca.worktrees = []
+        with patch("fleet.finish.owned.os.path.lexists", return_value=False):
+            code, _, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), [])

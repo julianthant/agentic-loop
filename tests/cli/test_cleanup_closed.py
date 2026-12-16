@@ -70,7 +70,7 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
 
     def test_removes_a_clean_worktree_behind_the_base_and_leaves_its_terminals_to_orca(self):
         self.assertEqual(self.cleanup(), (0, f"would remove {self.path} and branch {self.branch}\n", ""))
-        self.assertEqual(self.orca.verbs(), ["worktree list", "worktree show"])
+        self.assertEqual(self.orca.verbs(), ["worktree list", "worktree show", "worktree show"])
         self.assertEqual(self.cleanup("--act"), (0, f"removed {self.path} and branch {self.branch}\n", ""))
         self.assertEqual(self.orca.calls[-1][1:6],
                          ["worktree", "rm", "--worktree", f"path:{self.path}", "--delete-branch"])
@@ -199,6 +199,56 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
 
         self.assert_change_keeps_second_worktree(claim)
 
+    def test_waits_for_an_issue_list_read_after_discovery_before_trusting_the_owner(self):
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        for old in ({"age_seconds": 20}, {"duration_seconds": 5}):
+            for args in ((), ("--act",)):
+                with self.subTest(old=old, args=args), patch("fleet.cli.cleanup.sleep") as sleep:
+                    self.tracking.snapshots = [old | {"data": [{"number": 15, "state": "closed"}]}]
+                    code, out, err = self.cleanup(*args)
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertIn(f"keep {self.path}: #16 names {self.branch}", out)
+                    sleep.assert_called_once()
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_a_worktree_when_no_issue_list_is_read_after_discovery(self):
+        now = [0]
+        self.tracking.snapshots = [{"age_seconds": 1000}] * 200
+        with (patch("fleet.cli.cleanup.clock", lambda: now[0]),
+              patch("fleet.cli.cleanup.sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))):
+            self.assert_kept("tracking has no issue list read since this check")
+
+    def test_keeps_a_branch_named_by_a_leased_ticket_the_issue_list_omits(self):
+        self.tracking.other_leases = [{"issue": 17, "role": "coder"}]
+
+        def read(tracking, repo, number):
+            if number == 17:
+                return {"number": 17, "state": "closed", "body": f"Branch: `{self.branch}`"}
+            return decision_issue(tracking, repo, number)
+
+        with patch("fleet.cli.cleanup.decision_issue", side_effect=read):
+            self.assert_kept(f"#17 names {self.branch} and is open or has a live lease")
+
+    def test_checks_the_worktree_again_after_the_owner_check(self):
+        def find(*args):
+            (self.path / "notes.txt").write_text("draft", encoding="utf-8")
+
+        for ledger in (False, True):
+            with self.subTest(ledger=ledger):
+                (self.path / "notes.txt").unlink(missing_ok=True)
+                if ledger:
+                    with self.store() as store:
+                        store.own_worktree(15, "mac", str(self.path), self.branch)
+                        store.record_owned(15, "terminal", "mac", "pane-one")
+                with patch("fleet.cli.cleanup.other_owner", side_effect=find) as owner:
+                    code, out, err = self.cleanup("--act")
+                owner.assert_called_once()
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("it has local changes", out)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
     def test_removes_a_branch_that_only_another_closed_ticket_names(self):
         self.tracking.states[16] = "closed"
         self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
@@ -225,7 +275,7 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
         with patch("fleet.cli.cleanup.decision_issue", side_effect=read):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertEqual(reads, [15, 16])
+        self.assertEqual(sorted(set(reads)), [15, 16])
         self.assertIn(f"removed {self.path} and branch {self.branch}", out)
         self.assertIn(f"keep {other}: ", out)
         removed = [argv[4] for argv in self.orca.calls if argv[1:3] == ["worktree", "rm"]]

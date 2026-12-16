@@ -34,7 +34,7 @@ class LandingSwitchTest(ControlsCase):
         self.accounts.record_check("loop", {"checked_at": time(), "paused": True})
 
     def own(self, *databases, repo=REPO, validate=lambda: None):
-        return own_landings([Project(repo, path.parent, path, "main", {}) for path in databases], validate)
+        return own_landings([Project(repo, path.parent.parent, path, "main", {}) for path in databases], validate)
 
     def allow_batch(self):
         write_workflows(self.root, "batch.yml")
@@ -124,6 +124,52 @@ class LandingSwitchTest(ControlsCase):
         self.assertEqual(self.loop(self.root, during=first)[0], 0)
         self.assertEqual(self.loop(self.other, pane="pane-other", during=second)[0], 0)
         self.assertEqual(seen, ["first", "second"])
+
+    def test_switch_refuses_another_checkout_that_shares_the_database(self):
+        self.pause()
+        self.allow_batch()
+        self.copy_checkout()
+        (self.other / "roadmap").symlink_to(self.database.parent, target_is_directory=True)
+        seen = []
+
+        def during(_):
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
+            error = StringIO()
+            with redirect_stderr(error):
+                code = main(["landing", "switch", "batch", "--project", str(self.other)])
+            self.assertEqual((code, self.mode()["mode"]), (1, "serial"))
+            self.assertIn("only project", error.getvalue())
+            code, _, error = self.fleet("landing", "switch", "batch")
+            self.assertEqual((code, error, self.mode()["mode"]), (0, "", "batch"))
+            seen.append("owner")
+
+        self.assertEqual(self.loop(self.root, during=during)[0], 0)
+        self.assertEqual(seen, ["owner"])
+
+    def test_switch_refuses_a_repository_respelled_after_the_loop_started(self):
+        self.pause()
+        self.allow_batch()
+        path = self.root / "fleet.toml"
+        running = path.read_text(encoding="utf-8")
+        renamed = REPO.upper()
+        seen = []
+
+        def during(_):
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
+            path.write_text(running.replace(REPO, renamed), encoding="utf-8")
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
+            code, _, error = self.fleet("landing", "switch", "batch")
+            with open_project(self.database) as store:
+                modes = [store.landing_mode(repo)["mode"] for repo in (REPO, renamed)]
+            self.assertEqual((code, modes), (1, ["serial", "serial"]))
+            self.assertIn("only project", error)
+            path.write_text(running, encoding="utf-8")
+            code, _, error = self.fleet("landing", "switch", "batch")
+            self.assertEqual((code, error, self.mode()["mode"]), (0, "", "batch"))
+            seen.append("owner")
+
+        self.assertEqual(self.loop(self.root, during=during)[0], 0)
+        self.assertEqual(seen, ["owner"])
 
     def test_a_replacement_loop_waits_for_the_old_one_without_blocking_commands(self):
         owner = self.own(self.database)

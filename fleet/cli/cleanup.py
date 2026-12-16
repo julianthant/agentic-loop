@@ -14,7 +14,7 @@ from fleet.finish import merged
 from fleet.finish.cleanup import (
     clean_worktrees, task_worktree, unlanded_work, worktree_leftovers, worktree_listing,
 )
-from fleet.finish.owned import clean_abandoned, clean_owned
+from fleet.finish.owned import clean_abandoned, clean_owned, ledger_owners, owned_branch
 from fleet.github.client import GitHubError
 from fleet.github.tickets import branch_name
 from fleet.loop.issue import decision_issue
@@ -97,7 +97,9 @@ def removal_block(project, orca, issue, path, branch, find_owner):
         return reason
     if (owner := find_owner(issue, {branch})) is not None:
         return f"#{owner} names {branch} and is open or has a live lease"
-    return current_block(project, orca, issue, path, branch)
+    if reason := current_block(project, orca, issue, path, branch):
+        return reason
+    return f"#{issue} has a live lease" if leased(project, issue) else claimed(project, path, branch)
 
 
 def current_block(project, orca, issue, path, branch):
@@ -140,21 +142,6 @@ def other_owner(repo, since, issue, branches, project=None):
         if number == issue or number in owners or declared_branches(row) & branches:
             return number
     return None
-
-
-def ledger_owners(project, issue, branches):
-    with open_project(project.database) as store:
-        rows = [row for row in store.owned() if row.kind != "pr"]
-        live = {lease.issue for lease in store.list_leases()}
-    held = {(row.kind, row.host, row.identity) for row in rows if row.issue == issue}
-    return {row.issue for row in rows if row.issue != issue
-            and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}, live
-
-
-def owned_branch(row):
-    if row.kind == "worktree":
-        return row.detail
-    return row.identity if row.kind in ("local_branch", "remote_branch") else None
 
 
 def issues_since(repo, since):

@@ -142,6 +142,21 @@ def retained_work(project, issue, rows, heads, orcas):
     return list(retained.values())
 
 
+def ledger_owners(project, issue, branches):
+    with open_project(project.database) as store:
+        rows = [row for row in store.owned() if row.kind != "pr"]
+        live = {lease.issue for lease in store.list_leases()}
+    held = {(row.kind, row.host, row.identity) for row in rows if row.issue == issue}
+    return {row.issue for row in rows if row.issue != issue
+            and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}, live
+
+
+def owned_branch(row):
+    if row.kind == "worktree":
+        return row.detail
+    return row.identity if row.kind in ("local_branch", "remote_branch") else None
+
+
 def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
     with open_project(project.database) as store:
         rows = store.owned(issue)
@@ -149,10 +164,23 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
         return retained
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []
+    branches = {owned_branch(row) for row in rows} - {None}
+    cleared, _ = ledger_owners(project, issue, branches)
     if retained := guard() or retained_work(project, issue, rows, heads, orcas):
         return retained
 
+    def contested():
+        owners, live = ledger_owners(project, issue, branches)
+        return bool(owners - cleared or (owners | {issue}) & live)
+
+    with open_project(project.database) as store:
+        changed = store.owned(issue) != rows
+    if changed or contested():
+        return [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
+
     def published(row):
+        if contested():
+            raise OrcaError("another ticket claimed it during cleanup")
         name = row.detail if row.kind == "worktree" else row.identity
         return name, heads.get(name)
 

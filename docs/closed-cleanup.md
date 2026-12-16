@@ -31,5 +31,7 @@ count. They stay in place even with `--act`. When the ticket was closed as not
 planned, they also do not trigger a cleanup decision. A worktree with local
 changes keeps all of its ticket's resources, including terminals, and so does a checkout that
 still exists after Orca stopped listing it or an advisor checkout with changes
-beyond the Fleet marker. Fleet can fetch a missing remote head by commit ID for the count
+beyond the Fleet marker. Fleet reads ledger ownership and leases again after
+its last check and before each removal, and stops if another ticket has claimed
+a resource. Fleet can fetch a missing remote head by commit ID for the count
 without updating refs. A failed lookup, fetch or count still needs attention.

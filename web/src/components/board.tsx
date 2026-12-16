@@ -1,5 +1,5 @@
 import { isOpen, type Row } from '../lib/model.ts'
-import { useState, type ReactNode } from 'react'
+import { useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
 import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
@@ -98,6 +98,8 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
   )
 }
 
+const RING = 8
+
 export function RoadmapGrid({ m }: { m: Model }) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
@@ -123,6 +125,16 @@ function Records({ title, note, rows, children }: { title: string; note?: string
       <ul className="-mx-1.5 mt-1 grid">{rows.map((row) => <li key={row.number}>{children(row)}</li>)}</ul>
     </details>
   )
+}
+
+function revealControl({ currentTarget: box, target }: FocusEvent<HTMLElement>) {
+  if (!target.matches(':focus-visible')) return
+  const [area, control] = [box.getBoundingClientRect(), target.getBoundingClientRect()]
+  const covered = target.closest('th') ? 0 : parseFloat(getComputedStyle(box).scrollPaddingLeft) || 0
+  const before = control.left - area.left - covered - RING
+  const after = control.right - area.right + RING
+  if (before < 0) box.scrollLeft += before
+  else if (after > 0) box.scrollLeft += Math.min(after, before)
 }
 
 function Waves({ m }: { m: Model }) {
@@ -165,12 +177,12 @@ function Waves({ m }: { m: Model }) {
     <div className="grid min-w-0 content-start gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">{filter}<Legend /></div>
       {!rows.length && <Empty>{titles.length ? `No open tickets in ${titles.join(', ')}.` : 'No open tickets to place on the graph.'}</Empty>}
-      <div className={cn('overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]', !rows.length && 'hidden')}>
-        <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 260 + waves.length * 190 }}>
+      <div onFocus={revealControl} className={cn('overflow-x-auto rounded-lg border md:scroll-pl-[260px]', !rows.length && 'hidden')}>
+        <table className="w-full min-w-[calc(160px+var(--waves)*190px)] table-fixed border-collapse text-[13px] md:min-w-[calc(260px+var(--waves)*190px)]" style={{ '--waves': waves.length } as CSSProperties}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
           <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
-            <th scope="col" className="sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">Feature</th>
+            <th scope="col" className="max-md:static sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">Feature</th>
             {waves.map((w) => <th scope="col" key={w} className={cn('px-2 py-2.5 font-medium', band(w))}>Wave {w}</th>)}
           </tr></thead>
           <tbody>
@@ -178,11 +190,11 @@ function Waves({ m }: { m: Model }) {
               const done = [...r.cells.values()].reduce((n, c) => n + c.done, 0)
               return (
                 <tr key={r.group?.key ?? r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
-                  <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
+                  <th scope="row" className="max-md:static sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
                     {r.feature ? <Pop label={`Feature #${r.number}`} trigger={
                       <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{r.feature.title}</button>
                     }><Details m={m} row={r.feature} /></Pop> : r.group && <>
-                      <span className="block py-1 font-semibold [overflow-wrap:anywhere]">{r.group.url ? <a href={r.group.url} target="_blank" rel="noopener noreferrer" className="underline decoration-faint hover:decoration-foreground">{r.group.title}</a> : r.group.title}</span>
+                      <span className="block py-1 font-semibold [overflow-wrap:anywhere]">{r.group.url ? <a href={r.group.url} target="_blank" rel="noopener noreferrer" className="scroll-my-24 underline decoration-faint hover:decoration-foreground sm:scroll-my-14">{r.group.title}</a> : r.group.title}</span>
                       <span className="block pb-1 text-xs text-muted-foreground">{r.group.reason}</span>
                     </>}
                     <span className="block text-xs text-muted-foreground">{!r.group && `${done} closed · `}{r.left} open</span>

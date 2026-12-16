@@ -206,10 +206,10 @@ export function Square({ row, wave }: { row: Row; wave: number }) {
   return (
     <li className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-start gap-x-1.5 text-xs leading-4">
       <Mark kind={kind} className="mt-1.5" />
-      <IssueLink row={row} className="inline-flex min-h-7 items-start rounded-sm py-1.5 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11">#{row.number}</IssueLink>
+      <IssueLink row={row} className="inline-flex scroll-my-24 sm:scroll-my-14 min-h-7 items-start rounded-sm py-1.5 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11">#{row.number}</IssueLink>
       <Pop narrow label={`About #${row.number}`} trigger={
         <button type="button" title={name} aria-label={`#${row.number} ${name}, ${KIND_LABEL[kind]}, wave ${wave}`}
-          className="group flex min-h-7 items-start rounded-sm py-1.5 text-left decoration-faint underline-offset-3 hover:underline data-[state=open]:underline pointer-coarse:min-h-11">
+          className="group flex scroll-my-24 sm:scroll-my-14 min-h-7 items-start rounded-sm py-1.5 text-left decoration-faint underline-offset-3 hover:underline data-[state=open]:underline pointer-coarse:min-h-11">
           <span className="line-clamp-2 [overflow-wrap:anywhere] group-focus-visible:line-clamp-none">{name}</span>
         </button>
       }><Explanation row={row} /></Pop>

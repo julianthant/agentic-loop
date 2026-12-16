@@ -1,0 +1,130 @@
+from tests.cli.cleanup_support import ClosedBranchCase
+
+
+class BranchProofTest(ClosedBranchCase):
+    def setUp(self):
+        super().setUp()
+        self.origin = self.root.parent / "remote"
+
+    def track(self, sha):
+        self.command("update-ref", "refs/remotes/origin/main", sha)
+
+    def record(self, head, *kinds):
+        with self.store() as store:
+            for kind in kinds:
+                store.record_owned(15, kind, "mac" if kind == "local_branch" else "", self.branch, head=head)
+
+    def kinds(self):
+        return {row.kind for row in self.owned()}
+
+    def test_bundles_a_recorded_local_branch_only_the_stale_base_contains(self):
+        head = self.leave_branch(commits=1, remote=False)
+        self.record(head, "local_branch")
+        self.track(head)
+        code, out, _ = self.cleanup()
+        self.assertEqual(code, 0)
+        self.assertIn(f"would bundle {self.branch} of #15", out)
+        self.assertNotIn("would remove", out)
+        present = []
+        with self.before("push", lambda: present.append((self.bundle.is_file(), self.local()))):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(present, [(True, head)])
+        self.assertIn(f"{head} refs/heads/{self.branch}", self.command("bundle", "list-heads", str(self.bundle)))
+        self.assertEqual((self.local(), self.owned()), ("", []))
+
+    def test_keeps_a_worktree_only_the_stale_base_contains(self):
+        self.commit("Unique", at=self.path)
+        self.listed()
+        self.track(self.command("rev-parse", "HEAD", at=self.path))
+        self.assert_kept("1 commit beyond origin/main")
+        self.own()
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0)
+        self.assertIn(f"#15 {self.branch}: unlanded (1 commit)", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertNotIn("terminal close", self.orca.verbs())
+
+    def test_keeps_recorded_resources_when_the_current_base_cannot_be_read(self):
+        self.own()
+        before = self.owned()
+        self.command("update-ref", "-d", "refs/heads/main", at=self.origin)
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn("keep owned resources for #15: cannot confirm origin/main", out)
+        self.assertEqual(self.owned(), before)
+        self.assertNotIn("terminal close", self.orca.verbs())
+
+    def fork_from_the_later_base(self):
+        first = self.command("rev-parse", "main~1")
+        self.command("merge", "--ff-only", "main", at=self.path)
+        return first, self.leave_branch(commits=1)
+
+    def rewind(self, sha):
+        self.command("update-ref", "refs/heads/main", sha, at=self.origin)
+
+    def test_never_reuses_a_bundle_whose_prerequisites_left_the_base(self):
+        first, head = self.fork_from_the_later_base()
+        self.command("config", "receive.denyDeletes", "true", at=self.origin)
+        self.assertEqual(self.cleanup("--act")[0], 1)
+        self.assertTrue(self.bundle.is_file())
+        self.command("config", "receive.denyDeletes", "false", at=self.origin)
+        self.rewind(first)
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertIn("branch-2.bundle and deleted it (2 unique commits)", out)
+        fresh = self.root.parent / "fresh"
+        fresh.mkdir()
+        self.command("init", "-b", "main", at=fresh)
+        self.command("fetch", str(self.origin), "refs/heads/main", at=fresh)
+        self.assertEqual(self.command("rev-parse", "FETCH_HEAD", at=fresh), first)
+        self.command("fetch", str(self.bundle.with_name("branch-2.bundle")),
+                     f"refs/heads/{self.branch}:refs/heads/restored", at=fresh)
+        self.assertEqual(self.command("rev-parse", "restored", at=fresh), head)
+
+    def test_keeps_the_branch_when_the_base_rewinds_while_the_bundle_is_written(self):
+        first, head = self.fork_from_the_later_base()
+        with self.before("bundle", lambda: self.rewind(first)):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn("origin/main was rewound during cleanup", out)
+        self.assertEqual((self.local(), self.remote()), (head, head))
+
+    def publish(self):
+        self.command("push", str(self.origin), f"{self.head}:refs/heads/{self.branch}")
+        self.record(None, "remote_branch")
+
+    def restore(self):
+        self.command("update-ref", f"refs/heads/{self.branch}", self.head)
+        self.record(None, "local_branch")
+
+    def test_keeps_everything_when_the_other_head_appears_while_the_bundle_is_written(self):
+        self.head = self.leave_branch(commits=1, remote=False)
+        self.record(self.head, "local_branch")
+        with self.before("bundle", self.publish):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn("the branch moved during cleanup", out)
+        self.assertEqual((self.local(), self.remote()), (self.head, self.head))
+        self.assertEqual(self.kinds(), {"local_branch", "remote_branch"})
+
+    def test_keeps_the_row_of_a_remote_branch_that_appears_at_the_local_deletion(self):
+        self.head = self.leave_branch(commits=1, remote=False)
+        self.record(self.head, "local_branch")
+        with self.before("push", self.publish):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn(f"keep branch {self.branch} of #15: it appeared on GitHub during cleanup", out)
+        self.assertNotIn("deleted it", out)
+        self.assertEqual((self.local(), self.remote()), ("", self.head))
+        self.assertEqual(self.kinds(), {"remote_branch"})
+
+    def test_keeps_the_row_of_a_local_branch_that_appears_at_the_remote_deletion(self):
+        self.head = self.leave_branch(commits=1, local=False)
+        self.record(None, "remote_branch")
+        with self.before("push", self.restore, module="remote_branch"):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn(f"keep branch {self.branch} of #15: it appeared in the main checkout during cleanup", out)
+        self.assertEqual((self.local(), self.remote()), (self.head, ""))
+        self.assertEqual(self.kinds(), {"local_branch"})

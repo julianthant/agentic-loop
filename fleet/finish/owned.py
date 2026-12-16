@@ -1,5 +1,6 @@
 """Remove only resources recorded for a finished ticket."""
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -74,9 +75,26 @@ def unlanded(project, row, orcas, head):
     return int(count)
 
 
-def clean_abandoned(project, issue, heads, orcas, down, *, act):
-    with open_project(project.database) as store:
-        rows = store.owned(issue)
+def checkout_exists(orca, path):
+    if getattr(orca, "environment", None) in (None, "local"):
+        return os.path.lexists(path)
+    script = "import os, sys; print('present' if os.path.lexists(sys.argv[1]) else 'absent')"
+    code, output = orca.terminal_output(["python3", "-c", script, path], orca.timeout)
+    if code or output.strip() not in ("present", "absent"):
+        raise OrcaError(f"cannot check whether {path} exists")
+    return output.strip() == "present"
+
+
+def worktree_block(project, orca, row, listed):
+    if not listed:
+        return "it still exists but Orca no longer lists it" if checkout_exists(orca, row.identity) else None
+    code, changes = host_git(project, orca, row.host, "-C", row.identity, *STATUS)
+    if code:
+        return f"cannot read local changes: {changes}"
+    return "it has local changes" if changes.strip() else None
+
+
+def retained_work(project, issue, rows, heads, orcas):
     retained = {}
     for row in rows:
         if row.kind not in ("worktree", "local_branch", "remote_branch"):
@@ -86,18 +104,22 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act):
             head = branch_head(project, row, orcas, heads)
             if head is not None and (count := unlanded(project, row, orcas, head)):
                 retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
-            elif head is not None and row.kind == "worktree":
-                code, changes = host_git(project, orcas[row.host], row.host, "-C", row.identity, *STATUS)
-                if code or changes.strip():
-                    reason = f"cannot read local changes: {changes}" if code else "it has local changes"
-                    retained[row.identity, row.host] = (f"keep worktree {row.identity}: {reason}", True)
+            elif row.kind == "worktree" and (reason := worktree_block(project, orcas[row.host], row, head is not None)):
+                retained[row.identity, row.host] = (f"keep worktree {row.identity}: {reason}", True)
         except (GitHubError, OrcaError, OSError) as error:
             retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
-    if retained:
-        return list(retained.values())
+    return list(retained.values())
 
+
+def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
+    with open_project(project.database) as store:
+        rows = store.owned(issue)
+    if retained := retained_work(project, issue, rows, heads, orcas):
+        return retained
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []
+    if retained := guard() or retained_work(project, issue, rows, heads, orcas):
+        return retained
 
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity

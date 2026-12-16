@@ -24,6 +24,7 @@ from fleet.orca.adapter import TERMINAL_GONE
 from fleet.store import StoreError, open_project
 
 WAIT_SECONDS, POLL_SECONDS = 3600, 10
+LIST_WAIT_SECONDS, LIST_POLL_SECONDS = 60, 1
 BRANCH_LINE = re.compile(r"^[ \t]*branch:[ \t]*(\S.*)$", re.MULTILINE | re.IGNORECASE)
 sleep, clock = time.sleep, time.monotonic
 
@@ -72,7 +73,7 @@ def closed_project(args):
 
 
 def clean_closed(args, project, orca, listing):
-    results = []
+    results, find_owner = [], owner_finder(args)
     for worktree in listing.get("worktrees") or []:
         path, branch = worktree["path"], task_worktree(worktree, args.repo, project.base_branch)
         if branch is None or args.branch not in (None, branch):
@@ -81,7 +82,7 @@ def clean_closed(args, project, orca, listing):
             if claimed(project, path, branch) or (issue := closed_ticket(args.repo, branch)) is None:
                 continue
             with advisor_lock(args.repo, issue):
-                if reason := removal_block(project, orca, issue, path, branch):
+                if reason := removal_block(project, orca, issue, path, branch, find_owner):
                     results.append((f"keep {path}: {reason}", True))
                 else:
                     row = {"path": path, "branch": branch, "proven": True}
@@ -91,14 +92,20 @@ def clean_closed(args, project, orca, listing):
     return results
 
 
-def removal_block(project, orca, issue, path, branch):
+def removal_block(project, orca, issue, path, branch, find_owner):
+    if reason := current_block(project, orca, issue, path, branch):
+        return reason
+    if (owner := find_owner(issue, {branch})) is not None:
+        return f"#{owner} names {branch} and is open or has a live lease"
+    return current_block(project, orca, issue, path, branch)
+
+
+def current_block(project, orca, issue, path, branch):
     ticket = decision_issue(track, project.repository, issue)
     if ticket.get("state") != "closed" or ticket.get("leases") != [] or leased(project, issue):
         return f"#{issue} is open or has a live lease"
     if declared_branches(ticket) - {branch}:
         return f"#{issue} names another branch"
-    if (owner := other_owner(project.repository, issue, {branch})) is not None:
-        return f"#{owner} names {branch} and is open or has a live lease"
     if reason := claimed(project, path, branch):
         return reason
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
@@ -111,12 +118,37 @@ def declared_branches(ticket):
     return {branch_name(value) for value in BRANCH_LINE.findall(ticket.get("body") or "")}
 
 
-def other_owner(repo, issue, branches):
-    reply = api("issues", repo=repo)
-    if not isinstance(reply, dict) or reply.get("stale") or not isinstance(reply.get("data"), list):
-        raise TrackingError("issues are not available from tracking yet")
-    return next((row["number"] for row in reply["data"] if row["number"] != issue
-                 and (row.get("state") != "closed" or row.get("leases")) and declared_branches(row) & branches), None)
+def owner_finder(args):
+    return partial(other_owner, args.repo, None if args.act else clock())
+
+
+def other_owner(repo, since, issue, branches):
+    rows = {row["number"]: row for row in issues_since(repo, clock() if since is None else since)}
+    leases = api("leases", repo=repo)
+    if not isinstance(leases, list) or not all(isinstance(lease, dict) and lease.get("issue") for lease in leases):
+        raise TrackingError("tracking returned invalid leases")
+    live = {lease["issue"] for lease in leases}
+    for number in sorted(live - rows.keys()):
+        rows[number] = decision_issue(track, repo, number)
+    for number, row in rows.items():
+        if row.get("state") == "closed" and not row.get("leases") and number not in live:
+            continue
+        if number == issue or declared_branches(row) & branches:
+            return number
+    return None
+
+
+def issues_since(repo, since):
+    deadline = clock() + LIST_WAIT_SECONDS
+    while True:
+        asked, reply = clock(), api("issues", repo=repo)
+        if isinstance(reply, dict) and not reply.get("stale") and isinstance(reply.get("data"), list):
+            age, duration = reply.get("age_seconds"), reply.get("duration_seconds")
+            if age is not None and duration is not None and asked - age - duration >= since:
+                return reply["data"]
+        if clock() >= deadline:
+            raise TrackingError("tracking has no issue list read since this check")
+        sleep(LIST_POLL_SECONDS)
 
 
 def leased(project, issue):
@@ -212,7 +244,7 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     owned = {(row.issue, row.detail if row.kind == "worktree" else row.identity)
              for row in ledger if row.kind in ("worktree", "local_branch", "remote_branch")}
     in_use = branches_in_use(pulls)
-    results, states = [], {}
+    results, states, find_owner = [], {}, owner_finder(args)
     for issue in sorted({issue for issue, _ in owned}):
         branches = {branch for number, branch in owned if number == issue}
         if branches & in_use or args.branch is not None and args.branch not in branches:
@@ -224,17 +256,18 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                 if states[number].get("state") != "closed":
                     break
             else:
-                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act)
-                results.extend(unleased(project, issue, partial(clean_unshared, args.repo, issue, branches, clean)))
+                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act,
+                                guard=partial(shared_branch, find_owner, issue, branches))
+                results.extend(unleased(project, issue, clean))
         except TrackingError as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))
     return results
 
 
-def clean_unshared(repo, issue, branches, clean):
-    if (owner := other_owner(repo, issue, branches)) is not None:
-        return [(f"keep owned resources for #{issue}: #{owner} names its branch and is open or has a live lease", True)]
-    return clean()
+def shared_branch(find_owner, issue, branches):
+    if (owner := find_owner(issue, branches)) is None:
+        return []
+    return [(f"keep owned resources for #{issue}: #{owner} names its branch and is open or has a live lease", True)]
 
 
 def unleased(project, issue, clean):

@@ -55,12 +55,13 @@ Fleet lists and keeps a branch when its ticket has a live lease or a merged pull
 request, the branch has an open pull request, a worktree has it checked out,
 another open or leased ticket claims it, or another host records it. Otherwise it
 counts the commits on the local and remote heads that are outside the base branch
-on `origin`. With `--act` it writes a branch with such commits to
+as `origin` has it now, and keeps the branch when it cannot read that base. With `--act` it writes a branch with such commits to
 `roadmap/tickets/<n>/branch.bundle` in the main checkout, runs `git bundle verify`
 and checks that the bundle lists each of those heads. A bundle that already holds
 other heads is never replaced; the next one is `branch-2.bundle`. Fleet then
-repeats the ticket, lease, pull request and worktree checks, deletes the remote
-branch only at the head it read, and deletes the local branch. A failed step keeps
+repeats the claimant, ticket, lease, pull request and worktree checks, then deletes
+the remote and the local branch, each only at the head it read and the local one
+only while no worktree has it checked out. A failed step keeps
 what is left, is reported and makes the command exit 1; a rerun reuses the bundle.
 
 Restore a branch from the main checkout with
@@ -68,7 +69,7 @@ Restore a branch from the main checkout with
 A head that was only on GitHub is listed as `refs/remotes/origin/<branch>`;
 `git bundle list-heads <file>` shows the names.
 
-With `--act` Fleet forgets the ledger rows of a deleted branch, and rows whose
-remote branch, local branch and worktree are all confirmed absent, which clears
-the cleanup decision once no other record is left. An unreachable host or a failed
+With `--act` Fleet forgets the ledger rows of a deleted branch, and each row of the
+branch whose own remote branch, local branch or worktree is confirmed absent, even
+when it keeps the rest. The cleanup decision clears once no other record is left. An unreachable host or a failed
 lookup is not absence and keeps the rows.

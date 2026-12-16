@@ -8,7 +8,8 @@ from fleet.cli import cleanup
 from fleet.cli.track import TrackingError
 from fleet.finish import merged
 from fleet.finish.branches import (
-    branch_heads, bundle_path, checkouts, delete_branch, local_branches, save_bundle, unique_commits,
+    LOCAL, REMOTE, base_head, branch_heads, bundle_path, checkouts, delete_branch, local_branches, save_bundle,
+    unique_commits,
 )
 from fleet.finish.owned import checkout_exists, owned_branch
 from fleet.github.client import GitHubError
@@ -29,8 +30,7 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
         names = heads.keys() | local_branches(root).keys() | {owned_branch(row) for row in rows} - {None}
     except ERRORS as error:
         return [(f"keep task branches: {error}", True)]
-    landed = {(pull.get("head") or {}).get("ref") for pull in pulls.values() if merged(pull)}
-    proposed = open_branches(pulls)
+    landed, proposed = merged_branches(pulls), open_branches(pulls)
     find_owner, results = cleanup.owner_finder(args), []
     for branch in sorted(names):
         if (not branch.startswith("task/") or branch in project.protected or branch in landed
@@ -52,48 +52,68 @@ def clean_branch(project, issue, branch, find_owner, *, act):
     def keep(reason):
         return [(f"keep branch {branch} of #{issue}: {reason}", False)]
 
-    ticket, reason = branch_block(project, issue, branch)
+    ticket, reason = closed_unleased(project, issue)
     if reason:
         return keep(reason)
-    root, heads = project.root, branch_heads(project.root, branch)
+    root, recorded = project.root, any(owned_branch(row) == branch for row in ledger(project))
+    heads = branch_heads(root, branch)
+    settled = forget_absent(project, issue, branch, heads, act=act)
     if not heads:
-        return forget_rows(project, issue, branch, act=act)
-    if any(merged(pull) for pull in linked_pulls(ticket)):
-        return keep(f"#{issue} has a merged pull request")
-    ledgered = project if project.database.is_file() else None
-    if (owner := find_owner(issue, {branch}, ledgered, set())) is not None:
-        return keep(f"#{owner} claims it and is open or has a live lease")
-    total, unique = unique_commits(root, project.base_branch, heads)
+        return settled
+    if reason := branch_block(project, ticket, issue, branch, recorded) or claim(project, find_owner, issue, branch):
+        return settled + keep(reason)
+    base = base_head(root, project.base_branch)
+    total, unique = unique_commits(root, base, heads)
     count = f"({total} unique commit{'s' if total != 1 else ''})"
     if not act:
         if not unique:
-            return [(f"would delete {branch} of #{issue} {count}", False)]
+            return [*settled, (f"would delete {branch} of #{issue} {count}", False)]
         path = bundle_path(root, issue, unique)[0].relative_to(root)
-        return [(f"would bundle {branch} of #{issue} to {path} and delete it {count}", False)]
-    path = save_bundle(root, project.base_branch, issue, branch, unique).relative_to(root) if unique else None
-    _, reason = branch_block(project, issue, branch)
-    if reason:
-        return keep(reason)
+        return [*settled, (f"would bundle {branch} of #{issue} to {path} and delete it {count}", False)]
+    path = save_bundle(root, base, issue, branch, unique).relative_to(root) if unique else None
+    reason = claim(project, find_owner, issue, branch)
+    if not reason:
+        ticket, reason = closed_unleased(project, issue)
+    if reason := reason or branch_block(project, ticket, issue, branch, recorded):
+        return settled + keep(reason)
     delete_branch(root, branch, heads)
-    forget_rows(project, issue, branch, act=True)
+    forget_absent(project, issue, branch, {}, act=True)
     done = f"bundled {branch} of #{issue} to {path} and deleted it" if path else f"deleted {branch} of #{issue}"
-    return [(f"{done} {count}", False)]
+    return [*settled, (f"{done} {count}", False)]
 
 
-def branch_block(project, issue, branch):
+def closed_unleased(project, issue):
     ticket = cleanup.decision_issue(cleanup.track, project.repository, issue)
     if ticket.get("state") != "closed" or ticket.get("leases") != [] or cleanup.leased(project, issue):
         return ticket, f"#{issue} is open or has a live lease"
-    if (branch in open_branches(cleanup.sample("pulls", project.repository))
+    return ticket, None
+
+
+def claim(project, find_owner, issue, branch):
+    owner = find_owner(issue, {branch}, project if project.database.is_file() else None, set())
+    return None if owner is None else f"#{owner} claims it and is open or has a live lease"
+
+
+def branch_block(project, ticket, issue, branch, recorded):
+    pulls = cleanup.sample("pulls", project.repository)
+    if (branch in open_branches(pulls)
             or any((pull.get("state") or "").lower() == "open" for pull in linked_pulls(ticket))):
-        return ticket, "it has an open pull request"
+        return "it has an open pull request"
+    if branch in merged_branches(pulls):
+        return "it has a merged pull request"
+    if any(merged(pull) for pull in linked_pulls(ticket)):
+        return f"#{issue} has a merged pull request"
+    if not recorded and cleanup.declared_branches(ticket) - {branch}:
+        return f"#{issue} names another branch"
     rows = [row for row in ledger(project) if owned_branch(row) == branch]
-    if not rows and cleanup.declared_branches(ticket) - {branch}:
-        return ticket, f"#{issue} names another branch"
     if path := checkout_path(project, branch, rows):
-        return ticket, f"it is checked out at {path}"
+        return f"it is checked out at {path}"
     hosts = sorted({row.host for row in rows if row.kind != "remote_branch" and row.host != project.host})
-    return ticket, f"host {hosts[0]} records it" if hosts else None
+    return f"host {hosts[0]} records it" if hosts else None
+
+
+def merged_branches(pulls):
+    return {(pull.get("head") or {}).get("ref") for pull in pulls.values() if merged(pull)}
 
 
 def open_branches(pulls):
@@ -112,10 +132,17 @@ def ledger(project):
         return store.owned()
 
 
-def forget_rows(project, issue, branch, *, act):
+def forget_absent(project, issue, branch, heads, *, act):
+    def gone(row):
+        if row.kind == "remote_branch":
+            return REMOTE + branch not in heads
+        if row.host != project.host:
+            return False
+        return not present(row.identity) if row.kind == "worktree" else LOCAL + branch not in heads
+
     results = []
     for row in ledger(project):
-        if row.issue != issue or owned_branch(row) != branch:
+        if row.issue != issue or owned_branch(row) != branch or not gone(row):
             continue
         if act:
             with open_project(project.database) as store:

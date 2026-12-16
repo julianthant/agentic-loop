@@ -10,6 +10,8 @@ from fleet.github.checkout import GitTimeout, ensure_commit
 from fleet.github.client import GitHubError
 
 LOCAL, REMOTE = "refs/heads/", "refs/remotes/origin/"
+RECEIVE = ("git -c receive.denyDeletes=false -c receive.denyDeleteCurrent=refuse -c receive.denyCurrentBranch=refuse "
+           "-c receive.autogc=false -c core.hooksPath=/dev/null receive-pack")
 
 
 def checked_git(root, failure, *args):
@@ -41,17 +43,30 @@ def branch_heads(root, branch):
     return {ref: sha for ref, sha in heads.items() if sha}
 
 
+def fetch_commit(root, sha):
+    try:
+        if not ensure_commit(root, sha):
+            raise GitHubError(f"cannot fetch {sha[:10]} for the unique commit count")
+    except GitTimeout as error:
+        raise GitHubError(f"fetching {sha[:10]} timed out") from error
+
+
+def base_head(root, base):
+    """The base commit on origin now; a tracking ref can still hold commits a rewind removed."""
+    sha = remote_head(root, base)
+    if sha is None:
+        raise GitHubError(f"cannot confirm origin/{base}")
+    fetch_commit(root, sha)
+    return sha
+
+
 def unique_commits(root, base, heads):
     def count(*shas):
-        return int(checked_git(root, f"cannot count commits outside origin/{base}", "rev-list", "--count", *shas,
-                               f"^{REMOTE}{base}", "--"))
+        return int(checked_git(root, "cannot count commits outside the base", "rev-list", "--count", *shas,
+                               f"^{base}", "--"))
 
     for sha in heads.values():
-        try:
-            if not ensure_commit(root, sha):
-                raise GitHubError(f"cannot fetch {sha[:10]} for the unique commit count")
-        except GitTimeout as error:
-            raise GitHubError(f"fetching {sha[:10]} timed out") from error
+        fetch_commit(root, sha)
     return count(*heads.values()), {ref: sha for ref, sha in heads.items() if count(sha)}
 
 
@@ -89,7 +104,7 @@ def save_bundle(root, base, issue, branch, heads):
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.partial")
     try:
-        checked_git(root, "cannot write the bundle", "bundle", "create", str(partial), *heads, f"^{REMOTE}{base}")
+        checked_git(root, "cannot write the bundle", "bundle", "create", str(partial), *heads, f"^{base}")
         verify_bundle(root, partial, heads)
         partial.replace(path)
     finally:
@@ -98,15 +113,11 @@ def save_bundle(root, base, issue, branch, heads):
 
 
 def delete_branch(root, branch, heads):
-    local = heads.get(LOCAL + branch)
-
-    def unmoved():
-        if local_branches(root, branch).get(branch) != local:
-            raise GitHubError("the local branch moved during cleanup")
-
-    unmoved()
+    local, ref = heads.get(LOCAL + branch), LOCAL + branch
+    if local_branches(root, branch).get(branch) != local:
+        raise GitHubError("the local branch moved during cleanup")
     if sha := heads.get(REMOTE + branch):
         delete_remote(root, branch, branch, sha)
     if local:
-        unmoved()
-        checked_git(root, "local branch cleanup failed", "branch", "-D", "--", branch)
+        checked_git(root, "local branch cleanup failed", "push", "--recurse-submodules=no", f"--receive-pack={RECEIVE}",
+                    f"--force-with-lease={ref}:{local}", str(root), f":{ref}")

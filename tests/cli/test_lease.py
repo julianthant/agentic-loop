@@ -212,6 +212,44 @@ class LeaseCommandTest(unittest.TestCase):
         lease = self.store.list_leases()[0]
         self.assertEqual((lease.harness["model"], lease.harness["model_session_id"]), ("gpt-sol", "lead-session"))
 
+    def test_background_tools_keep_worker_live_without_finishing_lead_calls(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        now = 1000
+
+        def hook(name, call=None, **extra):
+            payload = {"hook_event_name": name, "tool_use_id": call, "session_id": "lead", "model": "lead-model"} | extra
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    patch("fleet.cli.lease.open_project", lambda path: open_project(path, clock=lambda: now)):
+                self.assertEqual(main(["lease", "hook"]), 0)
+            return self.store.list_leases()[0]
+
+        for nested in ({"agent_id": "child"}, {"session_id": "other"}):
+            with self.subTest(nested=nested):
+                hook("UserPromptSubmit")
+                hook("PreToolUse", "agent")
+                hook("PostToolUse", "agent")
+                hook("Stop")
+                self.store.mark_prompted(42, "coder")
+                for minute in range(24):
+                    now += 60
+                    for name in ("PreToolUse", "PostToolUse"):
+                        lease = hook(name, f"bash-{minute}", model="child-model", **nested)
+                        self.assertEqual(lease.harness["turn"]["tools"], {})
+                        self.assertEqual((lease.updated_at, lease.prompted_at), (now, None))
+                        self.assertEqual((lease.harness["turn"]["phase"], lease.harness["turn"]["at"]),
+                                         ("generating", now))
+                        self.assertIsNone(liveness_action(lease, now, 600, 900))
+                call = f"lead-{now}"
+                hook("PreToolUse", call)
+                now += 121
+                hook("PostToolUseFailure", call, model="child-model", **nested)
+                lease = hook("Stop", **nested)
+                self.assertEqual((lease.harness["model_session_id"], lease.harness["model"]), ("lead", "lead-model"))
+                self.assertEqual(lease.harness["turn"]["tools"], {call: now - 1})
+                self.assertEqual(liveness_action(lease, now, 600, 900), "interrupt")
+                hook("PostToolUse", call)
+
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()
         with patch("fleet.cli.track.urlopen") as open_url:

@@ -15,6 +15,7 @@ from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
 from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
+from .attention import attention, question_sample
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
@@ -33,13 +34,6 @@ def wait_fields(row):
     reason = PROSE_REF.sub(" ", (row.blocked or "").replace("`", " "))
     return {"waits_on": [{"repository": repository, "number": number} for repository, number in sorted(refs)],
             "needs_person": bool(PERSON_WAIT.match(reason))}
-
-
-def question_text(decision, now):
-    if decision is None:
-        return None
-    overdue = overdue_question(decision, now)
-    return f"{overdue}. {decision.body}" if overdue else decision.body
 
 
 class APIError(Exception):
@@ -110,24 +104,12 @@ class Tracking:
                     | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")} | wait_fields(row)
                     for number, row in store.ticket_rounds(repo).items()}
 
-    def waiting(self, repo):
-        try:
-            mail = {} if self.decisions is None else {row.message_id: row for row in self.decisions.list_decisions()}
-        except AccountsStoreError:
-            mail = {}
+    def questions(self, repo):
         with open_project(self.project(repo).database) as store:
-            held = store.question_holds()
-            asked = {}
-            for lease in store.list_leases():
-                asked.setdefault(lease.issue, set()).update(store.question_ids(lease)[1])
-        waiting, now = {}, time()
-        for number in held.keys() | asked.keys():
-            questions = [{"id": question, "text": question_text(mail.get(question), now)}
-                         for question in sorted(asked.get(number, ()))
-                         if question not in mail or mail[question].answer is None]
-            if questions or number in held:
-                waiting[number] = {"questions": questions, "question_hold": number in held}
-        return waiting
+            return question_sample(store, self.decisions, time())
+
+    def waiting(self, repo):
+        return self.questions(repo)[0]
 
     def issue(self, repo, number, *, comments=True, fresh=False, caller="issues", deadline=None):
         self.project(repo)
@@ -166,15 +148,16 @@ class Tracking:
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number),
                 fresh=fresh, deadline=deadline)["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
+        waiting, questions = self.questions(repo)
         data = issue_row(self.cards, repo, number, row, details, leases, sources["pulls"]["data"] or {},
                          contracts(self.poller, self.projects, repo, audited),
-                         round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
+                         round_state=self.rounds(repo).get(number), waiting=waiting.get(number),
                          tracked=tracked)
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
             data["comments"] = discussion
-        return sample | {"data": data}
+        return sample | {"data": attention(data, repo, questions[number])}
 
     def lookup_issue(self, repo, field, value):
         self.project(repo)
@@ -266,11 +249,12 @@ class Tracking:
         leases = {}
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
-        rounds, waiting = self.rounds(repo), self.waiting(repo)
+        rounds = self.rounds(repo)
+        waiting, questions = self.questions(repo)
         contract = contracts(self.poller, self.projects, repo, sources, whole=True)
         return sample | {"data": [
-            issue_row(self.cards, repo, number, row, details.get(number, {}), leases.get(number, []), pulls, contract,
-                      round_state=rounds.get(number), waiting=waiting.get(number))
+            attention(issue_row(self.cards, repo, number, row, details.get(number, {}), leases.get(number, []), pulls, contract,
+                      round_state=rounds.get(number), waiting=waiting.get(number)), repo, questions[number])
             | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}

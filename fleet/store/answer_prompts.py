@@ -57,6 +57,13 @@ def migrate_wakes(db):
 
 
 class AnswerPrompts:
+    def attention_holds(self):
+        return [dict(row) for row in self._connection.execute("""
+            SELECT h.*, c.id IS NOT NULL AS closed, l.dispatch IS NOT NULL AS current_owner
+            FROM hold_owners h LEFT JOIN closed_questions c ON c.id = h.question
+            LEFT JOIN leases l USING (issue, role, dispatch)
+        """)]
+
     def note_step(self, issue, role, dispatch, terminal, text):
         step = {"id": uuid4().hex, "text": text, "at": self._clock()}
         with self._transaction():

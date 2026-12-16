@@ -31,7 +31,7 @@ class RoundPlanTest(LoopCase):
     def test_each_stored_state_has_an_action_a_named_wait_or_an_idle_flag(self):
         expected = {
             "coding": "idle", "ci_pending": "task CI", "ci_failed": "ci_retry", "ci_green": "review",
-            "reviewing": "idle", "fix": "fix_round", "push": "landing", "landing": "landing",
+            "reviewing": "review", "fix": "fix_round", "push": "landing", "landing": "landing",
             "landing_retry": "landing_retry", "landing_check": "landing",
         }
         check = re.search(r"CHECK \(state IN \(([^)]+)\)\)", TICKETS_SCHEMA)[1]
@@ -67,10 +67,10 @@ def run(sha=SHA, branch=BRANCH, conclusion="failure", number=101, **fields):
 class RoundPoller(FakePoller):
     branch = BRANCH
 
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         return row(number, status="In Progress", body=f"Branch: `{self.branch}`"), {"cards": []}
 
-    def commit_runs(self, repository, sha, deadline):
+    def commit_runs(self, repository, sha, deadline, *, resume=False, refresh=False):
         return {"data": {101: run(sha)}, "stale": False, "error": None}
 
 
@@ -90,10 +90,12 @@ class RoundCase(LoopCase):
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
         self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
+        self.enterContext(patch("fleet.cli.done.net_change_problem", return_value=None))
         no_pulls = {"repository": {"pullRequests": {"nodes": []}}}
         self.enterContext(patch("fleet.github.client.GitHub.graphql", return_value=no_pulls))
         self.poller = RoundPoller()
-        server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, self.poller))
+        api_state = Tracking({REPO: TrackedProject(self.project.database)}, self.poller, accounts_database=self.accounts.path)
+        server = make_server(("127.0.0.1", 0), api_state)
         self.addCleanup(server.server_close)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
@@ -145,10 +147,10 @@ class RoundCase(LoopCase):
         env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder", "FLEET_API_URL": self.url,
                "FLEET_PROJECT": str(self.project.root), "FLEET_DISPATCH_ID": dispatch,
                "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
-        output = io.StringIO()
         with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
-              patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
-              redirect_stdout(output), redirect_stderr(output)):
+              patch("fleet.loop.run.blocked.load_machine", return_value=self.loop.machine),
+              patch("fleet.orca.Orca.call", side_effect=lambda *args: self.orcas["mac"].close_terminal(args[3])),
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             try:
                 code = main(["done", *args])
             except SystemExit as error:
@@ -220,7 +222,7 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 1)
         self.assertEqual(self.leases()[0].session, lease.session)
         self.assertEqual(self.tracking.rows[0]["card"], {
-            "status": {"name": "In Progress"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
+            "status": {"name": "Active"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
         })
 
     def test_closed_ticket_discards_its_unleased_round(self):
@@ -342,6 +344,9 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 2)
 
         issue["comments"].append(comment(reset, settled_at + 5))
+        with patch.object(self.tracking, "fresh_issue", return_value=issue | {"comments": []}):
+            self.check()
+            self.assertEqual(self.ticket().ci_rounds, 3)
         self.check()
         resumed = self.check()
         self.assertEqual([action["attempt"] for action in resumed["actions"] if action["kind"] == "ci_retry"], [0])

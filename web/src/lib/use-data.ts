@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
+import { actionToast, readReply, unreachable, type ActionToast, type Reply } from './action.ts'
 import { readRunner } from './health.ts'
 import { apply, emptyStore, type Store } from './model.ts'
-import type { ProjectInfo } from './panels.ts'
+import { sampleMeta, type ProjectInfo, type SampleMeta } from './panels.ts'
+import type { LiveLease } from './roadmap.ts'
 import { openStream, type Source } from './stream.ts'
 
 export type Feed = {
-  projects: string[]; info: Record<string, ProjectInfo>; store: Store; live: boolean
-  error: string | null; errors: Record<string, string>
+  projects: string[]; info: Record<string, ProjectInfo>; store: Store; leases: Record<string, LiveLease[]>; live: boolean
+  error: string | null; errors: Record<string, string>; samples: Record<string, Record<string, SampleMeta>>
   check: (kind: 'loop') => Promise<void>
+  toast: ActionToast | null; dismissToast: () => void
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -19,20 +22,23 @@ const get = async (path: string) => {
 const sampleData = (body: unknown) => (body as { data?: unknown }).data
 
 export function useFeed(): Feed {
-  const [feed, setFeed] = useState<Omit<Feed, 'check'>>({ projects: [], info: {}, store: emptyStore, live: false, error: null, errors: {} })
+  const [feed, setFeed] = useState<Omit<Feed, 'check' | 'toast' | 'dismissToast'>>({ projects: [], info: {}, store: emptyStore, leases: {}, live: false, error: null, errors: {}, samples: {} })
   useEffect(() => {
     let closed = false
     const patch = (name: string, repo: string | null, data: unknown, number?: number) =>
       setFeed((last) => {
         const key = name.replace('_check', '')
         const { [key]: _, ...errors } = last.errors
+        if (name === 'leases') return repo && Array.isArray(data) ? { ...last, errors, leases: { ...last.leases, [repo]: data as LiveLease[] } } : last
         return { ...last, errors, store: apply(last.store, name, repo, data, number) }
       })
     const fail = (key: string, e: unknown) => !closed && setFeed((last) => ({ ...last, errors: { ...last.errors, [key]: message(e) } }))
     const read = async (key: string, path: string, name: string, repo: string | null, sample: boolean) => {
       try {
         const body = await get(path)
-        if (!closed) patch(name, repo, sample ? sampleData(body) : body)
+        if (closed) return
+        patch(name, repo, sample ? sampleData(body) : body)
+        if (sample && repo) setFeed((last) => ({ ...last, samples: { ...last.samples, [repo]: { ...last.samples[repo], [name]: sampleMeta(body) } } }))
       } catch (e) {
         fail(key, e)
       }
@@ -57,8 +63,9 @@ export function useFeed(): Feed {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
           jobs.push(read('custody', `custody?repo=${q}`, 'custody', repo, false))
+          jobs.push(read('leases', `leases?repo=${q}`, 'leases', repo, false))
+          jobs.push(read('outcomes', `outcomes?repo=${q}`, 'outcomes', repo, false))
           jobs.push(runner(repo))
-          jobs.push(read('events', `events?repo=${q}&limit=100`, 'events', repo, false))
         }
         await Promise.all(jobs)
       } catch (e) {
@@ -67,11 +74,12 @@ export function useFeed(): Feed {
     }
     const poll = setInterval(() => repos.forEach((repo) => {
       void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)
+      void read('outcomes', `outcomes?repo=${encodeURIComponent(repo)}`, 'outcomes', repo, false)
       void runner(repo)
     }), 30_000)
     const stopStream = openStream({
       create: () => new EventSource('/api/events') as unknown as Source,
-      names: ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'event'],
+      names: ['issues', 'milestones', 'card', 'runs', 'leases', 'loop', 'accounts', 'loop_check', 'status'],
       onLive: (live) => setFeed((last) => ({ ...last, live })),
       onReset: () => void load(),
       onReopen: () => void load(),
@@ -86,18 +94,29 @@ export function useFeed(): Feed {
       stopStream()
     }
   }, [])
+  const [toast, setToast] = useState<ActionToast | null>(null)
+  const dismissToast = useCallback(() => setToast((last) => actionToast(last, { type: 'dismissed' })), [])
   const check = useCallback(async (kind: 'loop') => {
+    const path = `${kind}/check`
+    let reply: Reply
     try {
-      const reply = await fetch(`/api/${kind}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      const body = (await reply.json()) as { error?: string }
-      if (!reply.ok) throw new Error(body.error ?? `${kind}/check answered ${reply.status}`)
-      setFeed((last) => {
-        const { [kind]: _, ...errors } = last.errors
-        return { ...last, errors, store: apply(last.store, kind, null, body) }
-      })
+      const answer = await fetch(`/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      reply = readReply(path, answer.status, answer.headers.get('content-type') ?? '', await answer.text())
     } catch (e) {
-      setFeed((last) => ({ ...last, errors: { ...last.errors, [kind]: message(e) } }))
+      reply = { ok: false, failure: unreachable(path, e) }
     }
+    if (!reply.ok) {
+      const { failure } = reply
+      console.warn(failure.detail)
+      setToast((last) => actionToast(last, { type: 'failed', failure, at: Date.now() }))
+      return
+    }
+    const { body } = reply
+    setToast((last) => actionToast(last, { type: 'succeeded' }))
+    setFeed((last) => {
+      const { [kind]: _, ...errors } = last.errors
+      return { ...last, errors, store: apply(last.store, kind, null, body) }
+    })
   }, [])
-  return { ...feed, check }
+  return { ...feed, check, toast, dismissToast }
 }

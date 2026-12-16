@@ -32,8 +32,9 @@ def render(serve_arguments, *, environ, log):
     fills = {"@FLEET@": [str(ROOT / "bin" / "fleet")], "@SERVE_ARGUMENTS@": serve_arguments}
     plist["ProgramArguments"] = [value for item in plist["ProgramArguments"] for value in fills.get(item, [item])]
     plist["EnvironmentVariables"]["PATH"] = environ.get("PATH", "/usr/bin:/bin")
-    if environ.get("FLEET_API_TOKEN"):  # a non-loopback bind refuses to start without it
-        plist["EnvironmentVariables"]["FLEET_API_TOKEN"] = environ["FLEET_API_TOKEN"]
+    for key in ("FLEET_API_TOKEN", "FLEET_OPERATOR_TOKEN_SHA256"):
+        if environ.get(key):
+            plist["EnvironmentVariables"][key] = environ[key]
     plist["StandardOutPath"] = plist["StandardErrorPath"] = str(log)
     return plist
 

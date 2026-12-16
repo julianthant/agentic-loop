@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import HEAD, REPO, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
+from tests.config import write_workflows
 
 
 class CleanupCommandTest(unittest.TestCase):
@@ -88,6 +89,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         remote = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.database.parent.mkdir()
+        write_workflows(self.root, "ci.yml")
         (self.root / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\n'
             'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'
@@ -230,66 +232,21 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
         self.assertNotIn("worktree rm", self.orca.verbs())
 
-
-class ClosedWithoutPullCleanupTest(unittest.TestCase):
-    path = "/checkouts/project-wt/ux"
-    branch = "task/dashboard/ux-audit"
-
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (self.root / "fleet.toml").write_text(
-            f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\n'
-            'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'
-            'production_branch = "main"\n[hosts.mac]\ncheckout = "."\n', encoding="utf-8")
-
-    def run_cleanup(self, *, state="closed", head=HEAD, heads=None, leased=False, refuse_rm=None, args=("--act",)):
-        tracking = FakeTracking(state=state, heads=heads if heads is not None else {"main": HEAD})
-        tracking.titles = {15: "dashboard / ux-audit: audit the dashboard"}
-        tracking.lease = leased
-        orca = FakeOrcaCli([worktree("/checkouts/project", "main", HEAD, main=True),
-                            worktree(self.path, self.branch, head)], refuse_rm=refuse_rm)
-        code, out, _ = invoke("cleanup", tracking, orca, "--project", str(self.root), *args)
-        return code, out, orca
-
-    def test_removes_a_clean_worktree_with_no_unique_commits_of_a_closed_ticket(self):
-        code, out, orca = self.run_cleanup()
-        self.assertEqual(code, 0)
-        self.assertIn(f"removed {self.path} and branch {self.branch}", out)
-        self.assertEqual(orca.worktrees[0]["path"], "/checkouts/project")
-        self.assertEqual(len(orca.worktrees), 1)
-
-    def test_closes_the_terminals_of_the_worktree_before_removing_it(self):
-        tracking = FakeTracking(state="closed", heads={"main": HEAD})
-        tracking.titles = {15: "dashboard / ux-audit: audit the dashboard"}
-        tracking.lease = False
-        orca = FakeOrcaCli([worktree(self.path, self.branch, HEAD)])
-        orca.terminals = [{"handle": "pane-one"}]
-        code, _, _ = invoke("cleanup", tracking, orca, "--project", str(self.root), "--act")
-        self.assertEqual(code, 0)
-        self.assertEqual(orca.verbs()[-3:], ["terminal list", "terminal close", "worktree rm"])
-
-    def test_lists_without_removing_when_not_acting(self):
-        code, out, orca = self.run_cleanup(args=())
-        self.assertEqual((code, out), (0, f"would remove {self.path} and branch {self.branch}\n"))
-        self.assertNotIn("worktree rm", orca.verbs())
-
-    def test_keeps_and_lists_a_worktree_with_unique_commits(self):
-        code, out, orca = self.run_cleanup(head="c" * 40)
-        self.assertEqual(code, 1)
-        self.assertIn(f"keep {self.path}", out)
-        self.assertNotIn("worktree rm", orca.verbs())
-
-    def test_keeps_a_worktree_with_local_changes(self):
-        code, out, _ = self.run_cleanup(refuse_rm="contains modified or untracked files")
-        self.assertEqual(code, 1)
-        self.assertIn("contains modified or untracked files", out)
-
-    def test_leaves_the_worktree_of_an_open_ticket(self):
-        code, out, orca = self.run_cleanup(state="open")
-        self.assertEqual((code, out), (0, ""))
-        self.assertNotIn("worktree rm", orca.verbs())
-
-    def test_leaves_the_worktree_of_a_ticket_with_a_live_lease(self):
-        code, out, orca = self.run_cleanup(leased=True)
-        self.assertEqual((code, out), (0, ""))
-        self.assertNotIn("worktree rm", orca.verbs())
+    def test_not_planned_lists_the_unlanded_count_and_preserves_even_a_published_head(self):
+        self.abandon()
+        self.command("switch", self.branch)
+        for _ in range(2):
+            self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                         "commit", "--allow-empty", "-m", "Unlanded")
+        head = self.command("rev-parse", "HEAD")
+        self.command("switch", "main")
+        self.tracking.heads[self.branch] = head
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        with patch("fleet.cli.cleanup.decision_issue", return_value={"state": "closed", "state_reason": "not_planned"}):
+            for args in ((), ("--act",)):
+                code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"#15 {self.branch}: unlanded (2 commits)", out)
+                self.assertNotIn("would remove", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), head)

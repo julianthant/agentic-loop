@@ -13,10 +13,13 @@ from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
-from fleet.loop.run.custody import fence, replacement_lock, stop_confirmed
+from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
+from fleet.loop.run.restart import clear_replacement_decisions, report_replacement, seat_refused
 from fleet.loop.run.seating import seatable
+from fleet.loop.run.worktree_drift import held_worktree
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import custody, open_project, record_session_base
+from fleet.store import custody, open_project, record_session_base, seats
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.events import by_hand
 
@@ -89,41 +92,56 @@ def transfer(c, info, number, role, dispatch, handoff):
     old = lease.session
     request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
     fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch
-    seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
+    try:
+        seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
+    except Waiting as error:
+        seat_refused(c.accounts, lease, error)
+        raise
     run = require_run(c.accounts)
-    worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
-                                        base=c.project.base_branch)
     orca = c.orca(seat.host)
+    worktree = held_worktree(orca, c.accounts, c.project.repository, repo=c.project.hosts[seat.host],
+                             branch=info.branch, base=c.project.base_branch, issue=number)
     launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))
-    def successor(fenced):
-        if role != "coder":
-            return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
-        return launch_with_base(orca, c.accounts, c.machine, seat, **launch,
-                                replacement_locked=True,
-                                prepare=lambda: worktree_head(orca, worktree) if fenced() else None)
 
     same_host = fenceable and seat.host == old.host
-    with open_project(c.project.database) as store:
+
+    def stop_old():
+        return same_host and fence(orca, c.accounts, c.machine["accounts"], c.project.database, lease, request)
+
+    def successor():
+        if role != "coder":
+            return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
+        return launch_with_base(orca, c.accounts, c.machine, seat, **launch, replacement_locked=True,
+                                prepare=lambda: worktree_head(orca, worktree) if stop_old() else None)
+
+    with (report_replacement(c.accounts, c.project.database, lease, request),
+          open_project(c.project.database) as store):
         with custody.preserve_handoff(store, number, old) if role == "coder" else nullcontext():
             try:
-                session, base = successor(lambda: same_host and fence(orca, c.accounts, old))
-                stopped_first = False
+                session, base = successor()
             except AccountHeld as error:
-                stopped_first = same_host and seat.account == old.account and seat_full(error) and fence(orca, c.accounts, old)
-                if not stopped_first:
+                if role == "coder" or not same_host or seat.account != old.account or not seat_full(error):
                     raise
-                session, base = successor(lambda: True)
+                if store.reserve_replacement(number, role, request) != old.dispatch or not stop_old():
+                    store.cancel_replacement(request)
+                    raise
+                session, base = successor()
+            if old.dispatch != session.dispatch:
+                c.accounts.reservations(seats.predecessor, c.project.database, lease, request, time())
             store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
                                   same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
                                   log=by_hand("handed_off", f"from {old.route} on {old.account}"))
             store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
             record_session_base(store, number, session.dispatch, base)
-    if role == "coder":
-        c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    if old.dispatch != session.dispatch and not stopped_first:
-        stop_confirmed(c.orca(old.host), c.accounts, old.dispatch, old.terminal)
+    try:
+        if role == "coder":
+            clear_replacement_decisions(c.accounts, lease)
+            c.tracking.write_card(c.project.repository, number, "agent", session.route)
+    finally:
+        if old.dispatch != session.dispatch:
+            retire_predecessor(c.orca(old.host), c.accounts, c.machine["accounts"], c.project.database, lease, request)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 
@@ -166,5 +184,5 @@ def orchestrator(c, path, old_terminal):
     handle = orca.open_terminal(worktree=c.project.hosts[c.host], title="orchestrator",
                                 command=shlex.join([agent, *flags[agent], prompt]))
     register(c.accounts, handle)
-    orca.call("terminal", "close", "--terminal", old_terminal, "--tab")
+    guarded_close(orca, old_terminal, action="tab", accounts=c.accounts)
     return {"role": "orchestrator", "route": c.machine["roles"]["orchestrator"], "terminal": handle}

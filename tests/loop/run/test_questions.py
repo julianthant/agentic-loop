@@ -231,13 +231,14 @@ class QuestionTest(LoopCase):
 
         def send():
             asking.set()
-            return ask.run(Namespace(sender=queued.session.terminal, issue=None, question=["Merge?"]))
+            return ask.run(Namespace(sender=queued.session.terminal, issue=queued.issue, question=["Merge?"]))
 
         def ask_orca(*_):
             sent.set()
             return {"messageId": "msg_q"}
 
-        env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": queued.session.dispatch}
+        env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": queued.session.dispatch,
+               "FLEET_ROLE": queued.role, "ORCA_TERMINAL_HANDLE": queued.session.terminal}
         with (patch.dict("os.environ", env), patch("pathlib.Path.home", return_value=self.dir),
               patch("fleet.cli.ask.Orca", return_value=SimpleNamespace(ask=ask_orca)),
               ThreadPoolExecutor(2) as executor):

@@ -6,6 +6,7 @@ from functools import cached_property
 from fleet.config.machine import load_machine
 
 from . import events
+from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
 from .columns import known
 from .conflicts import ConflictRounds
@@ -33,7 +34,7 @@ CREATE_LEASES = """CREATE TABLE leases (
 MANAGED_HARNESS = '{"managed":true}'
 
 
-class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
+class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
@@ -146,8 +147,10 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
             tools.pop(event["id"])
         else:
             tools = {}
+        if role == "coder":
+            self._connection.execute("UPDATE answer_wakes SET active = 0 WHERE issue = ? AND state != 'pending'", (issue,))
         turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
-        if tools and "interrupted_at" in previous and kind != "tool-start":
+        if tools and "interrupted_at" in previous:
             turn["interrupted_at"] = previous["interrupted_at"]
         if "model" in event and (harness.get("model_session_id") in (None, event["session_id"])):
             lease_model = row["route"].partition("/")[2].partition("/")[0]
@@ -167,15 +170,15 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                           " AND COALESCE(json_extract(harness, '$.observed_at'), 0) <= ?", (observation["observed_at"],))
 
     def mark_interrupted(self, lease):
-        self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', json(?))", (json.dumps(self._clock()),),
-                          " AND json_extract(harness, '$.turn') = json(?)",
-                          (json.dumps(lease.harness["turn"]),))
+        return self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', json(?))",
+                                 (json.dumps(self._clock()),), " AND json_extract(harness, '$.turn') = json(?)",
+                                 (json.dumps(lease.harness["turn"]),))
 
     def _owned_write(self, lease, assignment, values, condition="", checks=()):
         with self._transaction():
-            self._connection.execute(
+            return self._connection.execute(
                 f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?{condition}",
-                (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks))
+                (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks)).rowcount
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None,
                         same_model_fallback=False):
@@ -277,12 +280,24 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                  lease.session.terminal, lease.escalations),
             )
 
-    def restart_session(self, lease, session, *, managed=False, log=None):
+    def restart_session(self, lease, session, *, managed=False, log=None, request=None, publication=None):
         self._validate_account(session)
         harness = MANAGED_HARNESS if managed else None
         with self._transaction(immediate=True):
-            if self._session(lease.issue, lease.role) != lease.session:
-                return False
+            current = self._session(lease.issue, lease.role)
+            if current != lease.session:
+                return bool(request and current == session and self._connection.execute(
+                    "SELECT 1 FROM question_launches WHERE launch = ? AND dispatch = ?",
+                    (request, session.dispatch)).fetchone())
+            if request is not None:
+                if self.replacement_request(lease.session.dispatch) != request:
+                    return False
+                bound = self._connection.execute(
+                    """UPDATE question_launches SET dispatch = ? WHERE launch = ? AND EXISTS
+                       (SELECT 1 FROM leases WHERE issue = ? AND role = ? AND restarts = ?)""",
+                    (session.dispatch, request, lease.issue, lease.role, lease.restarts))
+                if not bound.rowcount:
+                    return False
             reroute = events.reroute_intent(self._connection, lease.session.dispatch)
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
@@ -292,6 +307,10 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
+                if publication is not None:
+                    values, run = publication
+                    self._connection.execute("INSERT INTO restart_publications VALUES (?, ?, ?, ?, ?)",
+                                             (*session.worker_identity, json.dumps(values), run))
                 self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 
@@ -334,7 +353,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
 
     def list_leases(self):
         rows = self._connection.execute(
-            """SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier,
+            f"""SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier, {WAKE} AS wake,
                restarts, started_at, updated_at, prompted_at, escalations, escalation_reason, escalated_at,
                tier_started_at, harness, same_model_fallback, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
@@ -360,6 +379,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
 
     def _lease(self, row, now, spawned):
         fields = known(Lease, row)
+        fields["wake"] = json.loads(row["wake"] or "null")
         session = known(LeaseSession, row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         harness = json.loads(fields["harness"] or "null")

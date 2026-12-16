@@ -40,20 +40,26 @@ class ProbeEvidenceTest(TestCase):
         row, = self.store.list_accounts(now=now)
         return row
 
-    def test_a_host_timeout_late_in_a_pass_holds_from_the_probe_time(self):
+    def test_host_timeouts_keep_fresh_usage_and_retry_at_the_next_check(self):
         self.store.record_pass({KEY: UsageReading(110, (UsageWindow("session", 5, None),))}, now=95)
 
         def timeout():
             raise TimeoutError("timed out")
 
-        held = self.check(100, 130, read=timeout)
-        self.assertEqual(self.row(140).reason, "unreachable")
-        self.assertEqual(getattr(self.row(140), "unreachable_kind", None), "timeout")
-        self.assertEqual(held["until"], 190)
-        held = self.check(150, read=timeout)
-        self.assertEqual(self.reads, ["local"])
-        self.assertEqual(held["until"], 190)
-        self.assertEqual(self.row(160).reason, "unreachable")
+        self.check(100, 130, read=timeout)
+        row = self.row(140)
+        self.assertTrue(row.available, row.reason)
+        self.assertIsNone(row.unreachable_kind)
+        self.assertEqual((row.observed_at, row.checked_at), (110, 95))
+        probe = self.store.check_state("usage_probe:local")["result"]
+        self.assertEqual((probe["failure"], probe["checked_at"]), ("timeout", 130))
+        self.check(160, 180, read=timeout)
+        self.assertTrue(self.row(710).available)
+        self.assertIn("host probe timed out", self.row(711).reason)
+        self.check(220, read=lambda: {("codex", "example"): good(220)})
+        self.assertEqual(self.reads, ["local"] * 3)
+        self.assertTrue(self.row(711).available)
+        self.assertNotIn("host probe timed out", self.row(1200).reason)
 
     def test_a_cached_older_good_reading_keeps_the_newer_windows_and_eligibility(self):
         self.store.record_pass({KEY: UsageReading(150, (UsageWindow("session", 5, None),))}, now=150)
@@ -190,7 +196,8 @@ class FailureEntryPointTest(TestCase):
         machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
         check_accounts(store, machine, read_host=OrcaUsage(machine, runner=lambda argv, timeout: (124, "")), now=100)
         row, = store.list_accounts(now=100)
-        self.assertEqual((row.reason, getattr(row, "unreachable_kind", None)), ("unreachable", "timeout"))
+        self.assertEqual(row.reason, "host probe timed out (last good probe: never)")
+        self.assertIsNone(row.unreachable_kind)
 
     def test_a_malformed_stale_token_row_keeps_its_source_time(self):
         data = {"rateLimits": {"inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": {

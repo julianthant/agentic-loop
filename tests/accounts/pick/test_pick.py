@@ -33,7 +33,7 @@ class PickSeatTests(unittest.TestCase):
         for tier, routes in DEFAULT_TIERS.items():
             claude = next(route for route in routes if route.startswith("claude/"))
             cases = (
-                ("coder", "backend", None, claude if tier == "hard" else routes[0]),
+                ("coder", "backend", None, routes[0]),
                 ("reviewer", "backend", routes[0], routes[1]),
                 ("coder", "UI", None, claude),
                 ("reviewer", "UI", claude, None),

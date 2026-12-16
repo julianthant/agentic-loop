@@ -1,7 +1,8 @@
 import re
-from urllib.parse import quote
 
+from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
+from fleet.github.labels import add_labels, ensure_label
 
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
@@ -91,11 +92,26 @@ def task_branch_problem(branch):
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
-def ticket_lines(body):
+def tier_kind_lines(body):
+    found, unread = {"Tier": [], "Kind": []}, []
+    for line in (body or "").splitlines():
+        label, colon, value = line.partition(":")
+        if colon and re.fullmatch(r"tier|kind", label.strip(), re.IGNORECASE):
+            exact = label in found and value.startswith(" ")
+            found[label].append(value.strip(" ")) if exact else unread.append(line)
+    return found, unread
+
+
+def ticket_fields(body, label=LABEL):
     found = {}
-    for line in body.splitlines():
-        if match := LABEL.match(line.strip()):
+    for line in (body or "").splitlines():
+        if match := label.match(line.strip()):
             found.setdefault(match[1], []).append(match[2].strip())
+    return found
+
+
+def ticket_lines(body):
+    found = ticket_fields(body)
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")
@@ -107,11 +123,25 @@ def ticket_lines(body):
     return {label: values[0] for label, values in found.items()}
 
 
+def owned_pathspecs(body):
+    match = re.search(r"^\s*Owned paths:(.*)$", body or "", re.M)
+    if not match:
+        return None
+    value = match[1].strip()
+    if value.lower() == "none":
+        return []
+    entries = [entry.strip().strip("`") for entry in value.split(",")]
+    return entries if all(is_pathspec(entry) for entry in entries) else None
+
+
 def ref(text, repo):
     match = REF.fullmatch(text.strip())
     if not match:
         raise TicketRefused(f"not an issue reference: {text.strip()!r}")
-    return match[1] or repo, int(match[2])
+    try:
+        return match[1] or repo, int(match[2])
+    except ValueError as error:
+        raise TicketRefused(f"issue number has too many digits ({len(match[2])})") from error
 
 
 def branch_name(value):
@@ -169,7 +199,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         landed = None
         if issue is None:
             for name in labels:
-                _ensure_label(github, repo, name)
+                ensure_label(github, repo, name)
             fields = {"title": title, "body": body, "milestone": milestone, "type": issue_type}
             created = github.rest("POST", f"repos/{repo}/issues", fields | ({"labels": list(labels)} if labels else {}))
             issue = {"id": created["node_id"], "number": created["number"], "url": created["html_url"],
@@ -182,6 +212,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         if parent and (issue["parent"] or {}).get("id") != ids[parent]:
             github.graphql(ADD_SUB_ISSUE, {"parent": ids[parent], "child": issue["id"]})
             done.append("parent")
+        _add_blockers(github, issue, blockers, ids, done.append)
         item = _card(issue["projectItems"], project)
         if item is None:
             item = _add_card(github, project, issue["id"])
@@ -191,9 +222,6 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         else:
             github.set_card_field(item, "status", "Todo")
         done.append("status")
-        for ref in _missing_blockers(issue, blockers, ids):
-            github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
-            done.append(f"blocked by {ref[0]}#{ref[1]}")
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}
@@ -248,23 +276,12 @@ def issue_receipt(github, repo, number, marker=None):
         before = comments["pageInfo"]["startCursor"]
 
 
-def _ensure_label(github, repo, name):
-    try:
-        github.rest("GET", f"repos/{repo}/labels/{quote(name)}")
-    except GitHubError:
-        github.rest("POST", f"repos/{repo}/labels", {"name": name, "color": "d73a4a"})
-
-
 def _land_labels(github, repo, number, landed, labels):
-    path = f"repos/{repo}/issues/{number}"
-    if landed is None:
-        landed = github.rest("GET", path).get("labels") or []
-    names = {label["name"] for label in landed}
-    if names >= set(labels):
-        return
-    reply = github.rest("PATCH", path, {"labels": sorted(names | set(labels))})
-    if not {label["name"] for label in reply.get("labels") or []} >= set(labels):
-        raise GitHubError(f"GitHub did not keep the label on #{number}")
+    resumed = landed is None
+    if resumed:
+        landed = github.rest("GET", f"repos/{repo}/issues/{number}").get("labels") or []
+    missing = set(labels) - {label["name"] for label in landed}
+    add_labels(github, repo, number, missing, ensure=resumed)
 
 
 def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):
@@ -274,8 +291,7 @@ def add_existing_ticket(github, repo, board, number, milestone, refs, save_attem
         return
     if (issue["milestone"] or {}).get("number") != milestone:
         github.rest("PATCH", f"repos/{repo}/issues/{number}", {"milestone": milestone})
-    for ref in _missing_blockers(issue, blockers, ids):
-        github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+    _add_blockers(github, issue, blockers, ids)
     attempt = {"project": project, "issue": issue["id"]}
     save_attempt(attempt)
     item = _create_card(github, project, issue["id"])
@@ -313,15 +329,31 @@ def _set_missing_status(github, project, item):
         github.set_card_field(item, "status", "Todo")
 
 
-def _missing_blockers(issue, blockers, ids):
+def link_blockers(github, repo, number, blockers):
+    _, ids, issue = _resolve(github, repo, None, blockers, number)
+    if issue["state"] != "OPEN":
+        return False
+    _add_blockers(github, issue, blockers, ids)
+    return True
+
+
+def _add_blockers(github, issue, blockers, ids, record=None):
     present = {node["id"] for node in issue["blockedBy"]["nodes"]}
-    return (ref for ref in dict.fromkeys(blockers) if ids[ref] not in present)
+    for ref in dict.fromkeys(blockers):
+        if ids[ref] not in present:
+            reply = github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+            if ((reply.get("addBlockedBy") or {}).get("issue") or {}).get("id") != issue["id"]:
+                raise GitHubError(f"GitHub did not confirm the blocked-by edge for {ref[0]}#{ref[1]}")
+            if record is not None:
+                record(f"blocked by {ref[0]}#{ref[1]}")
 
 
 def _resolve(github, repo, board, refs, resume):
-    params, fields = ["$owner: String!", "$board: Int!"], [
-        "owner: repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) { id } } }"]
-    variables = {"owner": repo.split("/")[0], "board": board}
+    params, fields, variables = [], [], {}
+    if board is not None:
+        params += ["$owner: String!", "$board: Int!"]
+        fields.append("owner: repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) { id } } }")
+        variables.update(owner=repo.split("/")[0], board=board)
     refs = list(dict.fromkeys(refs))
     targets = [(f"r{index}", ref, "id") for index, ref in enumerate(refs)]
     if resume:
@@ -335,7 +367,7 @@ def _resolve(github, repo, board, refs, resume):
     query = f"query Resolve({', '.join(params)}) {{ {' '.join(fields)} }}"
     data, _ = github.graphql(query, variables, partial=True)
     project = (data.get("owner") or {}).get("projectV2")
-    if not project:
+    if board is not None and not project:
         raise TicketRefused(f"board {board} not found for {variables['owner']}")
     found = {}
     for alias, (ref_repo, number), _ in targets:
@@ -344,7 +376,7 @@ def _resolve(github, repo, board, refs, resume):
             raise TicketRefused(f"issue {ref_repo}#{number} not found")
         found[alias] = issue
     issue = found.pop("target", None)
-    return project["id"], {ref: found[f"r{index}"]["id"] for index, ref in enumerate(refs)}, issue
+    return project["id"] if project else None, {ref: found[f"r{index}"]["id"] for index, ref in enumerate(refs)}, issue
 
 
 def _card(items, project):

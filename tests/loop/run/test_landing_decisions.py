@@ -1,14 +1,16 @@
 import inspect
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from fleet.github.checkout import git
-from fleet.loop.run.inputs import TrackingError, _refusal
+from fleet.loop.run.inputs import TrackingClient, TrackingError, _refusal
 from fleet.store import open_project
 
 from .support import REPO
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
+from .test_sample_retry import Script, envelope
 
 
 class LandingDecisionTest(LandingCase):
@@ -106,10 +108,10 @@ class LandingDecisionTest(LandingCase):
         self.reviewed = self.remote_sha()
         self.runs(run(self.reviewed, conclusion="success", number=102))
         self.metadata_required.return_value = True
-        reason = "the PR metadata changed after Fleet recorded it"
+        reason = "no required PR metadata check appeared on the landing head within 10 minutes"
+        self.clock.now += 700
         checks = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
-        with patch("fleet.github.landing.gh", return_value=checks), \
-                patch("fleet.loop.run.landing.metadata.gate", return_value=reason):
+        with patch("fleet.github.landing.gh", return_value=checks):
             self.assert_wait(reason, "landing")
 
     def test_a_push_that_stops_advancing_without_an_error_shows_how_long(self):
@@ -156,7 +158,7 @@ class LandingDecisionTest(LandingCase):
             self.assertTrue(store.enter_landing(self.ticket(), state, base=self.base))
         self.assertEqual(self.ticket().state, state)
 
-    def fail_landing_reads(self, messages):
+    def fail_landing_reads(self, messages, *, lookup=None):
         real = getattr(self, "_fresh_issue", self.tracking.fresh_issue)
         self._fresh_issue = real
         seen = []
@@ -169,7 +171,7 @@ class LandingDecisionTest(LandingCase):
             seen.append(message)
             if message is not None:
                 raise TrackingError(message)
-            return real(repo, number)
+            return (lookup or real)(repo, number)
 
         self.tracking.fresh_issue = fresh_issue
         return seen
@@ -215,6 +217,33 @@ class LandingDecisionTest(LandingCase):
         [decision] = self.issue_decisions(self.check())
         self.assertIn(message, decision["reason"])
         self.assertEqual((self.ticket().state, seen), ("push", [message, message, message]))
+
+    def test_landing_retries_transport_errors_before_raising_one_decision(self):
+        self.review_push()
+        url = "http://tracking.example"
+        samples = [error for _ in range(3) for error in
+                   (TimeoutError("first timeout"), HTTPError(url, 503, "last failure", {}, None))]
+        script = Script(samples)
+        client = TrackingClient(url, opener=script)
+        self.fail_landing_reads([], lookup=client.fresh_issue)
+        with patch("fleet.loop.run.inputs.sleep") as wait:
+            for _ in range(3):
+                self.assertEqual(self.issue_decisions(self.check()), [])
+            [decision] = self.issue_decisions(self.check())
+        self.assertIn("HTTP Error 503: last failure", decision["reason"])
+        self.assertNotIn("first timeout", decision["reason"])
+        self.assertEqual((len(script.calls), wait.call_count), (6, 3))
+
+    def test_landing_recovers_from_a_transport_error_in_the_same_check(self):
+        self.review_push()
+        url = "http://tracking.example"
+        script = Script([HTTPError(url, 503, "unavailable", {}, None), envelope(self.tracking.rows[0])])
+        client = TrackingClient(url, opener=script)
+        self.fail_landing_reads([], lookup=client.fresh_issue)
+        with patch("fleet.loop.run.inputs.sleep") as wait:
+            self.assertEqual(self.issue_decisions(self.check()), [])
+        self.assertEqual((self.ticket().state, len(script.calls)), ("landing", 2))
+        wait.assert_called_once_with(1)
 
     def test_a_different_tracking_error_before_three_repeats_raises_no_decision(self):
         self.review_push()

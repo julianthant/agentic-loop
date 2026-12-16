@@ -1,3 +1,4 @@
+import re
 import tomllib
 from pathlib import Path, PureWindowsPath
 
@@ -9,15 +10,23 @@ REQUIRED = {
     "board": int,
     "base_branch": str,
     "task_ci_workflow": str,
-    "release_workflow": str,
+    "release_workflow": (str, list),
     "staging_branch": str,
     "production_branch": str,
     "hosts": dict,
 }
 
 
+PATHSPEC = re.compile(r"[\w+.*?/\[\]-]+")
+WORKFLOW_FILE = re.compile(r"[\w.-]+\.ya?ml")
+
+
 class ConfigError(ValueError):
     pass
+
+
+def is_pathspec(entry):
+    return bool(PATHSPEC.fullmatch(entry)) and not entry.startswith("/") and ".." not in entry.split("/")
 
 
 def read_toml(path):
@@ -36,8 +45,9 @@ def load_project(root, *, known_hosts=None):
     for key, kind in REQUIRED.items():
         if key not in config:
             raise ConfigError(f"{path}: missing required key '{key}'")
-        if type(config[key]) is not kind:
-            raise ConfigError(f"{path}: '{key}' must be a {kind.__name__}")
+        kinds = kind if isinstance(kind, tuple) else (kind,)
+        if type(config[key]) not in kinds:
+            raise ConfigError(f"{path}: '{key}' must be a {' or '.join(each.__name__ for each in kinds)}")
     if not config["hosts"]:
         raise ConfigError(f"{path}: 'hosts' needs at least one host")
     for name, host in config["hosts"].items():
@@ -45,7 +55,7 @@ def load_project(root, *, known_hosts=None):
             raise ConfigError(f"{path}: missing required key 'hosts.{name}.checkout'")
         if known_hosts is not None and name not in known_hosts:
             raise ConfigError(f"{path}: unknown host {name!r}; configure hosts.{name}.environment in machine config")
-    for key in ("size_ceilings", "pr_ci_workflow"):
+    for key in ("size_ceilings", "pr_ci_workflow", "metadata_check"):
         if not isinstance(config.get(key, ""), str):
             raise ConfigError(f"{path}: '{key}' must be a str")
     allowed = config.get("landing_allow_paths", [])
@@ -55,18 +65,65 @@ def load_project(root, *, known_hosts=None):
         for name in allowed
     ):
         raise ConfigError(f"{path}: 'landing_allow_paths' must list repository-relative file paths")
+    tickets = config.get("tickets", {})
+    for key in ("always_allowed", "name_in_pr_body"):
+        entries = tickets.get(key, []) if isinstance(tickets, dict) else None
+        if not isinstance(entries, list) or not all(isinstance(entry, str) and is_pathspec(entry) for entry in entries):
+            raise ConfigError(f"{path}: 'tickets.{key}' must list repository-relative pathspecs")
     custody = config.get("custody", {})
     if not isinstance(custody, dict):
         raise ConfigError(f"{path}: 'custody' must be a table")
     for name, resource in custody.items():
         if not isinstance(resource, dict) or resource.get("host") not in list(config["hosts"]):
             raise ConfigError(f"{path}: 'custody.{name}.host' must name a host in 'hosts'")
+        quiet = resource.get("quiet_start", False)
+        if not isinstance(quiet, bool) and quiet != "release":
+            raise ConfigError(f"{path}: 'custody.{name}.quiet_start' must be true, false or 'release'")
     work_dir = config.get("work_dir")
     if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
                                  or ".." in Path(work_dir).parts):
         raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
+    _check_release_workflows(path, root, config["release_workflow"])
+    _check_batch(path, root, config)
     _check_full_suite(path, config)
     return config
+
+
+def _check_release_workflows(path, root, workflows):
+    if isinstance(workflows, str):
+        workflows = [workflows]
+    if not workflows or len(set(map(str, workflows))) != len(workflows):
+        raise ConfigError(f"{path}: 'release_workflow' must list distinct workflow files")
+    folder = root / ".github" / "workflows"
+    for name in workflows:
+        if not isinstance(name, str) or not WORKFLOW_FILE.fullmatch(name) or not (folder / name).is_file():
+            raise ConfigError(f"{path}: 'release_workflow' names {name!r}, which is not a file in .github/workflows")
+
+
+def _check_batch(path, root, config):
+    if "landing_batch_prefix" not in config and "landing_batch_workflow" not in config:
+        if "landing_batch_extra_workflows" in config:
+            raise ConfigError(f"{path}: 'landing_batch_extra_workflows' needs both batch settings")
+        return
+    prefix = config.get("landing_batch_prefix")
+    if (not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", prefix)
+            or ".." in prefix or any(not part or part.startswith(".") or part.endswith((".", ".lock"))
+                                     for part in prefix.removesuffix("/").split("/"))):
+        raise ConfigError(f"{path}: 'landing_batch_prefix' must be a branch prefix paired with 'landing_batch_workflow'")
+    workflow = config.get("landing_batch_workflow")
+    if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)
+            or not (root / ".github" / "workflows" / workflow).is_file()):
+        raise ConfigError(f"{path}: 'landing_batch_workflow' must name an existing workflow in .github/workflows")
+    if "landing_batch_extra_workflows" not in config:
+        return
+    extras = config["landing_batch_extra_workflows"]
+    if not isinstance(extras, dict) or not extras or any(
+            name == workflow or not WORKFLOW_FILE.fullmatch(name) or not (root / ".github" / "workflows" / name).is_file()
+            or not isinstance(specs, list) or not specs
+            or not all(isinstance(spec, str) and is_pathspec(spec) for spec in specs)
+            for name, specs in extras.items()):
+        raise ConfigError(f"{path}: 'landing_batch_extra_workflows' must map other existing workflow files "
+                          "in .github/workflows to repository-relative path globs")
 
 
 def _check_full_suite(path, config):
@@ -77,7 +134,7 @@ def _check_full_suite(path, config):
     if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
         raise ConfigError(f"{path}: 'full_suite.command' must be a non-empty list of strings")
     for key, default in (("timeout_minutes", 60), ("newly_red_limit", NEWLY_RED_LIMIT),
-                         ("daily_ticket_cap", DAILY_TICKET_CAP)):
+                         ("daily_ticket_cap", DAILY_TICKET_CAP), ("not_run_escalation", 2)):
         value = suite.get(key, default)
         if type(value) is not int or value < 1:
             raise ConfigError(f"{path}: 'full_suite.{key}' must be a positive integer")

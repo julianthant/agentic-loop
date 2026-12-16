@@ -11,10 +11,21 @@ from fleet.store.accounts import AccountsStoreError
 
 def main(argv=None):
     try:
-        export_environment()
+        command = list(sys.argv[1:] if argv is None else argv)
+        if command[:1] not in (["start"], ["restart"], ["release"]) and command[:2] not in (
+                ["lease", "bind"], ["lease", "unbind"], ["lease", "show"]):
+            retry = command[:2] in (["verdict", "PUSH"], ["verdict", "FIX"])
+            if binding := export_environment(lease.require_claim, receipt=retry):
+                from fleet.cli.verdict import published_receipt
+
+                return published_receipt(binding["FLEET_REPO"], int(binding["FLEET_ISSUE"]),
+                                         {"dispatch": binding["FLEET_DISPATCH_ID"],
+                                          "terminal": os.environ["ORCA_TERMINAL_HANDLE"]}, binding.get("FLEET_API_URL"))
     except AccountsStoreError as error:
-        print(f"fleet: {error}", file=sys.stderr)
-        return 1
+        receiving = command[:1] == ["handoff"] and any(arg.partition("=")[0] == "--dispatch" for arg in command)
+        if command[:1] != ["review"] and not receiving:
+            print(f"fleet: {error}", file=sys.stderr)
+            return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
     version = f"fleet {version_file.read_text(encoding='utf-8').strip()}"
 
@@ -32,21 +43,23 @@ def main(argv=None):
 
     loop.add_parser(verbs)
 
-    from fleet.cli import ticket
+    from fleet.cli import cards, ticket
 
+    cards.add_parser(verbs)
     ticket.add_parser(verbs)
-    from fleet.cli import ask, custody, done, runner, test_slot, track, watch
+    from fleet.cli import ask, custody, done, runner, skip_ci, test_slot, track, watch
 
-    for verb in (track, watch, ask, test_slot, done, custody, runner):
+    for verb in (track, watch, ask, test_slot, done, custody, runner, skip_ci):
         verb.add_parser(verbs)
-    from fleet.cli import audit, plan, release, reroute, restart, start, ticket_check
+    from fleet.cli import audit, findings, force_land, plan, redirect_wait, release, reroute, restart, settle_round, start, ticket_check
 
-    for verb in (start, restart, reroute, release, plan, audit, ticket_check):
+    for verb in (start, restart, reroute, redirect_wait, release, settle_round, force_land, plan, audit, ticket_check, findings):
         verb.add_parser(verbs)
-    from fleet.cli import decisions, handoff
+    from fleet.cli import decisions, handoff, landing
 
     handoff.add_parser(verbs)
     decisions.add_parser(verbs)
+    landing.add_parser(verbs)
 
     from fleet.cli import advise, ci, review, verdict
 
@@ -74,8 +87,12 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
-    if args.verb == "reroute" and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
-        print("fleet reroute: this control is for the orchestrator.", file=sys.stderr)
+    if args.verb in ("force-land", "redirect-wait", "batch") and any(os.environ.get(key) for key in (
+            "FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID", "ORCA_AGENT_LAUNCH_TOKEN")):
+        print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
+        return 1
+    if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
+        print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
         return 1
     if hasattr(args, "run_control"):
         return args.run_control(args)
@@ -89,6 +106,8 @@ def main(argv=None):
         return args.run_test_slot(args)
     if args.verb == "custody":
         return args.run_custody(args)
+    if args.verb == "skip-ci":
+        return args.run_skip_ci(args)
     if args.verb == "close-spawned":
         return args.run_close_spawned(args)
     if args.verb == "serve":

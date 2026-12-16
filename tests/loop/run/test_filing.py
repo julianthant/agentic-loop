@@ -340,7 +340,7 @@ class FilingTest(FilingFixture):
 
     def test_an_unlabelled_unfinished_issue_is_not_listed_as_a_ticket(self):
         self.gh.drop_labels = True
-        self.fail_then_retry("PATCH")
+        self.fail_then_retry("labels")
         self.assertEqual([bug["stage"] for bug in bug_tickets(self.database)], ["created"])
         self.assertNotIn("tickets", runner_state(self.database))
         self.file()

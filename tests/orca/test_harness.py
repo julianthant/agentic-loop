@@ -1,6 +1,6 @@
 import unittest
 
-from fleet.orca.adapter import Orca
+from fleet.orca.adapter import Orca, OrcaError
 from fleet.orca.harness import read_harness
 from tests.orca.support import Runner, ok
 
@@ -52,10 +52,31 @@ class AdapterTest(unittest.TestCase):
         ])
         self.assertEqual(timeouts, [20])
 
-    def test_interrupt_writes_a_bare_escape(self):
-        runner = Runner(ok({}))
-        Orca(runner).interrupt("term_1")
-        self.assertEqual(runner.calls, [["orca", "terminal", "send", "--terminal", "term_1", "--text", "\x1b", "--json"]])
+    def test_interrupt_sends_only_the_rerun_message(self):
+        for status in ("stop requested", "stopped current turn"):
+            with self.subTest(status=status):
+                runner = Runner(ok({"messageId": "m1", "interrupt": status}))
+                Orca(runner).interrupt("ctx_1", "term_1", "Rerun the tool")
+                self.assertEqual(runner.calls, [[
+                    "orca", "orchestration", "send", "--to", "dispatch:ctx_1", "--interrupt", "--type", "handoff",
+                    "--subject", "Tool deadline exceeded", "--body", "Rerun the tool", "--json",
+                ]])
+
+    def test_interrupt_targets_a_paired_workers_dispatch_on_the_run_host(self):
+        runner = Runner(ok({"messageId": "m1", "interrupt": "stop requested"}))
+        Orca(runner, environment="Paired").interrupt("ctx_1", "term_1", "Rerun the tool")
+        self.assertEqual(runner.calls[0][-3:], ["--environment", "local", "--json"])
+
+    def test_interrupt_refusal_or_missing_acceptance_names_the_terminal_without_fallback(self):
+        for reply in ((1, '{"ok":false,"error":{"message":"refused"}}'), ok({}), ok({"messageId": "m1"}),
+                      ok({"interrupt": "stop requested"}),
+                      ok({"messageId": "m1", "interrupt": "not available for this agent (delivered as normal mail)"})):
+            with self.subTest(reply=reply):
+                runner = Runner(reply)
+                with self.assertRaisesRegex(OrcaError, "term_1"):
+                    Orca(runner).interrupt("ctx_1", "term_1", "Rerun the tool")
+                self.assertEqual(len(runner.calls), 1)
+                self.assertEqual(runner.calls[0][1:3], ["orchestration", "send"])
 
     def test_remote_worker_state_reads_the_dispatch_on_the_run_host(self):
         runner = Runner(ok(shown()))

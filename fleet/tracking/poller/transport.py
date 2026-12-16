@@ -1,12 +1,15 @@
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
+from http.client import HTTPSConnection
 from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .deadline import UNBOUNDED, DeadlineReached
+from .quota import ATTEMPT
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-Z\\-_])")
 FAILURE = re.compile(
@@ -23,6 +26,7 @@ LINE_BYTES = 64 * 1024
 ARTIFACT_LIMIT = 512 * 1024 * 1024
 LOG_LIMIT = 64 * 1024 * 1024
 STOPS = (DeadlineReached, TimeoutError)
+ISSUE_DEADLINE = ContextVar("issue_deadline", default=UNBOUNDED)
 
 
 def chunks(response, deadline):
@@ -130,6 +134,24 @@ class Response:
         object.__setattr__(self, "headers", {key.lower(): value for key, value in self.headers.items()})
 
 
+class Connection(HTTPSConnection):
+    def connect(self):
+        attempt = ATTEMPT.get()
+        try:
+            super().connect()
+        except OSError as error:
+            if attempt is not None:
+                attempt.failed(error)
+            raise
+        if attempt is not None:
+            attempt.connected = True
+
+
+class Connections(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(Connection, req, context=self._context)
+
+
 class NoRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -145,7 +167,7 @@ class GitHubTransport:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "fleet",
         }
-        self._opener = build_opener(NoRedirects())
+        self._opener = build_opener(NoRedirects(), Connections())
 
     def rest(self, path, etag, deadline=UNBOUNDED):
         headers = {"If-None-Match": etag} if etag else {}
@@ -172,13 +194,14 @@ class GitHubTransport:
             location = response.headers.get("Location", "")
         if not log_download_url(location):
             return Response(502, headers, None)
-        # The signed URL supplies its own credentials. Never send the API token to it.
         with self._open(Request(location), deadline) as download:
             if download.code != 200:
                 return Response(502, headers, None)
             return Response(200, headers, consume(download))
 
     def _request(self, path, headers, body=None, deadline=UNBOUNDED):
+        if deadline is UNBOUNDED:
+            deadline = ISSUE_DEADLINE.get()
         request = Request("https://api.github.com" + path, body, self._headers | headers)
         response = self._open(request, deadline)
         with response:

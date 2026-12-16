@@ -24,6 +24,7 @@ class StaleHandleOrca(FakeOrca):
     def __init__(self):
         super().__init__()
         self.pane_closes = False
+        self.absent = False
         self.closed = []
 
     def start_worker(self, **fields):
@@ -38,7 +39,7 @@ class StaleHandleOrca(FakeOrca):
             raise OrcaError("stale" if handle != "term_moved" else "no answer",
                             "terminal_handle_stale" if handle != "term_moved" else None)
         if args[:2] == ("terminal", "list"):
-            rows = [] if "term_moved" in self.closed else [{"handle": "term_moved", "recordedPaneKey": "pane-1"}]
+            rows = [] if self.absent else [{"handle": "term_moved", "recordedPaneKey": "pane-1"}]
             return {"terminals": rows, "hostScope": {"hostIds": ["host-a"]}}
         raise AssertionError(args)
 
@@ -69,33 +70,36 @@ class CustodyCase(LoopCase):
     def restart(self, lease, info, account):
         return restart(self.orca, self.orca, self.accounts, self.project, info,
                        Seat("mac", account, ROUTE, "normal"), Action("restart", lease.issue, "coder", 1, "normal"),
-                       lease, run="run_fleet", machine=CAP_ONE)
+                       lease, tracking=self.tracking, run="run_fleet", machine=CAP_ONE)
 
 
 class IncumbentTest(CustodyCase):
-    def test_a_same_account_replacement_waits_while_the_incumbent_stop_is_inconclusive(self):
+    def test_a_same_account_replacement_at_capacity_holds_while_the_incumbent_stop_is_inconclusive(self):
         lease, info = self.incumbent()
-        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+        with self.assertRaisesRegex(OrcaError, r"not confirmed stopped \(predecessor stop unconfirmed\)"):
             self.restart(lease, info, "acct-mac")
         self.assertEqual(self.orca.workers, [])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request("ctx_old_2"))
+        self.assertIn((2, "predecessor stop unconfirmed"), [(hold["issue"], hold["reason"])
+                                                            for hold in self.accounts.uncertain_launches(self.project.database)])
         del self.orca.harness["ctx_old_2"]
-        successor = self.restart(lease, info, "acct-mac")
-        self.assertEqual(self.leases()[0].session, successor)
+        with self.assertRaisesRegex(OrcaError, "not confirmed stopped"):
+            self.restart(lease, info, "acct-mac")
+        self.assertEqual((self.orca.workers, self.leases()[0].session), ([], lease.session))
 
-    def test_a_cross_account_replacement_keeps_the_incumbent_charged_until_its_stop_is_proven(self):
+    def test_a_cross_account_replacement_starts_nothing_and_keeps_the_incumbent_charged_until_its_stop_is_proven(self):
         lease, info = self.incumbent()
         self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time(), ())
                                    for name in ("acct-mac", "acct-mac-2")}, now=time())
-        successor = self.restart(lease, info, "acct-mac-2")
-        self.assertEqual(self.leases()[0].session, successor)
+        with self.assertRaisesRegex(OrcaError, "not confirmed stopped"):
+            self.restart(lease, info, "acct-mac-2")
+        self.assertEqual((self.leases()[0].session, self.orca.workers), (lease.session, []))
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
-        self.orca.harness["ctx_old_2"] = EXITED
-        self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), ["ctx_old_2"])
-        self.launch(3)
 
     def test_a_relabelled_incumbent_stays_charged_to_the_account_it_runs_on(self):
         lease, info = self.incumbent()
@@ -115,8 +119,12 @@ class ConfirmedStopTest(CustodyCase):
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
         orca.pane_closes = True
+        with self.assertRaisesRegex(OrcaError, "has not confirmed"):
+            self.launch(1, orca=orca, machine=machine)
+        self.assertEqual(orca.closed, [])
+        orca.absent = True
         replacement = self.launch(1, orca=orca, machine=machine)
-        self.assertEqual(orca.closed, ["term_moved"])
+        self.assertEqual(orca.closed, [])
         self.assertNotEqual(replacement.dispatch, orca.workers[0]["dispatchId"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
@@ -145,7 +153,7 @@ class NoLeaseSettlementTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
-        self.orca.harness[session.dispatch] = EXITED
+        self.orca.harness[session.dispatch] = EXITED | {"worker": {"agentTerminalHandle": session.terminal}}
         self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), [session.dispatch])
         self.launch(2)
 

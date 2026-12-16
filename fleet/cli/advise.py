@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.accounts.usage import check_accounts
-from fleet.cli import promote
+from fleet.cli import promote, track
 from fleet.cli.lease import _issue_number
 from fleet.cli.review import SHA, lease, worktree
 from fleet.cli.track import TrackingError, api, session_arguments
@@ -14,6 +14,7 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.mail import send_leased_mail
 from fleet.loop.run.actions import (Seat, launch_worker, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
@@ -65,7 +66,7 @@ def run(args):
 def advise(args, owner):
     repo, number = args.repo, args.issue
     where = {"repo": repo, "number": number}
-    issue = {"leases": api("leases", **where)} if args.done else api("issues", **where)["data"]
+    issue = {"leases": api("leases", **where)} if args.done else decision_issue(track, repo, number)
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
     if not coder or {key: coder["session"][key] for key in owner} != owner:
@@ -121,11 +122,6 @@ def advise(args, owner):
     if closing:
         release(Orca(timeout=10), old, args.db, where)
         old = None
-    elif old and not (pending and pending.get("session")):
-        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"])
-        if not (pending and saved_intent(AccountsStore(config_dir() / "accounts.sqlite3"), pending["key"])):
-            remove_checkout(checkout)
-
     pending = read_pending(pending_file)
     if pending and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
         return fail(f"rerun the pending Escalation {pending['round']} with its original head and reason first")
@@ -146,7 +142,13 @@ def advise(args, owner):
         if not pending:
             pending = {"key": advisor_key(repo, number), "round": round_no,
                        "reason": args.reason, "commit": args.commit}
-            save_pending(pending_file, pending)
+        if old and pending.get("retired") != old["session"]:
+            stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"],
+                         owner=(args.db, number, "advisor"))
+            pending["retired"] = old["session"]
+        save_pending(pending_file, pending)
+        if old and not saved_intent(store, pending["key"]):
+            remove_checkout(checkout)
         if "url" not in pending:
             pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit)
             save_pending(pending_file, pending)
@@ -243,7 +245,7 @@ def question(round_no, reason, commit, url):
 
 def brief(repo, number, db, pending):
     return "\n".join([
-        f"/goal Advise the coder of {repo}#{number}: answer each Escalation with a Diagnosis until it releases you.",
+        f"Advise the coder of {repo}#{number}: answer each Escalation with a Diagnosis until it releases you.",
         "Role: load the reviewer skill, but diagnose instead of reviewing.",
         f"You are the advisor for {repo}#{number}, in a detached checkout of the coder's head. "
         "Edit, commit, push, review and merge nothing: the coder writes every fix.",

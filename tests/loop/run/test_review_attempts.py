@@ -1,10 +1,13 @@
 from unittest.mock import patch
 
-from fleet.orca import OrcaError
+from fleet.loop.run.custody import worker_request
+from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.store import LeaseSession, open_project, seats
+from fleet.orca.worker_environment import write_environment
+from fleet.store import LeaseSession, custody, open_project, seats
 
-from .support import REPO, ROUTE
+from .support import REPO, ROUTE, row
+from .test_quiet_start import grant
 from .test_review_rounds import ReviewCase
 from .test_rounds import SHA
 
@@ -12,6 +15,33 @@ LATE = ("ctx_late", "term_late")
 
 
 class ReviewAttemptTest(ReviewCase):
+    def test_reviewer_can_renew_as_soon_as_its_environment_is_visible(self):
+        renewed = []
+
+        def renew(accounts, terminal, values):
+            write_environment(accounts, terminal, values)
+            with open_project(self.project.database) as store:
+                store.update_lease(1, "reviewer", dispatch=values["FLEET_DISPATCH_ID"], terminal=terminal)
+                renewed.append(values["FLEET_DISPATCH_ID"])
+
+        with patch("fleet.orca.worker_environment.write_environment", side_effect=renew):
+            self.green()
+        self.assertEqual(renewed, [self.reviewer().session.dispatch])
+        self.assertEqual(len(self.reviewers()), 1)
+
+    def test_failed_environment_publication_retries_on_the_bound_reviewer(self):
+        with patch("fleet.orca.worker_environment.write_environment", side_effect=OSError("binding unavailable")):
+            self.green()
+            lease = self.reviewer()
+            self.assertIsNone(self.accounts.read_worker_environment(lease.session.terminal))
+
+        self.clock.now += 61
+        self.check()
+        bound = self.accounts.read_worker_environment(lease.session.terminal)
+        self.assertEqual(bound["values"]["FLEET_DISPATCH_ID"], lease.session.dispatch)
+        self.assertEqual(self.reviewer().session, lease.session)
+        self.assertEqual(len(self.reviewers()), 1)
+
     def attempt(self):
         with open_project(self.project.database) as store:
             return store.review_attempt(1)
@@ -72,6 +102,30 @@ class ReviewAttemptTest(ReviewCase):
         self.check()
         self.assertEqual(self.reviewer().commit, SHA)
 
+    def test_incomplete_terminal_show_keeps_the_reviewer_until_connection_is_confirmed(self):
+        orca = self.orcas["mac"]
+        records = []
+        self.loop.log_actions = records.extend
+        with patch.object(orca, "show_terminal", return_value={}) as show:
+            self.green()
+            attempt = self.attempt()
+            self.assertEqual(attempt.phase, "starting")
+            [worker] = orca.workers
+            show.return_value = {"terminal": {"connected": 1}}
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(self.attempt(), attempt)
+            self.assertEqual(self.leases(), [])
+            self.assertFalse(any(row["state"].startswith("started") for row in records if row["kind"] == "review"))
+            self.assertEqual(worker_request(self.accounts, attempt.request), attempt.request)
+            show.return_value = {"terminal": {"connected": True}}
+            self.clock.now += 121
+            self.check()
+        self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
+        self.assertEqual((self.attempt().request, self.attempt().phase), (attempt.request, "bound"))
+        self.assertEqual([start["request"] for start in self.reviewers()], [attempt.request] * 3)
+        self.assertEqual(len(orca.workers), 1)
+
     def test_a_lost_launch_reply_holds_the_attempt_and_the_next_tick_binds_that_worker(self):
         with self.lose_first_reply():
             self.green()
@@ -88,6 +142,71 @@ class ReviewAttemptTest(ReviewCase):
         [worker] = self.orcas["mac"].workers
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual((self.attempt().phase, self.attempt().dispatch), ("bound", worker["dispatchId"]))
+
+    def quiet_grant(self):
+        self.tracking.rows.append(row(2, status="In Progress"))
+        owner = grant(self, self.project)
+        worker_state = self.orcas["mac"].worker_state
+        shown = worker_state.side_effect
+        worker_state.side_effect = lambda dispatch, **kwargs: (
+            {} if dispatch == owner["dispatch"] else shown(dispatch, **kwargs))
+        return owner
+
+    def test_an_unissued_reviewer_attempt_waits_through_the_quiet_hold(self):
+        self.assert_unissued_attempt_waits(goal_first=False)
+
+    def test_an_unissued_goal_first_reviewer_attempt_waits_through_the_quiet_hold(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.assert_unissued_attempt_waits(goal_first=True)
+
+    def assert_unissued_attempt_waits(self, *, goal_first):
+        orca = self.orcas["mac"]
+
+        def fail_before_issue(**launch):
+            launch["before_start"]()
+            raise OrcaError("connection dropped before issuing worker start")
+
+        with patch.object(orca, "start_worker", side_effect=fail_before_issue) as failed:
+            self.green()
+        failed.assert_called_once()
+        self.assertEqual(failed.call_args.kwargs["goal_first"], goal_first)
+        self.assertEqual(bool(failed.call_args.kwargs["operation"]), goal_first)
+        attempt = self.attempt()
+        self.assertEqual((attempt.phase, self.leases(), orca.workers), ("starting", [], []))
+        owner = self.quiet_grant()
+        self.clock.now += 61
+        with patch.object(orca, "start_worker", wraps=orca.start_worker) as held:
+            for _ in range(3):
+                self.check()
+        held.assert_not_called()
+        self.assertEqual(self.attempt(), attempt)
+        self.assertEqual(self.reviewers(), [])
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.reviewer().commit, SHA)
+        [reviewer] = self.reviewers()
+        self.assertEqual(reviewer["operation"], failed.call_args.kwargs["operation"])
+
+    def test_a_started_reviewer_is_adopted_during_the_quiet_hold(self):
+        orca = self.orcas["mac"]
+        with self.lose_first_reply():
+            self.green()
+        [worker] = orca.workers
+        [issued] = orca.starts
+        self.assertEqual((self.attempt().phase, self.leases()), ("starting", []))
+        orca.request_receipts[(None, retry_id(issued))] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": worker["dispatchId"], "accountId": worker["account"],
+                        "effects": [{"kind": "terminal", "role": "agent", "id": worker["terminal"]}]},
+        }
+        self.quiet_grant()
+        self.clock.now += 61
+        with patch.object(orca, "start_worker", wraps=orca.start_worker) as start:
+            self.check()
+        start.assert_not_called()
+        self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
 
     def test_a_proven_refusal_releases_the_attempt_and_allows_a_new_start(self):
         self.orcas["mac"].fail_next("start_worker")
@@ -150,7 +269,12 @@ class ReviewAttemptTest(ReviewCase):
         def launch(**fields):
             return start(**fields) | {"pane": "original_pane", "execution_host": "original_host"}
 
-        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", create=True) as call:
+        def close(*args):
+            self.assertEqual(args[:3], ("terminal", "close", "--terminal"))
+            orca.close_terminal(args[3])
+            return {}
+
+        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", side_effect=close) as call:
             with self.lose_first_reply():
                 self.green()
             [old] = orca.workers
@@ -167,3 +291,56 @@ class ReviewAttemptTest(ReviewCase):
         call.assert_any_call("terminal", "close", "--terminal", old["terminal"])
         self.assertEqual(old["state"], "stopped")
         self.assertNotIn(old["dispatchId"], {lease.session.dispatch for lease in self.leases()})
+
+    def test_moved_head_releases_a_lost_goal_first_reply_only_after_proven_absence(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        with self.lose_first_reply():
+            self.green()
+        attempt = self.attempt()
+        [old] = orca.workers
+        [original] = self.reviewers()
+        self.remote_head.return_value = new_head = "8" * 40
+        self.tracking.branch_heads["task/a"] = new_head
+        listing = {"hostScope": {"hostIds": ["host"]}, "terminals": [{"recordedPaneKey": "pane"}]}
+
+        def replay(**fields):
+            self.assertEqual(fields["operation"], original["operation"])
+            if launches.call_count == 1:
+                raise OrcaError("lost replay response", "runtime_timeout")
+            return adapter.start_worker(**fields)
+
+        def commands(*args, **options):
+            if args[:2] == ("account", "list"):
+                return {"codex": {"activeAccountId": original["account"]}}
+            if args[:2] == ("agent", "launch"):
+                return {"outcome": {"kind": "terminal", "handle": old["terminal"], "paneKey": "pane",
+                                    "executionHostId": "host"}, "prompt": {"outcome": "handed-to-terminal"}}
+            if args[:2] == ("terminal", "rename"):
+                raise OrcaError("stale rename", "terminal_handle_stale")
+            self.assertEqual(args[:2], ("terminal", "list"))
+            return listing
+
+        adapter = Orca()
+        with (patch.object(orca, "start_worker", side_effect=replay) as launches,
+              patch.object(adapter, "call", side_effect=commands),
+              patch("fleet.orca.adapter.require_codex_wrapper")):
+            for count in (1, 2):
+                self.clock.now += 61
+                self.check()
+                self.assertEqual(launches.call_count, count)
+                self.assertEqual(self.attempt(), attempt)
+                self.assertEqual(worker_request(self.accounts, attempt.request), original["request"])
+            listing["terminals"].clear()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(launches.call_count, 3)
+        self.assertIsNone(self.attempt())
+        self.assertNotEqual(worker_request(self.accounts, attempt.request), original["request"])
+        self.assertEqual(self.leases(), [])
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("UPDATE tickets SET head_sha = ?, blocked = NULL, state = 'ci_green'", (new_head,))
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.reviewer().commit, new_head)
+        self.assertNotEqual(self.reviewer().session.dispatch, old["dispatchId"])

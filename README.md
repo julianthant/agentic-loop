@@ -38,8 +38,8 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
 Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
-shell call so the hook sees its deadline. An overdue tool gets Escape and a prompt. A turn end leaves an idle
-lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
+shell call so the hook sees its deadline. For an overdue tool, Fleet tries one interrupt if the worker has an Orca Dispatch.
+A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
 extended by advancing terminal output.
 
 `fleet lease update` also accepts a manual renewal from the owning session. The roadmap shows Orca's process
@@ -54,7 +54,8 @@ The worker can run the commands below directly. Explicit command options still o
 ### Goal-first agents
 
 Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews, so the
-brief's opening `/goal` is the first input. Sessions run outside Orca's Run with a `launch-<uuid>`
+brief is the first input. Its first line is the goal; Grok's prompt opens it with `/goal`, and other
+agents receive it as plain text. Sessions run outside Orca's Run with a `launch-<uuid>`
 lease identity from the request key; the terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
 milliseconds with 32 hex digits from the request key. Retries replay that launch. If Orca fails to
@@ -64,7 +65,8 @@ the old session by its terminal handle.
 
 Every routed agent takes this route. `orca_route`, empty by default, names agents that use
 `orca orchestration worker-start` instead, and only agents a tier or role route uses. Those may sit
-off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
+off the loop host and receive the plain goal line, including Grok. Write a Grok route as
+`grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
 `agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's
 `accounts.local_host` value if set). In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
 
@@ -75,23 +77,26 @@ off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.gr
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open a watcher terminal in the worktree and return.
   The watcher reports CI (up to 3 hours) or the command's exit and runs only while the session exists.
-- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
-  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures); a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
   Local asks register in the project store and remote asks through the tracking lease API, both before sending.
   An ended session's answer stays saved until a restart includes it or the successor receives it.
+  Each loop check forwards Run mail to the registered orchestrator, including during a terminal disconnect.
+  Failed forwards stay in `/api/decisions` with their original message ID and retry on later checks.
+  If Orca confirms the registered terminal is gone, pending mail waits for the next registration.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
   lease row to the new session keeping its start time, restarts and stage. Reviewer handoffs use the `fleet review` model preference.
-  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it prints `waiting:` and exits 75.
+  A relayed same-host coder handoff can stop the incumbent inside the launch reservation. If `fleet handoff` or `fleet restart` then fails, its error says whether the loop restarts the ticket or a retry joins an unconfirmed start. With no free seat it prints `waiting:` and exits 75.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
   Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
+- `fleet skip-ci <n> --reason <text>` (operator only, with `FLEET_OPERATOR_TOKEN`) clears the ticket's current head for review without waiting for task CI, after posting the reason on the issue once. A new push needs task CI or a new skip; landing CI still runs, and UI tickets are refused ([skipping task CI](docs/skip-ci.md)).
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.
@@ -149,11 +154,11 @@ The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owne
 `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
 The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
-uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
-card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
-milestone, parent or blocker is refused before anything is written. A failure after the issue
+uses `gh` to create the Task issue in that milestone, attach it to its parent, link its blockers,
+then add its board card in Todo, so a failed link leaves the card out of Todo. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
-already shows.
+already shows. `fleet ticket --audit` reports missing fields and broken links without changing anything. See [ticket briefs and the audit](docs/tickets.md).
 
 ## Orchestrator controls
 
@@ -174,24 +179,24 @@ environment, so set those in the shell profile.
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
-- A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
-  changes them). Lines written before those names read by their last part: `backend, hard` is
-  `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
-  `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
-  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
-  loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
-- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
-  the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
+- `Tier:` and `Kind:` count only at column 0 with exactly `Tier: ` or `Kind: `; the value, stripped of ASCII spaces,
+  must equal a configured tier key (`normal`, `hard`, `top` unless the machine configuration changes them) or `backend`
+  or `ui`. A missing `Tier:` line is `normal`. With no `Kind:` line, a Tier line that opens with `UI` makes the ticket
+  Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other value (`research`, `backend, hard`), a
+  Kind other than `backend` or `ui`, or a variant, indented or duplicate line starts nowhere: the loop and `fleet start`
+  report `waiting: unknown tier '<value or line>'; the tiers are ...`.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file and transfers the lease. The replaced coder's terminal is closed and its process confirmed gone before the new coder starts; an unconfirmed stop starts nothing and holds the ticket as an uncertain replacement until `fleet release`. Loop account switches and `fleet reroute` follow the same rule. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
-- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
-  detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.
+- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. A settled stuck item whose round or card Step records a wait (`Waiting on: issue:<n>`, `ticket:<n>`, `operator`, `ci`, ...) stays off the list while that wait holds; it returns when the round's recorded `Waiting on:` text or card Step changes, the wait is removed, the round moves, or seven days after the settlement. The wait is read from the round, never from the item's text, and a check that cannot see the round or shows no flag for it keeps the settlement. A stuck round with no recorded wait returns at the next check. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
+- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
+  state `Queued`, Status `Todo`, with no agent route, hold or leftover claim. Rerunning the same request resumes or replays it.
+  `fleet settle-round <n> --reason <text>` (orchestrator only) ends a closed ticket's round held because its PR merged on a different head or base. Inspect the merge first: the command drops the round, records the reason in the event log and runs the post-merge cleanup, which removes the task worktree and branch at the handed-off head. It prints the resources it `kept`, and the loop retries a cleanup that failed. It refuses an open issue, a round without that hold, and a round whose PR is still open.
+- `fleet force-land <n> --reason "<public reason>"` lets an authenticated operator bypass required checks for one unleased ticket. It requires GitHub admin access and admin enforcement off for the base branch. See [operator setup and retries](docs/force-land.md).
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
 - `fleet ticket-check start` starts one session on `roles.orchestrator` that reports overlapping
-  tickets and tickets out of date with the code.
+  tickets and tickets out of date with the code. `fleet findings` reads review blockers back out of stored verdicts ([findings](docs/findings.md)).
 
 Orca accepts a worker start in the loop's Run only from the Run's coordinator terminal. The loop
 records its tab's terminal on every start, and each control names the terminal recorded at the
@@ -200,14 +205,14 @@ The controls work from any terminal on the host, such as the orchestrator's. Res
 once after upgrading so the terminal is recorded. A start Orca refused, with no worker created,
 is retried under a new request. A start whose outcome is unknown still joins the same request.
 
-Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
-planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. `pr-body.md` starts with `Title: <Area>: <what the operator gets>`. Before landing CI, the loop writes that title, the rest of the file and a missing closing line to the draft PR, again if it holds no record of that write. Without that first line, the loop records a decision naming `pr-body.md` and writes nothing to the PR. The required PR metadata verdict comes from a PR-event run for that PR and landing head created after the recorded write. An event fired earlier can qualify if GitHub creates its run after the write. Fleet keeps metadata-only failures in landing and records a decision if no qualifying run appears within 10 minutes of the later of that write and the landing head.
+Planner, audit, ticket-check and findings sessions hold no lease and start in the project checkout. A repeated
+planner start for the same issue, or audit, ticket check or findings session on the same UTC day, finds the first one. `pr-body.md` starts with `Title: <Area>: <what the operator gets>`. Before landing CI, the loop writes that title, the rest of the file and a missing closing line to the draft PR, again if it holds no record of that write. Without that first line, the loop records a decision naming `pr-body.md` and writes nothing to the PR. The required PR metadata verdict comes from a PR-event run for that PR and landing head created after the recorded write. An event fired earlier can qualify if GitHub creates its run after the write. Fleet keeps metadata-only failures in landing and records a decision if no qualifying run appears within 10 minutes of the later of that write and the landing head.
 
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
-no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
+no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types and recheck blocked-by links through tracking before claiming a new start.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
@@ -218,8 +223,11 @@ The loop prompts after three hours without a new commit, progress note or card s
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
 verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
-Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
-clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
+Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done, clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps. Each close is also recorded as the ticket's outcome ([outcomes](docs/outcomes.md)).
+
+## Custody
+
+A resource budget is `custody.<name>.max_minutes` when that value is a finite number greater than zero, and 60 minutes otherwise. The loop checks once a minute. Its warning and its overdue decision can arrive up to one check late. A hold released after the budget, before that check, still produces one decision, and a later check does not raise another. Fleet leaves the resource held until a release. The mail that grants a promotion tells the coder to take the resource before any warning to release it.
 
 ## Loop
 
@@ -250,7 +258,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   its `Branch:` line on the seat's host (the branch is the backticked name or the first word, so
   ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on the first free route of its
   `Tier:` across the project's configured hosts, with a brief that
-  begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
+  begins with its goal line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request
   key, so Orca replays the first worker; a ticket that comes back to Todo claims again under a new
   key. While a coder's lease exists and its card is still in Todo, each check writes the route and
@@ -259,9 +267,9 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Prompt: send the session one line asking it to run `fleet lease update`. Interrupt: send Escape and a rerun prompt.
-- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
-  `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
+- Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
+- Release: close a held or non-work ticket's coder session, delete its lease and requeue its card: Status `Todo`, no Agent, no Agent state (a `Needs you` hold stays). The next check reports `released: held` and a `card` action, and
+  requeues any In Progress card with no lease, round or start in flight. A ticket closed without a merge gets the same card and keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous
@@ -269,6 +277,7 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Every Codex session needs the `codex` command on the loop host's `PATH` to be a wrapper that passes `--dangerously-bypass-hook-trust`, so a plugin hook the operator re-trusted never stops a worker at "Hooks need review". Fleet does not create or edit the wrapper. Before each local Codex start, Fleet resolves `codex` and reads that file. If it is missing or lacks the flag, as after a Codex update replaces the wrapper, the start is refused with a named error, the seat stays held, and the orchestrator decides.
 Fleet verifies managed accounts before opening a worker's lease. It reads Claude's running
 profile and uses Orca's launch receipt or a post-launch account read for other agents.
 When Orca lists no accounts for an agent configured with `orca_id = "system"`, Fleet launches with no selection change and records the system account.
@@ -290,23 +299,18 @@ name. For example, project `[hosts.build]` and account `hosts = ["build"]` use t
 environment = "Paired Build"
 ```
 
-The local key comes from `accounts.local_host` and defaults to `local`. Fleet refuses to start
-the loop or run ticket controls when a project names an unconfigured host. The paired server
-needs a registered checkout and a shell with `python3` and `orca` on its PATH. Fleet runs account
-commands in short-lived paired terminals and verifies their receipts. To use noninteractive SSH
-for a host's account commands, explicitly set `ssh_alias` on its machine entry.
-`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
-Each ping checks both the runtime and the account route. A claimed start or restart waits for an
-unreachable host to recover. Each loop check and each seat choice reads Orca's account usage once, just in time.
+The local key defaults to `local` and is set by `accounts.local_host`. Fleet refuses loop and ticket commands for projects with unconfigured hosts. The paired server needs a registered checkout and `python3` and `orca` on its PATH. Fleet runs account commands in short-lived paired terminals and verifies receipts. Set the host's `ssh_alias` to use noninteractive SSH for account commands.
+`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run. Pings check the runtime and account route. Claimed starts and restarts wait for unreachable hosts to recover. Each loop check and seat choice reads Orca's account usage once, just in time.
 
-Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
-`/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
-reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non-loopback
-`fleet loop --tracking` URL as a fallback when the worker has no URL set.
+Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts the session's dispatch and terminal to `/api/leases`. Set `FLEET_API_TOKEN` and a reachable `FLEET_API_URL` in the remote worker environment. If the worker has no URL set, the brief uses a non-loopback `fleet loop --tracking` URL.
+
+## Landing gates
+
+A ticket with `Gate:` other than `none` proves its gate once, on the head the loop is about to land. The loop merges development first, waits for green task CI and the carried PUSH on that merged head, then starts one gate round on that exact head. The round hands back with `fleet done --pushed <head>` on that same head and no new commit, and it is not a CI or landing round. The loop merges no development into the ticket while the round runs, or after it until a trusted `Ruling:` clears the gate; a cleared head lands even if the base moved. If no ruling arrives within `loop.gate_hold_minutes` (default 120) of the handback, the hold ends and the next merge makes a new head that is gated again.
 
 ## Seat choice
 
-`fleet.accounts.pick.pick_from_stores` reads accounts and project leases. An agent's weighted load sums its live sessions: a `hard` or `top` coder weighs 2, every other coder, reviewer and advisor 1. Orchestrator and planner sessions hold no lease, so `split.unleased` names the ones that run and each weighs 2 against its `roles` agent. A `hard` coder takes a Claude route while one has a free seat, and otherwise the first free route. Any other coder goes to the free agent with the lowest load, with tier order breaking ties. The optional `[split]` table overrides the defaults: `hard = 2`, `top = 2`, `normal = 1`, `reviewer = 1`, `advisor = 1`, `orchestrator = 2`, `planner = 2` and `unleased = ["orchestrator"]`. `limits.<account>.fill_weekly_by = "2026-12-10"` fills an account first. It takes every coder it has a free seat for, in every tier, while its weekly use is behind a straight line from the start of the weekly window to 100% at the end of that date (UTC) or at the window's reset, whichever comes first, and it is under its `one_session` thresholds. Otherwise the weighted split applies. Manual `fleet start` and `fleet restart` count live sessions across every registered project, leaving out the lease a restart replaces. Every cap, usage threshold, quota hold and stale-reading refusal still decides which routes are eligible, and the loop ranks no seat on a host it knows is down. A started loop start or restart shows each agent's weighted load as its pick saw it, then the fill pace that chose the seat, as in `started; coders codex 2, claude 4; filling claude weekly 29% of 58% pace`. The loop log keeps only `started` for a receipt with a fill pace. Reviewers first try the tier's free routes with the author model excluded, then retry with that model eligible. Advisors take the first free tier route excluding the author's model. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
+`fleet.accounts.pick.pick_from_stores` reads accounts and project leases. An agent's weighted load sums its live sessions: a `hard` or `top` coder weighs 2, every other coder, reviewer and advisor 1. Orchestrator and planner sessions hold no lease, so `split.unleased` names the ones that run and each weighs 2 against its `roles` agent. Coders go to the free agent with the lowest weighted load, with tier order breaking ties. The optional `[split]` table overrides the defaults: `hard = 2`, `top = 2`, `normal = 1`, `reviewer = 1`, `advisor = 1`, `orchestrator = 2`, `planner = 2` and `unleased = ["orchestrator"]`. `limits.<account>.fill_weekly_by = "2026-12-10"` fills an account first. It takes every coder it has a free seat for, in every tier, while its weekly use is behind a straight line from the start of the weekly window to 100% at the end of that date (UTC) or at the window's reset, whichever comes first, and it is under its `one_session` thresholds. Otherwise the weighted split applies. Manual `fleet start` and `fleet restart` count live sessions across every registered project, leaving out the lease a restart replaces. Every cap, usage threshold, quota hold and stale-reading refusal still decides which routes are eligible, and the loop ranks no seat on a host it knows is down. A started loop start or restart shows each agent's weighted load as its pick saw it, then the fill pace that chose the seat, as in `started; coders codex 2, claude 4; filling claude weekly 29% of 58% pace`. The loop log keeps only `started` for a receipt with a fill pace. Reviewers first try the tier's free routes with the author model excluded, then retry with that model eligible. Advisors take the first free tier route excluding the author's model. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or a handoff's unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
 
 `fleet review` uses Git ancestry to find the last session whose starting HEAD lacks the reviewed commit. It waits if a base is missing, Git cannot compare a base, the oldest base already contains the commit, or a later base lacks a commit that an earlier one contains. Coder sessions survive lease release. The loop removes them after confirming the issue closed and its leases ended. Tracking exposes the history as `coder_sessions`. Older trackers lack this history, so review waits before launching. UI tickets clear on green task CI before the authorship check.
 
@@ -357,41 +361,40 @@ before the progress file. If no seat is free, the loop records `waiting:` and re
 The loop check lists accounts over the threshold and records a `move` per handoff prompt or idle
 restart, and a `last call` for a kept session at 98%.
 
-A provider sign-in or billing refusal on the session's screen or during its launch holds its account
-with the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
-usage reading whose observation is newer than the hold clears it.
-For a sign-in failure during launch, the successful reading must be observed after a
-30-minute cooldown.
+A provider sign-in or billing refusal on the session's screen or during its launch holds its account with the reason `sign-in required`. Fleet retries the ticket on another available account.
+A successful usage reading whose observation is newer than the hold clears it. For a sign-in failure during launch, the successful reading must be observed after a 30-minute cooldown.
+
+A coder on a `claude/` or `codex/` route with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop observation is stuck if the screen ends in that agent's startup dialog, including its menu choices.
+The loop holds the account as `blocked at startup prompt` for 12 hours and quotes the matched dialog in the `blocked` decision. It moves the ticket to another agent's route, using another project host when the current host has no eligible seat. While all alternates are busy, the lease and coding round stay and later account readings leave the startup retry in place. The hold is written once per failed launch. The prompt stays unanswered for the operator to dismiss by hand in that CLI. The recognised dialogs are Codex's hook review and folder trust, and Claude's folder trust. After the same limit, any other screen raises one `no first turn` decision per session, naming the account and quoting the last 15 non-blank lines. The account is not held and the ticket stays where it is. Other routes report no turns, so neither check covers them.
 
 ## Page
 
 Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bind` or `--port` changed it. `fleet serve` answers that URL with the built page in `web/dist` and answers `/api` with the tracking API, on the same origin. Launchd keeps `fleet serve` running. After a merge the idle service exits and launchd starts it again; the new process runs `npm run build` in `web/` when `web/dist` is missing or that merge changed `web/`. A merge that leaves `web/` unchanged keeps the build already in `web/dist`. When `FLEET_API_TOKEN` is set, every `/api` route, including the event stream, still requires `Authorization: Bearer <token>` and still rejects a foreign Origin. A browser can open the page with no Authorization header. The page and its other files use the same Host and Origin checks as `/api`, and a foreign Host is refused before any file is sent. The served page embeds that token only when the request passes the Host check and comes from a loopback client, whatever the bind address, and sends it on its `/api` fetches and on the event stream, because a browser cannot set `Authorization` on `EventSource`. A client that is not on loopback gets the built page without the token. Open `http://127.0.0.1:8790/` on the machine that runs the service, including when launchd binds `0.0.0.0`; that Host must be allowed, as with `--host-name`. The token stays out of the repository. `web/` is the roadmap page for every project the tracking service serves. It reads the tracking API and follows its stream; the project switcher picks the project. Milestone names and order come from the API.
 
-- Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
-  (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
-  is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
-- **Who** column: the newest lease on two lines, role and short model on top, then account, host,
-  lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
+- Header: the full-suite **health chip** (a dot and one word: Pass, Red, Running, Breaker or Unavailable, then the short SHA; its popover gives the reason, the red-file count with their tickets and a link to the run's commit), **Check loop** (it names the loop when the loop is down, paused or a host is down; a failed check shows one dismissible notice at the bottom right with a next step and the response status, and the header stays put), **Usage**
+  (the reading the last pick used, with its Orca age) and the update status: `Live` with the countdown to the next GitHub read, or `Reconnecting…` while the stream is down. When issues, milestones or CI results are stale or failing, one notice replaces the countdown with the local time of the oldest last read (or `last read unknown`) and of the next retry when known. **Sources** lists each source with its own error. The notice clears at the next good read.
+  Below it, one line counts Active, Todo, Blocked, Waiting and Held tickets by board status. Each count but Active opens its tickets, and closes them on a second click, with the reason: the `wait:*` label and step, the open blockers, the hold label, or the ticket's place in the start queue.
+- **Worker** column: a round in task CI or review with no lease reads `Waiting on task CI` or `Waiting on review`, and any other ticket with no lease reads `No lease`. Otherwise each lease shows role and short model on top, then account, host, `On ticket` (time since the lease started), the worker's state, `Last lease update` and `Last activity` (one entry when both ages match, `Last activity unknown` when the worker has reported none), coder restarts and escalations.
+  The full route is the tooltip. A lease update past 10 minutes turns amber unless the worker is idle on a ticket that is waiting; an exited worker and an overdue tool call are always amber.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
-- **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
-  built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
-  account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
+- **Active** (the first section): **Custody** on the left and **Needs action** on the right share a row; they stack on a phone, and one alone takes the full width. **Needs action** lists open `wait:operator` tickets and unanswered worker questions with the decision asked for. Below them, a table lists tickets whose board status is Active (a live coder or reviewer, or CI, review or landing in flight), by milestone in the loop's queue order (issue number). Its columns are Ticket, Stage (the Code → Task CI → Review → Merge track built from the card stage, the lease and the linked PR, with the PR link), Status and Worker (a coder queued for custody drops its lease update there; the status shows `Queued for <resource>, #<position>` once). Below 1024 pixels each ticket is a labelled group instead.
+- **Ticket explanation**: the issue number links to GitHub. The ticket name, a wave square or a ticket name in any list opens a small popover with the linked title, without its `area / lane:` prefix, and one to three bullets about the work. The page works the bullets out from the tracked issue body each time the issue updates, with no other request: an authored `Summary:` when there is one, otherwise the Outcome, then Work, then Acceptance items. It leaves out ticket fields, file paths, logs, test-only items and text that repeats the title, and marks a shortened sentence with `…`. An issue with no usable description says so. While the issue data is stale, the last bullet says when it was read.
+- **Ticket evidence**: the status in the table, the state beside a ticket in a list and **Full question** in Needs action open one status, then the question or wait reason, with the decision first when the message states one and otherwise an excerpt. **Full message** shows the original text; Fleet warnings, CI and FIX counts, the worker and dependencies are listed apart from it. A row marks a worker question `Worker question:` and a Fleet warning (such as an uncertain replacement) `Fleet warning:`, and shows one warning with a count of the rest. A Feature name opens its tickets and dependencies. Every popover opens below its trigger, flips above when there is more room there, keeps 12 pixels from each viewport edge and stays on screen while the page scrolls or resizes; once its trigger has fully left the viewport it closes and returns focus to the trigger without moving the page. Its close control stays in the corner while long content wraps and scrolls inside it; Escape, a click outside or the close control dismiss it and return focus to the trigger. Switching project closes it.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
-  tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
+  tickets are all held fold behind a button. Each cell starts at the top of its row. A square opens the ticket explanation and a Feature opens its dependencies. A dropdown
   limits the graph to one milestone.
 - **Milestones**: closed of total tickets (Tasks and Bugs only, from tracking's per-milestone counts, so old closed tickets still count) and open work by state, then two views: **Tickets** lists the
   open tickets by state (available, with how many each unblocks; blocked, with what each waits on)
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
 
-States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
+States: Needs attention (shown on a ticket as `Worker question` for an unanswered message, `Needs you` for an operator hold or wait, or `Waiting on orchestrator`), In progress (a lease or an In Progress card), Held (a Todo ticket labelled
 `later`), Blocked (an open `blocked_by` or a blocked round), Waiting (a round with no lease whose
 `waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
-green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
+green, in progress blue, Needs attention amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
-Below 1024px the page splits into Now, Roadmap and Milestones tabs.
+On a phone, ticket and Feature titles wrap in full, ticket rows put their state under the title, milestone titles and counts wrap, blocker states drop under their links, and Outcomes lists each tier and route with its own metrics instead of a sideways-scrolling table. The page shows Active, Roadmap, Milestones and Outcomes one after another, in that order, in a single scroll with no top-level tabs and no Next up panel. The Sections links under the counts jump to each one and stay at the top while scrolling. Controls inside a section (the Roadmap milestone filter, each milestone's Tickets and Features views, the Outcomes window) keep their setting through live updates, and an update does not move the reader.
 
 In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

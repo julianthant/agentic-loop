@@ -14,6 +14,10 @@ def conflict_notes(loop, project, state):
     if pull["headRefOid"] != state.head_sha:
         raise GitHubError("the ticket pull request head does not match the round")
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
+    return preview(project, state, git)[1]
+
+
+def preview(project, state, git):
     for _ in range(PREVIEW_ATTEMPTS):
         base = landing.base_head(project)
         git.fetch_base(base)
@@ -22,7 +26,20 @@ def conflict_notes(loop, project, state):
     else:
         raise GitHubError("the base branch kept moving during the conflict preview")
     _, paths = git.merge_tree(state.head_sha, base)
-    return "\n".join((f"{CONFLICT_NOTES}{base} into the task branch and resolve:", *paths)) if paths else None
+    notes = "\n".join((f"{CONFLICT_NOTES}{base} into the task branch and resolve:", *paths)) if paths else None
+    return base, notes
+
+
+def retry_landing(loop, project, state, store, git, pulls, pull, sample):
+    base, notes = preview(project, state, git)
+    if not notes and (sample or base == state.landing_base or landing.gate_held(loop, state)):
+        return False
+    pulls.draft(pull)
+    if notes:
+        store.enter_landing(state, "landing_retry", base=base, notes=notes, clear_hold=True)
+    else:
+        store.settle_landing(state, "push")
+    return True
 
 
 def route_conflict(loop, project, state):

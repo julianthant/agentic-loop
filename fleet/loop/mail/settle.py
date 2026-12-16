@@ -1,3 +1,4 @@
+from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -25,7 +26,8 @@ def _issue_state(tracking, repository, issue, cache):
     key = (repository, issue)
     if key not in cache:
         try:
-            cache[key] = (tracking.issue(repository, issue) or {}).get("state") if tracking is not None else None
+            state = issue_state(tracking, *key) if tracking is not None else None
+            cache[key] = decision_issue(tracking, *key).get("state") if state == "closed" else state
         except Exception:
             cache[key] = None
     return cache[key]
@@ -63,9 +65,9 @@ def settlements(decisions, projects, tracking, late=False):
     return found
 
 
-def settle(store, log, decisions, reasons):
+def settle(store, log, decisions, reasons, now=None):
     by_id = {decision.message_id: decision for decision in decisions}
-    settled = store.settle_stranded({question: by_id[question].forward_id for question in reasons if question in by_id})
+    settled = store.settle_stranded({question: by_id[question].forward_id for question in reasons if question in by_id}, now)
     for question in settled:
         log(f"fleet loop: mail {question}: settled: {reasons[question]}")
     return set(settled)
@@ -81,9 +83,9 @@ def auto_settle(store, log, projects, tracking, late=False):
         return set()
 
 
-def settle_by_hand(store, message_id, reason, log):
+def settle_by_hand(store, message_id, reason, log, now=None):
     decision = next((row for row in store.list_decisions() if row.message_id == message_id), None)
     if decision is None:
         return False
-    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"})
+    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"}, now)
     return True

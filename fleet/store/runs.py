@@ -5,6 +5,7 @@ from contextlib import closing
 from hashlib import sha256
 from time import time
 
+from .database import connect
 from .errors import StoreError
 
 KEPT = 50
@@ -372,7 +373,7 @@ class _database:
 
     def __enter__(self):
         try:
-            self.connection = sqlite3.connect(self.path)
+            self.connection = connect(self.path)
             self.connection.row_factory = sqlite3.Row
             with self.connection:
                 for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE,

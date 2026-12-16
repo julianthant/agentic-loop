@@ -11,6 +11,7 @@ WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 DEFAULT_SESSIONS = 4
 DEFAULT_PARK_MINUTES = {"claude": 55, "codex": 23 * 60}
+DEFAULT_GATE_HOLD_MINUTES = 120
 DEFAULT_SPLIT = {"hard": 2, "top": 2, "normal": 1, "reviewer": 1, "advisor": 1, "orchestrator": 2, "planner": 2}
 UNLEASED_ROLES = ("orchestrator", "planner")
 
@@ -108,9 +109,16 @@ def load_machine(environ=os.environ):
         config = read_toml(path)
     except FileNotFoundError:
         config = {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split", "tracking"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
+    hourly_limits = {}
+    tracking = config.get("tracking", {})
+    if "rest_hourly_limit" in tracking:
+        limit = tracking["rest_hourly_limit"]
+        if type(limit) is not int or limit < 1:
+            raise ConfigError(f"{path}: 'tracking.rest_hourly_limit' must be a positive integer")
+        hourly_limits["rest"] = limit
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
     roles = {**DEFAULT_ROLES, **config.get("roles", {})}
     for name, routes in tiers.items():
@@ -170,6 +178,9 @@ def load_machine(environ=os.environ):
     if not isinstance(parking, dict) or not all(
             agent in agents and type(minutes) is int and minutes >= 0 for agent, minutes in parking.items()):
         raise ConfigError(f"{path}: 'loop.park_minutes' must map configured agents to nonnegative minutes")
+    gate_hold = loop.get("gate_hold_minutes", DEFAULT_GATE_HOLD_MINUTES)
+    if type(gate_hold) is not int or gate_hold < 0:
+        raise ConfigError(f"{path}: 'loop.gate_hold_minutes' must be a nonnegative integer")
     paused = loop.get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
@@ -215,12 +226,14 @@ def load_machine(environ=os.environ):
             else:
                 del accounts[name]
     return {
+        "hourly_limits": hourly_limits,
         "tiers": tiers,
         "roles": roles,
         "accounts": accounts,
         "limits": limits,
         "paused": paused,
         "park_minutes": DEFAULT_PARK_MINUTES | parking,
+        "gate_hold_minutes": gate_hold,
         "hosts": hosts,
         "goal_first": goal_first,
         "orca_route": orca_route,

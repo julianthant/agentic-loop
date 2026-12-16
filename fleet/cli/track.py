@@ -66,8 +66,8 @@ def run(args):
     return 0
 
 
-def tracking_request(route, body=None, **query):
-    url = os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790").rstrip("/") + f"/api/{route}"
+def tracking_request(route, body=None, *, endpoint=None, **query):
+    url = (endpoint or os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790")).rstrip("/") + f"/api/{route}"
     headers = {"Content-Type": "application/json"} if body is not None else {}
     if token := os.environ.get("FLEET_API_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
@@ -78,6 +78,13 @@ def tracking_request(route, body=None, **query):
 def api(route, body=None, *, timeout=TIMEOUT, **query):
     """GET (no body) or POST one tracking API route and return its JSON reply."""
     return call(route, tracking_request(route, body, **query), json.load, timeout)
+
+
+def fresh_issue(repo, number):
+    sample = api("issues", repo=repo, number=number, fresh="1")
+    if not isinstance(sample, dict) or sample.get("stale") or not isinstance(sample.get("data"), dict):
+        raise TrackingError("tracking has no fresh issue data")
+    return sample["data"]
 
 
 def call(route, request, read, timeout=TIMEOUT):

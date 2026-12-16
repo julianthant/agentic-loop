@@ -1,86 +1,100 @@
 import { isOpen, type Row } from '../lib/model.ts'
-import { useState } from 'react'
-import { KIND_LABEL, kindOf, shortTitle, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Details, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
+import { useState, type ReactNode } from 'react'
+import { headlineOf } from '../lib/attention.ts'
+import { readableTitle } from '../lib/explain.ts'
+import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
-import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
+import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from './ui.tsx'
 
-function Status({ row }: { row: Row }) {
-  const s = statusOf(row)
+function Status({ m, row }: { m: Model; row: Row }) {
+  const head = headlineOf(row, m.haltOf(row))
   return (
-    <div className="grid gap-0.5">
-      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={kindOf(row)} className="size-3.5" />{s.label}</span>
-      <RoundNotes status={s} />
+    <div className="grid min-w-0 gap-2">
+      <Evidence m={m} row={row} label={head.label} className="justify-self-start font-medium"><Mark kind={head.kind} className="size-3.5" />{head.label}</Evidence>
+      <Notes notes={head.notes} compact />
+      <Chain m={m} row={row} />
+      {head.counters && <p className="text-muted-foreground">{head.counters}</p>}
+      <Warnings warnings={head.warnings} compact />
     </div>
+  )
+}
+
+function Chain({ m, row }: { m: Model; row: Row }) {
+  const kind = kindOf(row)
+  const waits = kind === 'wait' || kind === 'blk' ? m.waitsText(row) : null
+  const blocks = m.blocksText(row)
+  return (
+    <>
+      {waits && <p className="text-muted-foreground [overflow-wrap:anywhere]">{waits}</p>}
+      {blocks && <p className="[overflow-wrap:anywhere]">{blocks}</p>}
+    </>
   )
 }
 
 const Title = ({ m, row }: { m: Model; row: Row }) => {
   const parent = m.find(row.parent)
   return (
-    <div className="min-w-0">
-      <IssueLink row={row} className="font-semibold [overflow-wrap:anywhere]">{row.title}</IssueLink>
-      <p className="text-xs text-muted-foreground">#{row.number}{parent && ` · ${parent.title}`}</p>
+    <div className="grid min-w-0 justify-items-start gap-2">
+      <IssueLink row={row} className="text-muted-foreground hover:text-foreground">#{row.number}</IssueLink>
+      <TicketName m={m} row={row} className="font-semibold" />
+      {parent && <p className="text-muted-foreground [overflow-wrap:anywhere]">{readableTitle(parent.title)}</p>}
     </div>
   )
 }
 
-function Waiting({ m }: { m: Model }) {
-  if (!m.waiting.length) return null
-  return (
-    <details className="mt-4 border-t pt-3 text-[13px] text-muted-foreground">
-      <summary className="cursor-pointer rounded-md py-1 font-semibold hover:text-foreground">Waiting · {m.waiting.length}</summary>
-      <ul>{m.waiting.map((row) => (
-        <li key={row.number} className="min-w-0 border-b py-2 last:border-b-0">
-          <IssueLink row={row} className="block truncate font-medium">#{row.number} {row.title}</IssueLink>
-          <p className="truncate text-xs" title={row.parked}>{row.parked}</p>
-        </li>
-      ))}</ul>
-    </details>
-  )
+type Section = { name: string; rows: Row[] }
+export function ActiveTable({ m, sections }: { m: Model; sections: Section[] }) {
+  return sections.length ? <Active m={m} sections={sections} /> : <div className={card}><Empty>No ticket is active right now.</Empty></div>
 }
 
-export function NowTable({ m }: { m: Model }) {
-  return <>{m.sections.length ? <Active m={m} /> : <Empty>No ticket has work on it right now.</Empty>}<Waiting m={m} /></>
-}
+const COLUMNS: { name: string; width: string; cell: (props: { m: Model; row: Row }) => ReactNode }[] = [
+  { name: 'Ticket', width: 'w-[38%]', cell: Title },
+  { name: 'Stage', width: 'w-px', cell: StageTrack },
+  { name: 'Status', width: 'w-[30%]', cell: Status },
+  { name: 'Worker', width: '', cell: Who },
+]
 
-function Active({ m }: { m: Model }) {
-  const head = (s: Model['sections'][number]) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
+function Active({ m, sections }: { m: Model; sections: Section[] }) {
+  const head = (s: Section) => <>{s.name} <span className="font-normal text-muted-foreground">· {s.rows.length}</span></>
+  const band = 'bg-muted/60 px-5 py-2 text-left font-medium'
   return (
-    <>
-      <div className="grid gap-4 md:hidden">
-        {m.sections.map((s) => (
+    <div className="min-w-0 overflow-hidden rounded-xl border bg-card text-sm leading-5">
+      <div className="lg:hidden">
+        {sections.map((s) => (
           <section key={s.name} aria-label={s.name}>
-            <h3 className="rounded-md bg-muted px-2 py-1.5 text-[13px]">{head(s)}</h3>
+            <h3 className={band}>{head(s)}</h3>
             <ul>{s.rows.map((row) => (
-              <li key={row.number} className="grid gap-2 border-b py-3 last:border-b-0">
-                <Title m={m} row={row} /><Status row={row} /><StageTrack row={row} compact /><Who row={row} />
+              <li key={row.number} className="grid grid-cols-[minmax(0,1fr)] gap-5 border-b p-5">
+                <Title m={m} row={row} />
+                <dl className="grid grid-cols-[minmax(0,1fr)] gap-4">
+                  {COLUMNS.slice(1).map(({ name, cell: Cell }) => (
+                    <div key={name} className="grid gap-x-4 gap-y-1 sm:grid-cols-[5rem_minmax(0,1fr)]"><dt className="text-muted-foreground">{name}</dt><dd className="min-w-0"><Cell m={m} row={row} /></dd></div>
+                  ))}
+                </dl>
               </li>
             ))}</ul>
           </section>
         ))}
       </div>
-      <table className="w-full border-collapse text-[13px] max-md:hidden">
-        <thead><tr className="border-b text-left text-xs text-muted-foreground">
-          <th className="py-2 pr-3 font-medium">Ticket</th><th className="py-2 pr-3 font-medium">Stage</th>
-          <th className="py-2 pr-3 font-medium">Status</th><th className="py-2 font-medium">Who</th>
+      <table className="w-full border-collapse max-lg:hidden">
+        <caption className="sr-only">Active tickets by milestone</caption>
+        <thead><tr className="border-b text-left text-muted-foreground">
+          {COLUMNS.map(({ name, width }) => <th key={name} scope="col" className={cn('px-5 py-3 font-medium', width)}>{name}</th>)}
         </tr></thead>
-        {m.sections.map((s) => (
-          <tbody key={s.name}>
-            <tr><th scope="rowgroup" colSpan={4} className="bg-muted px-2 py-1.5 text-left text-[13px]">{head(s)}</th></tr>
+        {sections.map((s) => (
+          <tbody key={s.name} className="border-b last:border-b-0">
+            <tr><th scope="rowgroup" colSpan={COLUMNS.length} className={band}>{head(s)}</th></tr>
             {s.rows.map((row) => (
               <tr key={row.number} className="border-b align-top last:border-b-0">
-                <td className="max-w-[340px] py-2.5 pr-3"><Title m={m} row={row} /></td>
-                <td className="py-2.5 pr-3"><StageTrack row={row} /></td>
-                <td className="max-w-[320px] py-2.5 pr-3"><Status row={row} /></td>
-                <td className="py-2.5"><Who row={row} /></td>
+                {COLUMNS.map(({ name, cell: Cell }) => <td key={name} className="p-5"><Cell m={m} row={row} /></td>)}
               </tr>
             ))}
           </tbody>
         ))}
       </table>
-    </>
+    </div>
   )
 }
 
@@ -137,18 +151,18 @@ export function RoadmapGrid({ m }: { m: Model }) {
               const done = [...r.cells.values()].reduce((n, c) => n + c.done, 0)
               return (
                 <tr key={r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
-                  <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-normal">
-                    {r.feature ? <Pop trigger={
-                      <button type="button" className="block w-full truncate text-left font-semibold hover:underline">{r.feature.title}</button>
-                    }><Details m={m} row={r.feature} /></Pop> : <span className="font-semibold text-muted-foreground">Not in a Feature</span>}
+                  <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
+                    {r.feature ? <Pop label={`Feature #${r.number}`} trigger={
+                      <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{r.feature.title}</button>
+                    }><Details m={m} row={r.feature} /></Pop> : <span className="block py-1 font-semibold text-muted-foreground">Not in a Feature</span>}
                     <span className="block text-xs text-muted-foreground">{done} closed · {r.left} open</span>
                   </th>
                   {waves.map((w) => {
                     const c = r.cells.get(w)
                     return (
-                      <td key={w} className={cn('px-1.5 py-1 align-middle', band(w))}>
-                        {c && <span className="flex flex-wrap items-center gap-0.5">
-                          {c.done > 0 && <span className="mr-1"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
+                      <td key={w} className={cn('px-1.5 py-2 align-top', band(w))}>
+                        {c && <span className="flex flex-wrap items-start gap-0.5">
+                          {c.done > 0 && <span className="mr-1 inline-flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
                           {c.open.map((row) => <Square key={row.number} m={m} row={row} wave={w} />)}
                         </span>}
                       </td>
@@ -170,31 +184,43 @@ export function RoadmapGrid({ m }: { m: Model }) {
   )
 }
 
-const waitNote = (m: Model, row: Row) => {
-  const known = m.blockers(row).map((b) => `#${b.number}`)
-  return known.length ? `waits on ${known.join(', ')}` : 'waits on another repository'
-}
-
 function note(m: Model, row: Row) {
   const kind = kindOf(row)
-  if (row.round) return statusOf(row).label
-  if (kind === 'ready') return m.holds(row.number) ? `unblocks ${m.holds(row.number)}` : 'unblocks none'
-  if (kind === 'blk') return waitNote(m, row)
-  if (kind === 'held') return 'labelled later'
-  return statusOf(row).label
+  const blocks = m.blocksText(row)
+  if (kind === 'ready' && !row.round) return blocks ?? 'blocks none'
+  const base = !row.round && (kind === 'blk' || kind === 'wait') ? m.waitsText(row) ?? statusOf(row).label : statusOf(row).label
+  return blocks ? `${base} · ${blocks}` : base
 }
 
 type View = Model['milestones'][number]
-const scroll = 'max-h-80 overflow-y-auto pr-1'
+const FIRST = 6
+
+function ShowAll({ total, label, children }: { total: number; label: string; children: (limit: number) => ReactNode }) {
+  const [all, setAll] = useState(false)
+  const limit = all ? total : FIRST
+  return (
+    <>
+      {children(limit)}
+      {total > FIRST && (
+        <button type="button" aria-expanded={all} onClick={() => setAll(!all)}
+          className="justify-self-start rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+          {all ? `Show fewer ${label}` : `Show all ${total} ${label}`}
+        </button>
+      )}
+    </>
+  )
+}
 
 function TicketsView({ m, v }: { m: Model; v: View }) {
   if (!v.tickets.length) return <Empty>No open tickets.</Empty>
   return (
-    <div className={`grid gap-3 ${scroll}`}>
+    <div className="grid gap-3">
       {v.tickets.map((g) => (
         <section key={g.kind} aria-label={KIND_LABEL[g.kind]} className="grid gap-0.5">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold"><Mark kind={g.kind} className="size-3.5" />{KIND_LABEL[g.kind]} · {g.rows.length}</h4>
-          <ul className="-mx-1.5 grid">{g.rows.map((row) => <TicketButton key={row.number} m={m} row={row} label={shortTitle(row)} note={note(m, row)} />)}</ul>
+          <ShowAll total={g.rows.length} label="tickets">
+            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>}
+          </ShowAll>
         </section>
       ))}
     </div>
@@ -205,10 +231,10 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
   const total = s.tickets.length
   const label = s.kind === 'done' ? 'Done' : KIND_LABEL[s.kind]
   return (
-    <Pop trigger={
+    <Pop label={`Feature #${f.number}`} trigger={
       <button type="button" aria-label={`${f.title}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
         <Mark kind={s.kind} />
-        <span className="truncate text-[13px] font-semibold">{f.title}</span>
+        <span className="text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
         {total > 0 ? (
           <span className="flex items-center gap-2">
             <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * s.done) / total}%` }} /></span>
@@ -223,15 +249,21 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
 function FeaturesView({ m, v }: { m: Model; v: View }) {
   if (!v.features.length && !v.loose.length) return <Empty>No open Features.</Empty>
   const kids = (rows: Row[]) => (
-    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} label={shortTitle(row)} note={note(m, row)} />)}</ul>
+    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>
   )
   return (
-    <ul className={`-mx-1.5 grid gap-1.5 ${scroll}`}>
-      {v.features.map(({ f, s }) => (
-        <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
-      ))}
-      {v.loose.length > 0 && <li><p className="px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground">Not in a Feature</p>{kids(v.loose)}</li>}
-    </ul>
+    <div className="grid gap-1">
+      <ShowAll total={v.features.length} label="Features">
+        {(limit) => (
+          <ul className="-mx-1.5 grid gap-1.5">
+            {v.features.slice(0, limit).map(({ f, s }) => (
+              <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
+            ))}
+            {v.loose.length > 0 && <li><p className="px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground">Not in a Feature</p>{kids(v.loose)}</li>}
+          </ul>
+        )}
+      </ShowAll>
+    </div>
   )
 }
 
@@ -252,8 +284,8 @@ export function Milestones({ m }: { m: Model }) {
     <ol className="grid grid-cols-3 gap-4 max-xl:grid-cols-2 max-md:grid-cols-1">
       {m.milestones.map((v) => (
         <li key={v.milestone.number} aria-label={v.milestone.title} className="grid min-w-0 content-start gap-4 rounded-xl border bg-card p-5">
-          <div className="flex items-baseline gap-2">
-            <h3 className="min-w-0 text-[15px] font-bold">{v.milestone.title}</h3>
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h3 className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{v.milestone.title}</h3>
             <span className="ml-auto text-right text-[13px] whitespace-nowrap text-muted-foreground">
               <b className="text-xl font-bold text-foreground">{v.total ? Math.round((100 * v.closed) / v.total) : 0}%</b> · {v.closed}/{v.total} closed
             </span>

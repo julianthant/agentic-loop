@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,22 +40,28 @@ class GitHub:
     def __init__(self, run=gh):
         self._run = run
 
-    def rest(self, method, path, fields=None):
+    def rest(self, method, path, fields=None, *, response_type=dict):
         result = self._run(["api", "--method", method, path, "--input", "-"], json.dumps(fields or {}).encode())
         data = _json(result.stdout)
-        if result.returncode != 0 or not isinstance(data, dict):
+        if result.returncode != 0 or not isinstance(data, response_type):
             raise GitHubError(f"GitHub {method} {path} failed: {_message(data, result)}")
         return data
 
     def graphql(self, query, variables, *, partial=False):
         payload = json.dumps({"query": query, "variables": variables}).encode()
-        result = self._run(["api", "graphql", "--input", "-"], payload)
-        body = _json(result.stdout)
+        result = self._run(["api", "graphql", "--input", "-", "--include"], payload)
+        headers, _, raw = result.stdout.replace(b"\r\n", b"\n").partition(b"\n\n")
+        body = _json(raw if headers.startswith(b"HTTP/") else result.stdout)
         data = body.get("data") if isinstance(body, dict) else None
         errors = body.get("errors") or [] if isinstance(body, dict) else []
         missing = {tuple(error.get("path") or ()) for error in errors if isinstance(error, dict)}
         if not isinstance(data, dict) or errors and not (partial and all(missing)):
-            raise GitHubError(f"GitHub GraphQL failed: {_message(body, result)}")
+            message = _message(body, result)
+            if "rate limit" in message.lower() or any(
+                    isinstance(error, dict) and error.get("type") == "RATE_LIMITED" for error in errors):
+                reset = re.search(rb"(?im)^x-ratelimit-reset:[ \t]*([0-9]{1,10})$", headers)
+                message = "rate limit reached" + (f", reset_at={int(reset[1])}" if reset else "")
+            raise GitHubError(f"GitHub GraphQL failed: {message}")
         return (data, missing) if partial else data
 
     def comment(self, repo, number, body):

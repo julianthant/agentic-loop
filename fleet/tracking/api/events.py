@@ -1,9 +1,9 @@
-"""A bounded change stream with an explicit reset for slow or new subscribers."""
-
+import sys
 from collections import deque
 from threading import Condition, Event, Thread
 import json
 
+from fleet.config.project import ConfigError
 from fleet.store import StoreError
 
 
@@ -61,18 +61,28 @@ class Observer:
         self.thread = Thread(target=self._observe, daemon=True)
 
     def _observe(self):
+        failure = None
         while not self.stop.is_set():
             try:
-                self._tracking.publish_events()
-            except StoreError:
-                pass
-            revision = self._tracking.events.revision()
-            for (resource, repo), data in self._tracking.event_sources():
-                if self.stop.is_set():
-                    return
-                key = resource, repo
-                if key in self._seen and self._seen[key] == data:
-                    continue
-                if self._tracking.events.publish(resource, {"repository": repo, "data": data}, observed_at=revision):
-                    self._seen[key] = data
+                self._cycle()
+                failure = None
+            except (StoreError, ConfigError) as error:
+                if str(error) != failure:
+                    print(f"fleet serve: the event observer skipped a cycle: {error}", file=sys.stderr)
+                failure = str(error)
             self.stop.wait(0.5)
+
+    def _cycle(self):
+        try:
+            self._tracking.publish_events()
+        except StoreError:
+            pass
+        revision = self._tracking.events.revision()
+        for (resource, repo), data in self._tracking.event_sources():
+            if self.stop.is_set():
+                return
+            key = resource, repo
+            if key in self._seen and self._seen[key] == data:
+                continue
+            if self._tracking.events.publish(resource, {"repository": repo, "data": data}, observed_at=revision):
+                self._seen[key] = data

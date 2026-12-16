@@ -3,6 +3,7 @@
 import os
 import sys
 
+from fleet.loop.run.ownership import guarded_close
 from fleet.cli.lease import _issue_number
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import load_machine, orca_target
@@ -48,7 +49,7 @@ def close_spawned(orca, leases, owner, *, include_live, allow_missing=False):
         try:
             if target not in orcas:
                 orcas[target] = Orca(timeout=60, **orca_target(load_machine(), target))
-            orcas[target].close_terminal(terminal)
+            guarded_close(orcas[target], terminal, dispatch=entry.get("dispatch"), host=target)
         except (OrcaError, ConfigError) as error:
             errors.append(str(error))
     if errors:

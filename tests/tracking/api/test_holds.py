@@ -97,6 +97,27 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(self.holds(), {})
         self.assertEqual(self.card_writes[-2:], [("card", "stage", "Coding"), ("card", "step", "Back to work")])
 
+    def test_only_the_owners_landed_step_write_records_its_park(self):
+        self.open_lease()
+        owner = {"role": "coder", **OWNER}
+        park = {"field": "step", "value": "Waiting on: operator"}
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, park | {"owner": owner})[0], 400)
+        self.assertEqual(self.request(CARDS, park)[0], 200)
+        self.assertNotIn("step", self.harness())
+        self.assertEqual(self.request(CARDS, park | {"owner": owner})[0], 200)
+        step = self.harness()["step"]
+        self.assertEqual(step["text"], "Waiting on: operator")
+        self.request(CARDS, {"field": "step", "value": "Elsewhere", "owner": owner | {"terminal": "someone-else"}})
+        self.assertEqual(self.harness()["step"], step)
+        self.assertEqual(self.request(CARDS, {"field": "step", "value": None, "owner": owner})[0], 200)
+        self.assertNotEqual(self.harness()["step"]["id"], step["id"])
+        self.assertIsNone(self.harness()["step"]["text"])
+
+    def harness(self):
+        with self.store() as store:
+            return store.list_leases()[0].harness or {}
+
     def test_a_successor_that_receives_the_answer_clears_the_hold_and_its_predecessor_cannot(self):
         self.open_lease()
         self.ask()
@@ -287,7 +308,7 @@ class QuestionHoldTest(TestCase):
 
     def test_a_fresh_issue_read_is_only_for_one_issue(self):
         sources = self.poller.snapshot("team/project")
-        self.poller.issue = lambda repo, number: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])
+        self.poller.issue = lambda repo, number, *, caller: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])
         self.assertEqual(self.request("/api/issues?repo=team/project&number=7&fresh=1")[0], 200)
         for query in ("number=7&fresh=0", "fresh=1"):
             with self.subTest(query=query):

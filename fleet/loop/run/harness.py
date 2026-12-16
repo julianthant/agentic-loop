@@ -1,5 +1,8 @@
 import hashlib
+import re
 from functools import partial
+from math import inf, nextafter
+from os import environ
 from time import time
 
 from fleet.accounts.pick import account_limit
@@ -10,16 +13,46 @@ from fleet.loop.decide.liveness import exited_after_handoff, liveness_action
 from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
-from fleet.store import lease_activity, open_project
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
+from fleet.orca.launch import launched
+from fleet.store import Decision, DecisionsStore, lease_activity, open_project
+from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
 LIMIT_LINES = 15
+FIRST_SCREEN_LINES = 60
+NO_FIRST_TURN = "no first turn"
 QUOTA_HOLD = 60 * 60
-HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
+BLOCKED_HOLD = 12 * 60 * 60
+MANAGED_LEASE_ROUTES = ("claude/", "codex/")
+_OPTION_PREFIX = re.compile(r"^(?:[›❯>] *)?(?:\d+\. *)?")
+_PROMPTS = {
+    "codex": ((
+        r"Hooks need review:? \d+ hooks? (?:is|are) new or changed\.?"
+        r"(?: Hooks can run outside the sandbox after you trust them\.?)?",
+        ("Review hooks", "Trust all and continue", r"Continue without trusting \(hooks won't run\)"),
+        r"Press enter to confirm or esc to go back",
+    ), (
+        r"Folder access [/~…].*?"
+        r"(?: Note: You['’]re in a subdirectory of a Git project\."
+        r" Trusting will apply to the repository root: [/~…].*?)?"
+        r" Trust this folder\? Codex can read, edit, and run files here, subject to your permission settings\.",
+        ("Trust and continue", "Back to Agent Command Center"),
+        r"enter continue · esc back · ⌃c quit",
+    )),
+    "claude": ((
+        r"(?:Quick safety check: Is this a project you created or one you trust\?"
+        r"|Do you trust the files in this folder\?)"
+        r"(?: \(Like your own code, a well-known open source project, or work from your team\)\."
+        r" If not, take a moment to review what's in this folder first\.)?"
+        r"(?: Claude Code'll be able to read, edit, and execute files here\.)?(?: Security guide)?",
+        (r"Yes, I trust this folder(?: and its repository)?", r"No, exit(?: Claude Code)?"),
+        r"Enter(?: (?:to )?confirm)?(?: [·•])? Esc(?: (?:to )?cancel)?",
+    ),),
+}
+HUNG_PROMPT = ("Your last tool call ran past its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
 
-def observations(project, leases, orcas, down, accounts, clock):
+def observations(project, leases, orcas, down, accounts, clock, jobs):
     for lease in leases:
         if lease.role == "coder" and lease.exited:
             yield (("exited lease", project.repository, lease.issue, lease.session.dispatch),
@@ -27,7 +60,7 @@ def observations(project, leases, orcas, down, accounts, clock):
         host = lease.session.host
         if host in orcas and host not in down:
             yield (("harness", project.repository, lease.issue, lease.role, lease.session.dispatch),
-                   partial(observe, orcas[host], project, lease, accounts, clock))
+                   partial(observe, orcas[host], project, lease, accounts, clock, jobs=jobs))
 
 
 def settle_exited(project, lease):
@@ -39,8 +72,9 @@ def settle_exited(project, lease):
                                log=("ended", "exited after its round was handed off"))
 
 
-def observe(orca, project, lease, accounts, clock):
-    if lease.role == "coder":
+def observe(orca, project, lease, accounts, clock, *, jobs=None):
+    key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
+    if lease.role == "coder" and (jobs is None or jobs.state(key) != "running"):
         recover_idle_replacement(orca, accounts, project.database, lease)
     try:
         result = orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal)
@@ -76,15 +110,18 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart, account_
 
 
 def interrupt(orca, project, lease, clock, account_config):
-    with open_project(project.database, accounts=account_config) as store:
+    with open_project(project.database, clock=clock, accounts=account_config) as store:
         current = next((row for row in store.list_leases()
                         if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
-    if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
-        return
-    orca.interrupt(lease.session.terminal)
-    orca.send_text(lease.session.terminal, HUNG_PROMPT)
-    with open_project(project.database, clock=clock) as store:
-        store.mark_interrupted(lease)
+        if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
+            return
+        if "interrupted_at" in lease.harness["turn"] or not store.mark_interrupted(lease):
+            return
+    session = lease.session
+    if not session.dispatch or launched(session.dispatch):
+        return "interrupt unavailable: no dispatch"
+    orca.interrupt(session.dispatch, session.terminal, HUNG_PROMPT)
+    return "interrupt accepted"
 
 
 def ping_host(host, orca, down, lock, log):
@@ -126,15 +163,118 @@ def screen_stop(orca, lease, accounts, clock):
     return None
 
 
+def first_turn_seconds():
+    try:
+        return max(1, int(environ.get("FLEET_FIRST_TURN_SECONDS", "600")))
+    except ValueError:
+        return 600
+
+
+def first_screen_stop(orca, lease, accounts, clock, recheck, first):
+    session = lease.session
+    if (lease.harness or {}).get("turn") is not None:
+        return None
+    kind = f"first_turn:{session.dispatch}"
+    at = clock()
+    if first is None:
+        accounts.record_check(kind, {"checked_at": at})
+        return None
+    if at - first["checked_at"] < first_turn_seconds():
+        return None
+    try:
+        tail = orca.read_tail(session.terminal, lines=FIRST_SCREEN_LINES)
+    except Exception:
+        return None
+    prompt = prompt_text(account_key(session).agent, tail)
+    current = recheck(lease)
+    if current is None or current.session != session or (current.harness or {}).get("turn") is not None:
+        return None
+    if not prompt:
+        flag_no_first_turn(accounts, lease, tail, at, at - first["checked_at"])
+        return None
+    intent = accounts.record_check(kind, {"checked_at": nextafter(first["checked_at"], inf),
+                                         "at": at, "prompt": prompt, "until": at + BLOCKED_HOLD})["result"]
+    return finish_blocked_hold(accounts, lease, kind, intent) if "prompt" in intent else BLOCKED_AT_PROMPT
+
+
+def flag_no_first_turn(accounts, lease, tail, at, waited):
+    session = lease.session
+    kind = f"no_first_turn:{session.dispatch}"
+    if accounts.check_state(kind)["result"] is not None:
+        return
+    screen = "\n".join([line.rstrip() for line in tail if line.strip()][-LIMIT_LINES:]) or "(blank screen)"
+    key = account_key(session)
+    DecisionsStore(accounts.path).add(Decision(
+        first_screen_decision(lease), NO_FIRST_TURN, lease.repository,
+        f"#{lease.issue} {session.account} has had no first turn for {int(waited // 60)} min",
+        f"{key.agent} on {key.host} account {session.account} shows:\n{screen}\n"
+        "Fleet did not recognise this screen, so it held no account and moved no ticket. "
+        "Check the session by hand.", at))
+    accounts.record_check(kind, {"checked_at": at})
+
+
+def first_screen_decision(lease):
+    return f"{lease.repository}#{lease.issue}:blocked:{lease.session.dispatch}"
+
+
+def finish_blocked_hold(accounts, lease, kind, intent):
+    session = lease.session
+    key = account_key(session)
+    at, until = intent["at"], intent["until"]
+    if not accounts.record_blocked_hold(key, at=at, until=until):
+        return None
+    DecisionsStore(accounts.path).add(Decision(
+        first_screen_decision(lease), "blocked", lease.repository,
+        f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
+        f"{key.agent} on {key.host} account {session.account} shows:\n{intent['prompt']}\n"
+        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at),
+        replaces=NO_FIRST_TURN)
+    accounts.record_check(kind, {"checked_at": at, "until": until})
+    return BLOCKED_AT_PROMPT
+
+
+def prompt_text(agent, tail):
+    lines = [line for raw in tail if (line := " ".join(raw.strip(" \t│╭╮╰╯─").split()))]
+    return next((text for prompt in _PROMPTS[agent] if (text := _dialog(lines, *prompt))), None)
+
+
+def _dialog(lines, title, options, hint):
+    if lines and re.fullmatch(hint, lines[-1], re.IGNORECASE):
+        lines = lines[:-1]
+    menu = lines[-len(options):]
+    if len(menu) != len(options) or not all(
+        re.fullmatch(option, _OPTION_PREFIX.sub("", line), re.IGNORECASE) for option, line in zip(options, menu)
+    ):
+        return None
+    end = len(lines) - len(options)
+    for start in range(end - 1, -1, -1):
+        if re.fullmatch(title, " ".join(lines[start:end]), re.IGNORECASE):
+            return "\n".join(lines[start:])
+    return None
+
+
 def account_key(session):
     return AccountKey(session.host, session.route.split("/")[0], session.account)
 
 
-def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
+def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, recheck=None, clock=time):
+    managed = lease.role == "coder" and lease.session.route.startswith(MANAGED_LEASE_ROUTES)
+    kind = f"first_turn:{lease.session.dispatch}"
+    first = store.check_state(kind)["result"] if managed else None
+    recorded = first is not None and first.get("until") is not None
+    if recorded:
+        stopped = finish_blocked_hold(store, lease, kind, first) if "prompt" in first else BLOCKED_AT_PROMPT
+        if stopped == BLOCKED_AT_PROMPT and (lease.harness or {}).get("turn") is None:
+            return stopped
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
+    if (managed and not recorded and not reason and not stopped and recheck is not None
+            and not (dead if terminated is None else terminated)):
+        stopped = first_screen_stop(orca, lease, store, clock, recheck, first)
+    if not dead or reason == SIGN_IN_REQUIRED:
+        return reason or stopped
+    return stopped if stopped == BLOCKED_AT_PROMPT else None

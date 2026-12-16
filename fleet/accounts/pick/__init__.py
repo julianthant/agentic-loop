@@ -8,10 +8,11 @@ from time import time
 
 from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_SPLIT
 from fleet.store import lease_occupied
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason
+from fleet.store.accounts import (
+    HOST_TIMEOUT, READ_FAILING_AGE, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason,
+)
 
 LEASE_DEAD_AGE = 15 * 60
-READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
 DAY = 24 * 60 * 60
@@ -73,6 +74,10 @@ def pick_seat(
     reached = {(lease.session.route.split("/")[0], lease.session.account) for lease in live
                if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
+    standalone = {(account.key.agent, account.key.account): account.standalone_routes for account in candidates}
+    for key, held in standalone.items():
+        sessions[key].extend(held)
+        family_sessions.update((*key, model_family(route)) for route in held)
     limits = limits or {}
     eligible = []
     for same_model_fallback in ((False, True) if role == "reviewer" else (False,)):
@@ -96,8 +101,6 @@ def pick_seat(
     loads = coder_split(routes, live, now, split)
     load = dict(loads)
     choice = next((option for option in eligible if option[3]), None)
-    if choice is None and tier == "hard":
-        choice = next((option for option in eligible if option[0] == "claude"), eligible[0])
     agent, effective, seat, pace = choice or min(eligible, key=lambda option: load[option[0]])
     return SeatPick(effective, seat, split=loads, fill=f"{agent} {pace}" if pace else None)
 
@@ -195,7 +198,7 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
-    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE):
+    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE) or (account.reason or "").startswith(HOST_TIMEOUT):
         return account.reason
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"

@@ -127,7 +127,7 @@ def ticket(entries, identity, *, root, run, suite, log_link):
             f"Milestone: {_single(suite, 'milestone', '')}",
             f"Parent: {_single(suite, 'parent', 'none')}",
             "Blocked by: none",
-            "Skills: diagnose, tdd, done-check, pr",
+            "Skills: diagnose",
             "Tier: normal",
             "Kind: backend",
             "Gate: none",

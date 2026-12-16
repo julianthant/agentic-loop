@@ -47,6 +47,23 @@ class QuestionStoreTest(unittest.TestCase):
         self.assertTrue(self.store.hold_answer("msg_2", "start", "Second."))
         self.assertEqual(self.store.waiting_dispatches(), set())
 
+    def test_each_late_delivery_on_an_idle_turn_keeps_its_own_prompt(self):
+        self.add_lease()
+        for question in ("msg_1", "msg_2"):
+            self.store.hold_answer(question, "start", "Merge.")
+        self.store.restart_session(self.lease(), replace(self.session, dispatch="next", terminal="pane-two"))
+        self.store.update_lease(42, "coder", dispatch="next", terminal="pane-two", event={"kind": "stop"})
+        for question in ("msg_1", "msg_2"):
+            self.assertIsNotNone(self.store.take_late(question))
+            self.assertTrue(self.store.settle_late(question, "next"))
+        for question in ("msg_1", "msg_2"):
+            token = self.store.claim_answer_prompt(self.lease())
+            self.assertIsNotNone(token)
+            self.store.finish_answer_prompt(token, sent=True)
+        self.assertIsNone(self.store.claim_answer_prompt(self.lease()))
+        self.assertFalse(self.store.settle_late("msg_1", "next"))
+        self.assertIsNone(self.store.claim_answer_prompt(self.lease()))
+
     def test_a_live_delivery_retires_only_its_question_and_renews_the_lease(self):
         self.add_lease()
         self.store.open_question("msg_1", "start")
@@ -89,6 +106,15 @@ class QuestionStoreTest(unittest.TestCase):
         self.assertFalse(self.store.restart_session(old, replace(self.session, dispatch="refused")))
         self.assertEqual(self.rows(), {"msg_1": ("start", "First.")})
         self.assertEqual(self.store.freeze_brief(self.lease(), "launch-2"), [("msg_1", "First.")])
+
+    def test_deleting_a_lease_releases_its_replacement_custody(self):
+        self.add_lease()
+        self.store.freeze_brief(self.lease(), "handoff")
+        self.store.delete_lease(42, "coder")
+        self.assertIsNone(self.store.replacement_request("start"))
+        self.add_lease()
+        self.store.hold_answer("msg_1", "start", "New answer.")
+        self.assertEqual(self.store.freeze_brief(self.lease(), "handoff"), [("msg_1", "New answer.")])
 
     def test_releasing_the_lease_cancels_its_questions(self):
         self.add_lease()

@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from fleet.loop.run.actions import Seat, claim_text
-from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import run_command
 from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project
@@ -25,7 +24,7 @@ class CardTest(LoopCase):
         self.open_lease(age=60)
         self.check()
         self.assertIn((1, "agent", ROUTE), self.tracking.cards)
-        self.assertIn((1, "status", "In Progress"), self.tracking.cards)
+        self.assertIn((1, "status", "Active"), self.tracking.cards)
         self.assertEqual(self.orcas["mac"].workers, [])
 
 
@@ -85,28 +84,6 @@ class SeatTest(LoopCase):
         self.assertTrue(states[2].startswith("waiting: "), states)
 
 
-class TierTest(unittest.TestCase):
-    def test_a_configured_tier_name_anywhere_on_the_line_is_the_tier(self):
-        ticket, info = read_ticket(row(body="Tier: backend, hard"), MACHINE["tiers"])
-        self.assertEqual((ticket.tier, info.kind), ("hard", "backend"))
-        ticket, info = read_ticket(row(body="Tier: UI, normal"), MACHINE["tiers"])
-        self.assertEqual((ticket.tier, info.kind), ("normal", "ui"))
-
-    def test_every_tier_line_in_open_tickets_reads_as_a_fleet_tier_or_stays_unknown(self):
-        tiers = {"normal": [], "hard": [], "top": []}
-        forms = {"backend, hard": ("hard", "backend"), "backend, not multi-step": ("normal", "backend"),
-                 "backend, easy": ("normal", "backend"), "backend": ("normal", "backend"),
-                 "UI, simple": ("normal", "ui"), "docs": ("normal", "docs"), "UI": ("normal", "ui"),
-                 "hard": ("hard", "backend"), "top": ("top", "backend"),
-                 "operator live run": ("operator live run", "backend"), "research": ("research", "backend")}
-        for line, expected in forms.items():
-            with self.subTest(line):
-                ticket, info = read_ticket(row(body=f"Tier: {line}"), tiers)
-                self.assertEqual((ticket.tier, info.kind), expected)
-        self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
-        self.assertEqual(read_ticket(row(body="Tier: UI, simple\nKind: backend"), tiers)[1].kind, "backend")
-
-
 class RemoteTest(LoopCase):
     hosts = ("mac", "pc")
 
@@ -135,7 +112,7 @@ class RemoteTest(LoopCase):
                 requests.append((self.path, self.headers.get("Authorization"), payload))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(b'{"owned":true}' if payload["action"] == "environment" else b"{}")
 
         server = self.enterContext(HTTPServer(("127.0.0.1", 0), Handler))
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -161,6 +138,9 @@ class RemoteTest(LoopCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(requests, [
             ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
+             {"action": "environment", "role": "coder", "dispatch": lease.session.dispatch,
+              "terminal": lease.session.terminal}),
+            ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
              {"action": "update", "role": "coder", "dispatch": lease.session.dispatch,
               "terminal": lease.session.terminal, "event": {"kind": "prompt"}}),
         ])
@@ -168,6 +148,7 @@ class RemoteTest(LoopCase):
 
     def test_a_dead_remote_coder_restarts_on_the_same_host(self):
         self.open_lease(host="pc", age=16 * 60)
+        self.orcas["pc"].terminal_replies.append((0, ""))
         self.check()
         [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
         self.assertEqual(restart["state"], "started; coders codex 0")

@@ -1,7 +1,9 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Heading, Panel as Frame, cn } from './components/ui.tsx'
-import { eventLine, loopMeta, loopNotes, loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run, type SessionEvent } from './lib/panels.ts'
+import { Heading, Pop, cn } from './components/ui.tsx'
+import { liveLabel, loopTrouble, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import type { UpdateNotice } from './lib/updates.ts'
+import { RETURN_FOCUS_ID } from './components/toast.tsx'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -21,14 +23,16 @@ function Panel({ title, aside, error, loading, empty, children }: {
 }
 
 export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | null; error?: string; now: number; onCheck: () => void }) {
-  const health = loopHealth(loop, now)
-  const result = loop?.result
-  const trouble = error ? `Loop check failed: ${error}` : !loop ? null : !health.up ? `Loop down · ${health.why}` : result?.paused ? 'Loop paused' : null
-  const state = !loop ? 'loading' : trouble ?? `running, next check ${until(result?.next_check_at, now)}`
+  const trouble = loopTrouble(loop, error, now)
+  const state = trouble.length ? trouble.join('; ') : !loop ? 'loading' : `running, next check ${until(loop.result?.next_check_at, now)}`
   return (
-    <span className="inline-flex items-center gap-2">
-      {trouble && <span role="status" className="text-xs font-medium text-you">{trouble}</span>}
-      <button type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
+    <span className="inline-flex flex-wrap items-center gap-2">
+      {trouble.length > 0 && (
+        <span role="status" className="inline-flex flex-wrap gap-x-2 text-xs font-medium text-you">
+          {trouble.map((note) => <span key={note}>{note}</span>)}
+        </span>
+      )}
+      <button id={RETURN_FOCUS_ID} type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
         <RefreshCw aria-hidden className={cn('size-3.5', loop?.pending && 'animate-spin')} />{loop?.pending ? 'Checking…' : 'Check loop'}
       </button>
     </span>
@@ -49,33 +53,20 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
   )
 }
 
-export const nextRead = (next: number | null | undefined, now: number) => `Next GitHub read ${until(next, now)}`
-
-export function LoopPanel({ loop, events, repo, error, eventError, now }: {
-  loop: LoopState | null; events: SessionEvent[] | undefined; repo: string | undefined; error?: string; eventError?: string; now: number
-}) {
-  const notes = loop?.result ? loopNotes(loop.result) : []
+export function UpdateStatus({ live, notice, next, now }: { live: boolean; notice: UpdateNotice | null; next: number | null | undefined; now: number }) {
+  const { healthy, label } = liveLabel(live, notice?.notes ?? [])
   return (
-    <Frame id="h-loop" title="Loop" meta={loopMeta(loop, now)}>
-      <div className="grid gap-2 text-sm">
-        {error && <p role="alert" className="text-you">Could not load the loop.</p>}
-        {notes.map((note) => <p key={note} className={muted}>{note}</p>)}
-        {eventError && !events ? <p role="alert" className="text-you">Could not load events.</p>
-          : !events ? <p role="status" className="text-muted-foreground">Loading events…</p>
-          : events.length === 0 ? <p className="text-muted-foreground">No events yet</p>
-          : (
-            <ul aria-label="Loop events" tabIndex={0} className="grid h-64 content-start gap-1 overflow-y-auto pr-1">
-              {events.map((e) => eventLine(e, repo)).map((line) => (
-                <li key={line.key} className="flex flex-wrap gap-x-2">
-                  <time className="tabular-nums text-muted-foreground" dateTime={new Date(line.at * 1000).toISOString()}>{new Date(line.at * 1000).toLocaleTimeString([], { hour12: false })}</time>
-                  <a className="hover:underline" href={line.href}>{line.label}</a>
-                  <b className="font-medium">{line.kind}</b>
-                  {line.detail && <span className="text-muted-foreground">{line.detail}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-      </div>
-    </Frame>
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span role="status" className={cn('inline-flex items-center gap-1.5', !healthy && 'text-you')}>
+        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', healthy ? 'bg-done' : 'border border-you')} />
+        {live && notice ? notice.text : [label, notice?.text].filter(Boolean).join(' · ')}
+      </span>
+      {notice ? (
+        <Pop narrow label="Update sources" trigger={<button type="button" className="rounded-sm font-medium text-foreground underline decoration-faint hover:decoration-foreground pointer-coarse:min-h-11">Sources</button>}>
+          <Heading sub>Update sources</Heading>
+          <ul className="grid gap-2 leading-5">{notice.notes.map((note) => <li key={note} className="[overflow-wrap:anywhere]">{note}</li>)}</ul>
+        </Pop>
+      ) : live && next != null && <span>Next GitHub read {until(next, now)}</span>}
+    </span>
   )
 }

@@ -50,17 +50,18 @@ class StartTest(LoopCase):
         orca = self.orcas["mac"]
         self.assertEqual([action["state"] for action in result["actions"]], ["starting"])
         self.assertEqual([action["state"] for action in self.started()], ["started; coders codex 0"])
+        self.assertEqual([fields["issue"] for name, fields in orca.calls if name == "ensure_worktree"], [1])
         self.assertEqual(len(orca.workers), 1)
         self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
         start = next(fields for name, fields in orca.calls if name == "start_worker")
-        self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertTrue(start["brief"].startswith("Implement "))
         self.assertEqual((start["run"], start["account"]), ("run_fleet", "acct-mac"))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
-        self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+        self.assertEqual(self.tracking.cards[-1], (1, "status", "Active"))
 
     def test_start_stops_a_misrouted_worker_then_reselects_the_leased_account(self):
         orca = self.orcas["mac"]
@@ -287,7 +288,7 @@ class PartsTest(unittest.TestCase):
         self.assertTrue(jobs.submit("k", lambda: None))
 
     def test_issue_rows_become_tickets(self):
-        body = "Tier: hard\nKind: UI\nBranch: `task/x`"
+        body = "Tier: hard\nKind: ui\nBranch: `task/x`"
         ticket, info = read_ticket(row(7, status="Todo", body=body) | {
             "blocked_by": [{"number": 3, "state": "OPEN"}, {"number": 4, "state": "CLOSED"}],
             "pull_request": {"head": {"sha": "abc"}}})

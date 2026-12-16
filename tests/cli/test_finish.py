@@ -15,6 +15,8 @@ from fleet.github.client import GitHubError
 from fleet.orca import Orca
 from fleet.orca.adapter import retry_id
 from tests.cli.test_review import lease_row
+from tests.orca.support import served_project
+from tests.config import write_workflows
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -99,7 +101,9 @@ class FakeOrcaCli:
         verb = " ".join(argv[1:3])
         if verb == "worktree list":
             return ok({"worktrees": self.worktrees, "truncated": False})
-        if verb == "orchestration worker-stop" and self.refuse_stop:
+        if verb == "orchestration worker-show":
+            return ok({"worker": {"agentTerminalHandle": "pane-advisor"}})
+        if verb == "terminal close" and self.refuse_stop:
             self.refuse_stop = False
             return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
         if verb == "terminal list":
@@ -164,6 +168,9 @@ def invoke(module, tracking, orca, *args, github=None, **env):
 
 
 class FinishCommandTest(unittest.TestCase):
+    def setUp(self):
+        served_project(self)
+
     def finish(self, tracking, orca, *args):
         return invoke("finish", tracking, orca, *args)
 
@@ -225,6 +232,7 @@ class FinishCommandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             text = (Path(__file__).resolve().parents[2] / "fleet.toml").read_text()
+            write_workflows(root, "ci.yml")
             (root / "fleet.toml").write_text('work_dir = ".work"\n' + text)
             for name in ("roadmap/tickets/15/progress.md", ".work/evidence/cli/finish/a.png", ".work/specs/cli.md"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +240,8 @@ class FinishCommandTest(unittest.TestCase):
             code, _, err = invoke("finish", answer, FakeOrcaCli(checkout()), FLEET_PROJECT=folder)
             self.assertEqual(code, expect)
             files = sorted(path.name for path in root.rglob("*") if path.is_file())
-            self.assertEqual(files, ["fleet.toml"] if not expect else ["a.png", "cli.md", "fleet.toml", "progress.md"])
+            self.assertEqual(files, ["ci.yml", "fleet.toml"] if not expect else [
+                "a.png", "ci.yml", "cli.md", "fleet.toml", "progress.md"])
 
     def test_a_rerun_after_a_partial_finish_completes_it(self):
         tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())
@@ -269,7 +278,9 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(self.finish(tracking, orca)[0], 0)
         self.assertIsNone(tracking.advisor)
         self.assertFalse(tracking.lease)
-        self.assertEqual(orca.verbs().count("orchestration worker-stop"), 2)
+        self.assertEqual(orca.verbs().count("orchestration worker-show"), 2)
+        self.assertNotIn("orchestration worker-stop", orca.verbs())
+        self.assertEqual(sum(a[2:5] == ["close", "--terminal", "pane-advisor"] for a in orca.calls), 2)
         self.assertEqual(orca.verbs().count("orchestration send"), 1)
 
     def test_close_spawned_uses_the_coders_recorded_terminals_and_checks_ownership(self):
@@ -332,17 +343,21 @@ class FinishCommandTest(unittest.TestCase):
             self.assertEqual(removed, [f"path:{root}-wt/finish"])
 
     def test_a_session_that_does_not_own_the_lease_leaves_the_card_alone(self):
-        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+        for deleting in (False, True):
+            with self.subTest(deleting=deleting):
+                tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
 
-        def refuse(request, timeout):
-            if "/api/leases" in request.full_url:
-                raise HTTPError(request.full_url, 409, "Conflict", Message(), io.BytesIO(b'{"error": "not yours"}'))
-            return tracking(request, timeout)
-        code, _, err = self.finish(refuse, orca)
-        self.assertEqual(code, 1)
-        self.assertIn("not yours", err)
-        self.assertEqual(tracking.card["status"], "In Progress")
-        self.assertNotIn("orchestration send", orca.verbs())
+                def refuse(request, timeout):
+                    if "/api/leases" in request.full_url and (request.data is not None) == deleting:
+                        raise HTTPError(request.full_url, 409, "Conflict", Message(), io.BytesIO(b'{"error": "not yours"}'))
+                    return tracking(request, timeout)
+
+                code, _, err = self.finish(refuse, orca)
+                self.assertEqual(code, 1)
+                self.assertIn("not yours", err)
+                self.assertEqual(tracking.writes, [])
+                self.assertEqual(tracking.card["status"], "In Progress")
+                self.assertNotIn("orchestration send", orca.verbs())
 
     def test_needs_the_session_identity(self):
         tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())

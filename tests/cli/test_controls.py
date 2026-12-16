@@ -16,7 +16,7 @@ class ControlsTest(ControlsCase):
                          (7, "coder", SOL, "normal"))
         self.assertEqual(json.loads(out)["route"], SOL)
         claim, *writes = self.tracking.cards
-        self.assertEqual(writes, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "In Progress")])
+        self.assertEqual(writes, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "Active")])
         self.assertEqual(claim[:2], (7, "agent"))
         token, host, route, _ = read_claim(claim[2])
         self.assertEqual((len(token), host, route), (12, lease.session.host, SOL))
@@ -25,14 +25,18 @@ class ControlsTest(ControlsCase):
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
 
-    def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
-        self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),
-                               row(10, body="Tier: operator live run\nBranch: task/d")]
+    def test_a_configured_tier_starts_and_a_legacy_or_unknown_tier_waits(self):
+        self.tracking.rows += [row(9, body="Tier: hard\nBranch: task/c"),
+                               row(10, body="Tier: operator live run\nBranch: task/d"),
+                               row(11, body="Tier: backend, hard\nBranch: task/e")]
         self.assertEqual(self.fleet("start", "9")[0], 0)
         self.assertEqual(self.leases()[0].session.tier, "hard")
         code, _, error = self.fleet("start", "10", "--route", SOL)
         self.assertEqual(code, 75)
         self.assertIn("waiting: unknown tier 'operator live run'; the tiers are normal, hard, top", error)
+        code, _, error = self.fleet("start", "11", "--route", SOL)
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: unknown tier 'backend, hard'; the tiers are normal, hard, top", error)
 
     def test_manual_start_refuses_without_a_bound_run_before_claiming(self):
         self.accounts.record_check("loop_run", {"checked_at": time() + 1, "run": None})
@@ -65,7 +69,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(self.starts()[0]["model"], "opus")
 
     def test_start_with_a_full_route_waits_and_never_falls_to_another(self):
-        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        self.assertEqual(self.fleet("start", "7")[0], 0)
         code, out, err = self.fleet("start", "8", "--route", SOL)
         self.assertEqual((code, out), (75, ""))
         self.assertIn("waiting", err)
@@ -76,7 +80,7 @@ class ControlsTest(ControlsCase):
     def test_a_start_picks_from_a_reading_taken_at_pick_time(self):
         codex, claude = AccountKey("mac", "codex", "acct-codex"), AccountKey("mac", "claude", "acct-claude")
         self.accounts.record_pass({codex: UsageReading(time(), (UsageWindow("session", 10, None),)),
-                                   claude: UsageReading(time(), ())}, now=time())  # the cached view: codex is free
+                                   claude: UsageReading(time(), ())}, now=time())
         self.orca_shows = {codex: (UsageWindow("session", 100, time() + 600),), claude: ()}
         code, _, err = self.fleet("start", "7")
         self.assertEqual(code, 0, err)
@@ -113,7 +117,7 @@ class ControlsTest(ControlsCase):
 
     def test_start_takes_a_free_seat_on_a_remote_host(self):
         self.add_remote_host()
-        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        self.assertEqual(self.fleet("start", "7")[0], 0)
         code, out, err = self.fleet("start", "8", "--route", SOL)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual({lease.issue: lease.session.host for lease in self.leases()}, {7: "mac", 8: "pc"})
@@ -132,6 +136,7 @@ class ControlsTest(ControlsCase):
         self.assertIn("elsewhere", err)
 
     def test_restart_leaves_exactly_one_live_coder(self):
+        self.allow_successor()
         self.fleet("start", "7")
         code, out, err = self.fleet("restart", "7")
         self.assertEqual((code, err), (0, ""))
@@ -188,7 +193,7 @@ class ControlsTest(ControlsCase):
         self.assertIn(f"{REPO}#12", start["brief"])
         self.assertEqual(self.leases(), [])
         self.fleet("plan", "start", "--issue", "12")
-        self.assertEqual(len(self.orca.workers), 1)  # a repeat finds the same planner
+        self.assertEqual(len(self.orca.workers), 1)
 
     def test_audit_start_names_the_audit_workers_from_machine_config(self):
         code, _, err = self.fleet("audit", "start")
@@ -207,6 +212,7 @@ class ControlsTest(ControlsCase):
         self.assertIn("out of date", start["brief"])
 
     def test_restart_and_reroute_name_the_loop_terminal_current_at_the_call(self):
+        self.allow_successor()
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.record_terminal("term_second")
@@ -242,6 +248,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(len(self.live_workers()), 1)
 
     def test_an_unknown_start_outcome_joins_on_the_same_request(self):
+        self.allow_successor()
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.orca.fail_next("start_worker", request="orca-join-1")

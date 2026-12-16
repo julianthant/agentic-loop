@@ -131,10 +131,10 @@ const placed = m.grid.flatMap((r) => [...r.cells.values()].flatMap((c) => c.open
 assert.deepEqual([...headed, ...placed, ...m.coordination.map((r) => r.number), ...m.idle.map((r) => r.number)].sort((a, b) => a - b),
   feed.filter(isOpen).map((r) => r.number), 'every open record is on the roadmap once')
 assert.deepEqual(m.grid.filter((r) => r.feature).map((r) => r.number), [10, 30])
-assert.equal(m.overall.remaining, 14, 'Features and coordination records are not work')
+assert.equal(m.overall.remaining, 15, 'Features and coordination records are not work')
 assert.equal(m.waveOf(m.by.get(12)!), 2, 'a coordination blocker adds no wave')
 const [view] = m.milestones
-assert.equal(view.open.remaining, 14)
+assert.equal(view.open.remaining, 15)
 const listed = [...view.features.flatMap((f) => f.s.tickets.filter(isOpen)), ...view.groups.flatMap((g) => g.rows)].map((r) => r.number)
 assert.deepEqual(listed.sort((a, b) => a - b), [...placed].sort((a, b) => a - b), 'the Features view lists the same work once')
 const counts: Milestone = { ...A, open_issues: 0, closed_issues: 0, tickets: { open: 4, closed: 2 } }

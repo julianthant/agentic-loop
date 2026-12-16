@@ -2,8 +2,8 @@ import { ArrowUpRight, Check, ChevronDown, X } from 'lucide-react'
 import { Fragment, createContext, useContext, type ReactNode } from 'react'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
-import { isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { isFeature, isOpen, type Row } from '../lib/model.ts'
+import { KIND_LABEL, STAGES, kindOf, statusOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }

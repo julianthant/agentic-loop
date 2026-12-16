@@ -123,8 +123,9 @@ def _check_batch(path, root, config):
             or ".." in prefix or any(not part or part.startswith(".") or part.endswith((".", ".lock"))
                                      for part in prefix.removesuffix("/").split("/"))):
         raise ConfigError(f"{path}: 'landing_batch_prefix' must be a branch prefix paired with 'landing_batch_workflow'")
-    branches = (*TASK_PREFIXES, config["base_branch"], config["staging_branch"], config["production_branch"])
-    if mode == "batch" and (prefix.startswith(TASK_PREFIXES) or any(name.startswith(prefix) for name in branches)):
+    protected = (config["base_branch"], config["staging_branch"], config["production_branch"])
+    taken = (*TASK_PREFIXES, *(f"{name}/" for name in protected))
+    if mode == "batch" and (prefix.startswith(taken) or any(name.startswith(prefix) for name in (*TASK_PREFIXES, *protected))):
         raise ConfigError(f"{path}: 'landing_batch_prefix' overlaps a task, base, staging or production branch")
     workflow = config.get("landing_batch_workflow")
     if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)

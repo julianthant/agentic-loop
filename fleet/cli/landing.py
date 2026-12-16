@@ -56,9 +56,7 @@ def start_drain(args, controls):
 
 
 def require_only_lander(controls):
-    running = (controls.accounts.check_state("loop_projects")["result"] or {}).get("projects", [])
-    repo = controls.project.repository.casefold()
-    if [database for name, database in running if name.casefold() == repo] != [str(controls.project.database)]:
+    if not landing_switch.lands_alone(controls.project):
         raise Refused("this checkout must be the only project the running loop lands for its repository. "
                       "Fix the loop's project roots and restart it")
 

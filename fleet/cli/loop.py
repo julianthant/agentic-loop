@@ -1,8 +1,8 @@
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, Thread
-from time import time
 
 from fleet.config.machine import WSL_HOST, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError, check_landing_owners, load_project
@@ -10,7 +10,7 @@ from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
-from fleet.loop.run.landing_switch import owners_lock
+from fleet.loop.run.landing_switch import own_landings
 from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import LOCAL_EXECUTION_HOST
@@ -63,6 +63,11 @@ def watch_code(root, started, stop, log):
 
 
 def run(args):
+    with ExitStack() as owned:
+        return run_owned(args, owned)
+
+
+def run_owned(args, owned):
     started = checkout_head(CODE_ROOT)
     directory = config_dir()
     log = LoopLog(directory)
@@ -84,12 +89,13 @@ def run(args):
     orcas[local_host] = local
     accounts = AccountsStore(directory / "accounts.sqlite3")
     try:
+        owned.enter_context(own_landings(projects, lambda: projects_at(args.roots, machine)))
+    except (ConfigError, OSError) as error:
+        log(f"fleet loop: {error}", file=sys.stderr)
+        return 1
+    try:
         accounts.reservations(backfill_execution_host, local_host, LOCAL_EXECUTION_HOST)
         run_id = bind(local, handle, accounts)
-        with owners_lock():
-            projects_at(args.roots, machine)
-            accounts.record_check("loop_projects", {"checked_at": time(), "projects": [
-                [project.repository, str(project.database)] for project in projects]})
     except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
         log(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
         return 1

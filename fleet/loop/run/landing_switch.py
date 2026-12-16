@@ -1,8 +1,9 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
-from fleet.config.project import load_project
+from fleet.config.project import ConfigError, load_project
 from fleet.github.checkout import ensure_commit, git
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
@@ -11,15 +12,54 @@ from fleet.loop.decide.landing_mode import batch_settings
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.landing import LANDING_STATES
 from fleet.loop.run.landing_cycle import configured, landing_lock
+from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
 
 
 CHANGED = "landing changed during the command. Read fleet landing status and retry"
+OWNER_WAIT = 30
 
 
 def owners_lock():
     return host_lock("landing-owners")
+
+
+def lander_lock(repository, *database):
+    return host_lock(f"lander-{retry_id(' '.join((repository.casefold(), *map(str, database))))}", blocking=False)
+
+
+def own_landings(projects, validate):
+    deadline = monotonic() + OWNER_WAIT
+    while True:
+        try:
+            return claim_landings(projects, validate)
+        except BlockingIOError:
+            if monotonic() >= deadline:
+                names = ", ".join(sorted({project.repository for project in projects}))
+                raise ConfigError(f"another running loop already lands {names}. Stop that loop first") from None
+        sleep(1)
+
+
+def claim_landings(projects, validate):
+    databases = {}
+    for project in projects:
+        databases.setdefault(project.repository.casefold(), []).append(project.database.resolve())
+    with ExitStack() as locks, owners_lock():
+        validate()
+        for repository, found in databases.items():
+            locks.enter_context(lander_lock(repository))
+            if len(found) == 1:
+                locks.enter_context(lander_lock(repository, *found))
+        return locks.pop_all()
+
+
+def lands_alone(project):
+    try:
+        with lander_lock(project.repository, project.database.resolve()):
+            return False
+    except BlockingIOError:
+        return True
 
 
 def drain(project, *, abandon=None):

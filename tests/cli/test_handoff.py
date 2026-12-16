@@ -114,10 +114,13 @@ class HandoffTest(unittest.TestCase):
               patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40)):
             self.assertEqual(self.fleet("start", "7")[0], 1)
         with patch("fleet.loop.run.actions.worktree_head", return_value="2" * 40) as read:
-            self.coder()
+            code, _, error = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("destination HEAD", error)
         read.assert_not_called()
+        self.assertEqual((self.leases(), len(self.live_workers())), ([], 1))
         with open_project(self.database) as store:
-            self.assertIsNone(coder_sessions(store, 7)[0]["base"])
+            self.assertEqual(coder_sessions(store, 7), [])
 
     def test_a_restart_stops_the_incumbent_before_it_samples_the_successors_head(self):
         self.allow_successor()

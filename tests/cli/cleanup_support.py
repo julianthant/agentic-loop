@@ -66,3 +66,28 @@ class ClosedCleanupCase(unittest.TestCase):
     def store(self):
         (self.root / "roadmap").mkdir(exist_ok=True)
         return open_project(self.root / "roadmap" / "project.sqlite3", accounts={})
+
+    def own(self, advisor=None):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        with self.store() as store:
+            store.own_worktree(15, "mac", str(self.path), self.branch, head)
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            if advisor:
+                store.record_owned(15, "advisor", "", str(advisor))
+
+    def owned(self):
+        with open_project(self.root / "roadmap" / "project.sqlite3") as store:
+            return store.owned(15)
+
+    def after_call(self, real, word, count, change):
+        seen = []
+
+        def run(*args, **options):
+            reply = real(*args, **options)
+            if word in args:
+                seen.append(args)
+                if len(seen) == count:
+                    change()
+            return reply
+
+        return run

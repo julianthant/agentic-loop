@@ -358,7 +358,8 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
 
 
 def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", accounts=None, host=None,
-                  owner=None, database=None, command=None, timeout=None, launch=None, operation=None, start=None):
+                  owner=None, database=None, command=None, timeout=None, launch=None, operation=None, start=None,
+                  confirm=lambda: None):
     if action == "start":
         request = launch["request"]
         with host_lock(f"launch-{retry_id(request)}"):
@@ -368,12 +369,10 @@ def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", acco
             finally:
                 _launch.reset(token)
     active, key = _launch.get()
-    accounts = accounts or active
-    if action == "transport":
-        key = None
+    key = None if action == "transport" else key
     if not (dispatch or terminal or action == "launch" and key):
         raise OrcaError("missing worker identity")
-    with action_guard(accounts, key, dispatch, terminal, host, owner, database, action):
+    with action_guard(accounts or active, key, dispatch, terminal, host, owner, database, action):
         if action in ("stop", "dispatch", "discovery"):
             if not terminal or not dispatch:
                 raise OrcaError("missing worker handle")
@@ -388,6 +387,7 @@ def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", acco
                     raise
                 return orca.close_terminal(terminal)
         if action == "terminal":
+            confirm()
             return orca.close_terminal(terminal)
         if action == "tab":
             return orca.call("terminal", "close", "--terminal", terminal, "--tab")

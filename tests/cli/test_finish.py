@@ -35,6 +35,11 @@ class FakeTracking:
 
     def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one", state="open"):
         self.states = {15: state}
+        self.titles = {}
+        self.fail_lookup = None
+        self.rows = {}
+        self.snapshots = []
+        self.other_leases = []
         self.pull = pull or {}
         self.dispatch = dispatch
         self.heads = heads or {}
@@ -63,13 +68,27 @@ class FakeTracking:
             else:
                 self.card[body["field"]] = body["value"]
             return reply(None)
-        leases = [{"role": "coder", "session": {"host": "host-one", "dispatch": self.dispatch, "terminal": "pane-one"},
+        leases = [{"issue": 15, "role": "coder", "session": {"host": "host-one", "dispatch": self.dispatch, "terminal": "pane-one"},
                    "spawned": self.spawned}] if self.lease else []
         if self.advisor:
             leases.append(self.advisor)
         if route == "leases":
-            return reply(leases)
-        number = int(dict(parse_qsl(urlsplit(request.full_url).query)).get("number", 15))
+            return reply(leases + self.other_leases)
+        query = dict(parse_qsl(urlsplit(request.full_url).query))
+        if route == "issue-lookup":
+            if self.fail_lookup is not None and query.get("prefix") == self.fail_lookup:
+                raise OSError("connection reset")
+            if "number" in query:
+                number = int(query["number"])
+                return reply({"number": number, "state": self.states.get(number, "open")})
+            return reply([{"number": number, "title": title, "state": self.states.get(number, "open")}
+                          for number, title in self.titles.items() if title.startswith(query["prefix"])])
+        if route == "issues" and "number" not in query:
+            rows = [{"number": number, "state": state, "body": "", "leases": []} | self.rows.get(number, {})
+                    for number, state in self.states.items()]
+            sample = {"data": rows, "stale": False, "age_seconds": 0, "duration_seconds": 0}
+            return reply(sample | (self.snapshots.pop(0) if self.snapshots else {}))
+        number = int(query.get("number", 15))
         issue = {"number": number, "state": self.states.get(number, "open"), "pull_request": self.pull, "leases": leases}
         data = {"issues": issue,
                 "pulls": {"40": self.pull} if self.pull.get("head") else {}, "heads": self.heads}[route]

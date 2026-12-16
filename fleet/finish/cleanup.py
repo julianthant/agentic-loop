@@ -1,17 +1,23 @@
 from fleet.finish import merged as merged_pull
+from fleet.finish.owned import STATUS, cleanup_git
 from fleet.orca import OrcaError
 
 
-def worktree_leftovers(orca, repo, pulls, heads, branch=None):
+def worktree_listing(orca):
+    listing = orca.call("worktree", "list", "--limit", "1000")
+    if listing.get("truncated"):
+        raise OrcaError("worktree list was truncated")
+    return listing
+
+
+def worktree_leftovers(orca, repo, pulls, heads, branch=None, listing=None):
     merged = {}
     for pull in pulls:
         head = pull.get("head") or {}
         if merged_pull(pull) and ((head.get("repo") or {}).get("full_name") or "").casefold() == repo.casefold():
             if head.get("ref") and head.get("sha"):
                 merged.setdefault(head["ref"], set()).add(head["sha"])
-    listing = orca.call("worktree", "list", "--limit", "1000")
-    if listing.get("truncated"):
-        raise OrcaError("worktree list was truncated")
+    listing = listing or worktree_listing(orca)
     rows = []
     for worktree in listing.get("worktrees") or []:
         name = (worktree.get("branch") or "").removeprefix("refs/heads/")
@@ -23,6 +29,28 @@ def worktree_leftovers(orca, repo, pulls, heads, branch=None):
                      "proven": bool(head) and (head in merged[name] or heads.get(name) == head)})
     return rows
 
+
+def task_worktree(worktree, repo, base):
+    name = (worktree.get("branch") or "").removeprefix("refs/heads/")
+    if (worktree.get("isMainWorktree") or name == base or not name.startswith("task/")
+            or (worktree.get("projectId") or "").casefold() != f"github:{repo}".casefold()):
+        return None
+    return name
+
+
+def unlanded_work(path, branch, base):
+    code, current = cleanup_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if code or current != branch:
+        return f"cannot confirm it is on {branch}"
+    code, count = cleanup_git(path, "rev-list", "--count", f"refs/remotes/origin/{base}..HEAD", "--")
+    if code or not count.isdigit():
+        return f"cannot compare {branch} with origin/{base}"
+    if int(count):
+        return f"{branch} has {count} commit{'s' if count != '1' else ''} beyond origin/{base}"
+    code, changes = cleanup_git(path, *STATUS)
+    if code:
+        return f"cannot read local changes: {changes}"
+    return "it has local changes" if changes else None
 
 
 def clean_worktrees(orca, rows, *, act):

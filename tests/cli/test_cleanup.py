@@ -101,7 +101,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.sha = self.command("rev-parse", "HEAD")
         self.command("branch", self.branch)
         self.command("remote", "add", "origin", str(remote))
-        self.command("push", "origin", self.branch)
+        self.command("push", "origin", "main", self.branch)
         self.tracking = FakeTracking(pull(sha=self.sha))
         self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
         self.enterContext(patch("fleet.cli.cleanup.load_machine", return_value={
@@ -194,8 +194,12 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.assertIn("keep worktree /runner/finish: host wsl is unavailable", out)
         self.assertFalse([argv for argv in self.orca.calls if "Runner" in argv or "path:/runner/finish" in argv])
 
-    def abandon(self, *, state="closed", head=None):
+    def abandon(self, *, state="closed", head=None, at=None):
         self.tracking = FakeTracking(state=state)
+        self.tracking.lease = False
+        self.path = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "checkout")
+        self.command("worktree", "add", "--detach", self.path, at or self.sha)
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, at or self.sha)])
         with open_project(self.database, accounts={}) as store:
             store.own_worktree(15, "mac", self.path, self.branch, head or self.sha)
 
@@ -232,7 +236,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
         self.assertNotIn("worktree rm", self.orca.verbs())
 
-    def test_not_planned_lists_the_unlanded_count_and_preserves_even_a_published_head(self):
+    def test_every_unmerged_closure_lists_the_unlanded_count_and_preserves_even_a_published_head(self):
         self.abandon()
         self.command("switch", self.branch)
         for _ in range(2):
@@ -242,11 +246,148 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.command("switch", "main")
         self.tracking.heads[self.branch] = head
         self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
-        with patch("fleet.cli.cleanup.decision_issue", return_value={"state": "closed", "state_reason": "not_planned"}):
+        for reason in ("not_planned", "completed", None):
+            ticket = {"state": "closed", "state_reason": reason}
             for args in ((), ("--act",)):
-                code, out, err = self.cleanup(*args)
-                self.assertEqual((code, err), (0, ""))
-                self.assertIn(f"#15 {self.branch}: unlanded (2 commits)", out)
-                self.assertNotIn("would remove", out)
+                with self.subTest(reason=reason, args=args), patch("fleet.cli.cleanup.decision_issue", return_value=ticket):
+                    code, out, err = self.cleanup(*args)
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertIn(f"#15 {self.branch}: unlanded (2 commits)", out)
+                    self.assertNotIn("would remove", out)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.command("rev-parse", self.branch), head)
+
+    def commit(self):
+        self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                     "commit", "--allow-empty", "-m", "Task")
+        return self.command("rev-parse", "HEAD")
+
+    def test_keeps_a_published_commit_that_only_the_local_base_contains(self):
+        head = self.commit()
+        self.command("branch", "-f", self.branch, head)
+        self.command("push", "origin", self.branch)
+        self.abandon(head=head)
+        self.tracking.heads[self.branch] = head
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(out, f"#15 {self.branch}: unlanded (1 commit)\n")
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), head)
+
+    def test_removes_a_head_on_the_origin_base_while_the_local_base_lags(self):
+        head = self.commit()
+        self.command("push", "origin", "main")
+        self.command("branch", "-f", self.branch, head)
+        self.command("reset", "--hard", self.sha)
+        self.abandon(head=head, at=head)
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"would remove worktree {self.path}", out)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn(f"removed local_branch {self.branch}", out)
+        self.assertEqual(self.command("branch", "--list", self.branch), "")
+
+    def test_keeps_resources_when_the_origin_base_cannot_be_read(self):
+        self.command("update-ref", "-d", "refs/remotes/origin/main")
+        self.abandon()
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn(f"keep worktree {self.branch}: cannot count commits outside origin/main", out)
+            self.assertNotIn("remove", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), self.sha)
+
+    def assert_all_kept(self, reason):
+        with open_project(self.database) as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            before = store.owned(15)
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (1, ""))
+            self.assertEqual(out, f"{reason}\n")
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), before)
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_an_untracked_file(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_a_staged_file(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.command("add", "notes.txt", at=self.path)
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_an_unstaged_change(self):
+        self.abandon()
+        notes = Path(self.path) / "notes.txt"
+        notes.write_text("draft", encoding="utf-8")
+        self.command("add", "notes.txt", at=self.path)
+        self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost", "commit", "-m", "Notes", at=self.path)
+        notes.write_text("a longer draft", encoding="utf-8")
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_when_a_worktree_status_is_unavailable(self):
+        self.abandon()
+        with patch("fleet.finish.owned.STATUS", ("status", "--no-such-option")):
+            for args in ((), ("--act",)):
+                code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(f"keep worktree {self.path}: cannot read local changes", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        with open_project(self.database) as store:
+            self.assertEqual(len(store.owned(15)), 2)
+
+    def test_closes_the_terminal_and_removes_the_clean_worktree_of_a_closed_ticket(self):
+        self.abandon()
+        with open_project(self.database) as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("would remove terminal pane-one", out)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertLess(self.orca.verbs().index("terminal close"), self.orca.verbs().index("worktree rm"))
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), [])
+
+    def test_keeps_every_resource_when_another_open_ticket_names_the_branch(self):
+        self.abandon()
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        self.assert_all_kept("keep owned resources for #15: #16 claims its branch or checkout and is open or has a live lease")
+
+    def test_keeps_every_resource_when_the_issue_list_predates_a_conflicting_claim(self):
+        self.abandon()
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        before = {"age_seconds": 20, "data": [{"number": 15, "state": "closed"}]}
+        self.tracking.snapshots = [before, {}, before]
+        with patch("fleet.cli.cleanup.sleep") as sleep:
+            self.assert_all_kept("keep owned resources for #15: #16 claims its branch or checkout and is open or has a live lease")
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_keeps_every_resource_of_a_checkout_orca_no_longer_lists(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.orca.worktrees = []
+        self.assert_all_kept(f"keep worktree {self.path}: it still exists but Orca no longer lists it")
+
+    def test_clears_the_rows_of_a_checkout_that_is_gone(self):
+        self.abandon()
+        self.orca.worktrees = []
+        with patch("fleet.finish.owned.os") as system:
+            system.lstat.side_effect = FileNotFoundError
+            code, _, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), [])

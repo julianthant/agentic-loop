@@ -7,8 +7,9 @@ from tests.cli.cleanup_support import ClosedCleanupCase
 
 class CleanupEvidenceTest(ClosedCleanupCase):
     def own(self, advisor=None):
+        head = self.command("rev-parse", "HEAD", at=self.path)
         with self.store() as store:
-            store.own_worktree(15, "mac", str(self.path), self.branch)
+            store.own_worktree(15, "mac", str(self.path), self.branch, head)
             store.record_owned(15, "terminal", "mac", "pane-one")
             if advisor:
                 store.record_owned(15, "advisor", "", str(advisor))
@@ -91,7 +92,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         path = self.advisor()
         self.command("switch", "--detach", at=self.path)
         code, out, err = self.cleanup("--act")
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, err), (0, ""), out)
         self.assertIn(f"removed advisor {path}", out)
         self.assertFalse(path.exists())
         self.assertIn("terminal close", self.orca.verbs())

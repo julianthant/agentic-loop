@@ -1,8 +1,7 @@
 from .authors import NOW, record_session_base
 from .landing_batch import BATCH_SCHEMA, RESOLUTION_SCHEMA, LandingBatches
-from .landing_mode import MODE_SCHEMA, LandingModes
+from .landing_mode import GATE_ROUND, MODE_SCHEMA, LandingModes
 
-GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
     BATCH_SCHEMA,
@@ -47,6 +46,12 @@ class LandingRounds(LandingModes, LandingBatches):
             self._connection.execute("UPDATE landing_slot SET held = 1, held_at = ? "
                                      "WHERE repository = ? AND issue = ? AND held = 0", (self._clock(), *current.key))
             return True
+
+    def serial_turn(self, current):
+        if current.state == "landing" and current.landing_base is None:
+            self.settle_landing(current, "push")
+            return False
+        return current.state != "push" or self.take_landing_slot(current)
 
     def release_landing_slot(self, repo, issue):
         if not repo:

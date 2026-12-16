@@ -90,7 +90,7 @@ def gone_coder(orca, dispatch, terminal) -> bool | None:
 def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if not store.match_unleased_round(state) or store.blocks_landing(state, getattr(project, "landing", None)):
+        if not store.match_unleased_round(state) or store.blocks_landing(state, project):
             return
         row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
@@ -112,7 +112,7 @@ def advance_landing(loop, project, state):
         if observed != state.head_sha and not (state.state == "landing" and observed == state.reviewed_sha):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
-        if state.state == "push" and not project.landing and not store.take_landing_slot(state):
+        if not project.landing and not store.serial_turn(state):
             return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
         if git.missing():

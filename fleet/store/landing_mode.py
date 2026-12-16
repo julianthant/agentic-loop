@@ -1,5 +1,6 @@
 import json
 
+GATE_ROUND = "Gate round: "
 MODE_SCHEMA = "CREATE TABLE IF NOT EXISTS landing_modes (repository TEXT PRIMARY KEY, record TEXT NOT NULL)"
 SERIAL = {"revision": 0, "mode": "serial", "phase": "steady", "settings": {}, "cutover": None, "at": None}
 
@@ -30,9 +31,11 @@ class LandingModes:
     def serial_landing(self, repo):
         return self.landing_mode(repo)["mode"] == "serial" and not self.landing_batch()
 
-    def blocks_landing(self, state, saved=None):
+    def blocks_landing(self, state, project):
         mode, batch = self.landing_mode(state.repository), self.landing_batch()
-        if mode["mode"] == "batch" and mode != saved or mode["mode"] == "serial" and saved:
+        saved, revision = getattr(project, "landing", None), getattr(project, "landing_revision", None)
+        if (mode["mode"] == "batch" and mode != saved or mode["mode"] == "serial" and saved
+                or revision is not None and revision != mode["revision"]):
             return True
         if not batch or not saved:
             return bool(batch)
@@ -44,6 +47,11 @@ class LandingModes:
                 return None
             record = current | changes | {"revision": current["revision"] + 1, "at": self._clock()}
             self._connection.execute("INSERT OR REPLACE INTO landing_modes VALUES (?, ?)", (repo, json.dumps(record)))
+            if record["mode"] == "serial" and current["mode"] == "batch":
+                self._connection.execute(
+                    "UPDATE tickets SET landing_base = NULL WHERE repository = ? AND (state = 'landing' "
+                    "OR state = 'landing_retry' AND substr(notes, 1, ?) = ? OR state = 'coding' AND source = 'gate')",
+                    (repo, len(GATE_ROUND), GATE_ROUND))
             if record["mode"] == "batch":
                 self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND held = 0", (repo,))
             return record

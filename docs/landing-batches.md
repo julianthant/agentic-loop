@@ -52,7 +52,8 @@ fleet landing switch batch --cutover 41 --head "$reviewed_sha" --with 42
 
 1. Pause the loop and run `fleet landing drain`. The active batch finishes, including its saved halves.
 2. When `undrained` is empty, run `fleet landing switch serial`.
-3. Resume. Tickets that were waiting for a batch land one at a time. Remove `landing_mode` from
+3. Resume. Tickets that were waiting for a batch land one at a time. Each one takes the serial slot and is merged
+   with the current base first, including a gate round handed back before or after the switch. Remove `landing_mode` from
    `fleet.toml` in a later change.
 
 If an unmerged batch cannot finish, run `fleet landing drain --abandon <generation>` with the

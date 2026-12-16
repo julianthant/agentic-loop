@@ -10,6 +10,7 @@ from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
+from fleet.loop.run.landing_switch import owners_lock
 from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import LOCAL_EXECUTION_HOST
@@ -85,8 +86,10 @@ def run(args):
     try:
         accounts.reservations(backfill_execution_host, local_host, LOCAL_EXECUTION_HOST)
         run_id = bind(local, handle, accounts)
-        accounts.record_check("loop_projects", {"checked_at": time(), "projects": [
-            [project.repository, str(project.database)] for project in projects]})
+        with owners_lock():
+            projects_at(args.roots, machine)
+            accounts.record_check("loop_projects", {"checked_at": time(), "projects": [
+                [project.repository, str(project.database)] for project in projects]})
     except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
         log(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
         return 1

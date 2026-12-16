@@ -11,9 +11,15 @@ from fleet.loop.decide.landing_mode import batch_settings
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.landing import LANDING_STATES
 from fleet.loop.run.landing_cycle import configured, landing_lock
+from fleet.orca.custody import host_lock
 from fleet.store import open_project
 
+
 CHANGED = "landing changed during the command. Read fleet landing status and retry"
+
+
+def owners_lock():
+    return host_lock("landing-owners")
 
 
 def drain(project, *, abandon=None):

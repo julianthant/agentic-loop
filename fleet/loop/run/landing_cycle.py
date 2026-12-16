@@ -42,8 +42,10 @@ def read(loop, project):
 
 
 def submit(loop, project):
-    if read(loop, project)[0]["mode"] == "batch":
+    mode = read(loop, project)[0]
+    if mode["mode"] == "batch":
         loop.jobs.submit(job_key(project), partial(step, loop, project))
+    return mode
 
 
 def paused(loop, project, pending, tickets, states):
@@ -51,27 +53,27 @@ def paused(loop, project, pending, tickets, states):
     if mode["phase"] != "steady":
         rounds.watch_pending(loop, project, paused_work(mode, pending, holders))
     for state in closed_work(mode, states, tickets, holders):
-        loop.jobs.submit((project.repository, "landing closed", state.issue), partial(settle_closed, loop, project, state))
+        loop.jobs.submit((project.repository, "landing closed", state.issue), partial(settle_closed, loop, project, mode, state))
 
 
-def settle_closed(loop, project, state):
+def settle_closed(loop, project, mode, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if store.landing_mode(repo)["phase"] != "draining" or not store.match_unleased_round(state):
+        if store.landing_mode(repo) != mode or not store.match_unleased_round(state):
             return
         row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if row["state"] == "closed":
             landing.finish_merged(loop, project, state, store, row)
 
 
-def advance(loop, project, state):
-    with open_project(project.database) as store:
-        mode = store.landing_mode(project.repository)
-    if mode["mode"] == "batch":
-        if not may_prepare(mode, state, loop.paused):
-            return
-        project = replace(project, landing=mode)
-    landing.advance(loop, project, state)
+def advance(loop, project, state, mode):
+    batch = mode["mode"] == "batch"
+    if batch and not may_prepare(mode, state, loop.paused):
+        return
+    if not batch and loop.paused and state.state == "push" and (
+            mode["phase"] != "draining" or state.key not in read(loop, project)[2]):
+        return
+    landing.advance(loop, replace(project, landing=mode if batch else None, landing_revision=mode["revision"]), state)
 
 
 def step(loop, project):

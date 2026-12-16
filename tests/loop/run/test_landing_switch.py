@@ -167,7 +167,7 @@ class LandingSwitchTest(LandingCycleCase):
             for _ in range(2):
                 self.check()
             for state in (states[2], replace(states[1], issue=9)):
-                landing_cycle.advance(self.loop, self.project, self.mode(), state)
+                landing_cycle.advance(self.loop, self.project, state, self.mode())
             self.assertEqual({call.args[2].issue for call in advance.call_args_list}, {1})
 
     def delayed(self, change):
@@ -180,7 +180,7 @@ class LandingSwitchTest(LandingCycleCase):
         with patch("fleet.loop.run.landing.advance", side_effect=late), \
                 patch("fleet.loop.run.batch_prepare.prepare") as prepare, \
                 patch("fleet.loop.run.landing.check_landing") as serial:
-            landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
+            landing_cycle.advance(self.loop, self.project, self.ticket(), self.mode())
         prepare.assert_not_called()
         serial.assert_not_called()
 
@@ -206,7 +206,7 @@ class LandingSwitchTest(LandingCycleCase):
         self.switch("serial")
         job()
         self.assertEqual((self.ticket().state, self.store.landing_slot()), ("push", []))
-        landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
+        landing_cycle.advance(self.loop, self.project, self.ticket(), self.mode())
         self.assertEqual((self.ticket().state, self.store.landing_slot()), ("push", []))
 
     def test_a_paused_drain_advances_only_the_push_that_already_holds_the_slot(self):
@@ -216,7 +216,7 @@ class LandingSwitchTest(LandingCycleCase):
         states = self.store.ticket_rounds(REPO)
         jobs = self.queued(list(states.values()))
         self.assertEqual(len(jobs), 1)
-        landing_cycle.advance(self.loop, self.project, self.mode(), states[2])
+        landing_cycle.advance(self.loop, self.project, states[2], self.mode())
         self.assertEqual(self.store.landing_slot(), [(REPO, 1, True)])
         jobs[0]()
         self.assertEqual(self.ticket().state, "landing")
@@ -226,7 +226,7 @@ class LandingSwitchTest(LandingCycleCase):
         with self.store._connection as db:
             db.execute("UPDATE tickets SET landing_base = ? WHERE issue = 1", (self.base,))
         self.row["body"] = self.row["body"].replace("Gate: none", "Gate: copy proof")
-        landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
+        landing_cycle.advance(self.loop, self.project, self.ticket(), self.mode())
         self.assertEqual(self.ticket().state, "landing_retry")
         session = LeaseSession("ctx-gate", "term-gate", "mac", "acct-mac", ROUTE, "normal")
         self.assertTrue(self.store.open_round_lease(self.ticket(), session, managed=False, base=self.base))
@@ -240,24 +240,25 @@ class LandingSwitchTest(LandingCycleCase):
         self.drain()
         self.switch("serial")
 
-    def test_a_batch_gate_handback_goes_through_serial_push_after_rollback(self):
-        for steps in ((self.hand_back_gate, self.roll_back), (self.roll_back, self.hand_back_gate)):
-            with self.subTest(first=steps[0].__name__):
-                self.start_batch_gate()
-                for step in steps:
-                    step()
-                self.assertIsNone(self.ticket().landing_base)
-                self.assertTrue(self.store.take_landing_slot(self.store.ticket_round(REPO, 2)))
-                with patch("fleet.loop.run.landing.stop_confirmed", return_value=True), \
-                        patch("fleet.loop.run.landing.check_landing") as check:
-                    for _ in range(2):
-                        landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
-                check.assert_not_called()
-                ticket = self.ticket()
-                self.assertEqual((ticket.state, ticket.blocked), ("push", None))
-                self.assertEqual(self.store.landing_slot(), [(REPO, 2, True), (REPO, 1, False)])
-                for issue in (1, 2):
-                    self.store.release_landing_slot(REPO, issue)
+    def assert_serial_queue(self, *steps):
+        with patch("fleet.loop.run.landing.stop_confirmed", return_value=True), \
+                patch("fleet.loop.run.landing.check_landing") as check:
+            self.start_batch_gate()
+            for step in steps:
+                step()
+            self.assertEqual((self.ticket().state, self.ticket().landing_base), ("landing", None))
+            self.assertTrue(self.store.take_landing_slot(self.store.ticket_round(REPO, 2)))
+            for _ in range(2):
+                landing_cycle.advance(self.loop, self.project, self.ticket(), self.mode())
+            check.assert_not_called()
+        self.assertEqual((self.ticket().state, self.ticket().blocked), ("push", None))
+        self.assertEqual(self.store.landing_slot(), [(REPO, 2, True), (REPO, 1, False)])
+
+    def test_a_gate_returned_before_the_rollback_waits_for_the_serial_slot(self):
+        self.assert_serial_queue(self.hand_back_gate, self.roll_back)
+
+    def test_a_gate_returned_after_the_rollback_waits_for_the_serial_slot(self):
+        self.assert_serial_queue(self.roll_back, self.hand_back_gate)
 
     def test_a_mode_change_waits_for_a_running_landing_job(self):
         change = Thread(target=self.drain)

@@ -130,7 +130,7 @@ def dead_reviewer(state, leases, now, answered=False):
 
 
 def watch_pending(loop, project, pending):
-    landing_cycle.submit(loop, project)
+    mode = landing_cycle.submit(loop, project)
     down = loop._down()
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
@@ -141,7 +141,7 @@ def watch_pending(loop, project, pending):
         elif state.state == "fix":
             work = reset_fix_rounds
         elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
-            key, work = landing.job_key(state), landing_cycle.advance
+            key, work = landing.job_key(state), partial(landing_cycle.advance, mode=mode)
         else:
             continue
         report = {"repository": state.repository, "kind": key[1], "issue": state.issue, "role": "loop"}

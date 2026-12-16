@@ -65,9 +65,10 @@ def require_only_lander(controls):
 
 def change_mode(args, controls):
     require_paused(controls)
-    if args.mode == "batch":
-        require_only_lander(controls)
-    return landing_switch.switch(controls.project, args.mode, head=args.head, cutover=args.cutover, others=args.others)
+    with landing_switch.owners_lock():
+        if args.mode == "batch":
+            require_only_lander(controls)
+        return landing_switch.switch(controls.project, args.mode, head=args.head, cutover=args.cutover, others=args.others)
 
 
 def queue_pull(args, controls):

@@ -124,7 +124,7 @@ def owner_finder(args):
     return partial(other_owner, args.repo, None if args.act else clock())
 
 
-def other_owner(repo, since, issue, branches, project=None):
+def other_owner(repo, since, issue, branches, project=None, verified=None):
     rows = {row["number"]: row for row in issues_since(repo, clock() if since is None else since)}
     leases = api("leases", repo=repo)
     if not isinstance(leases, list) or not all(isinstance(lease, dict) and lease.get("issue") for lease in leases):
@@ -132,7 +132,7 @@ def other_owner(repo, since, issue, branches, project=None):
     live = {lease["issue"] for lease in leases}
     owners = set()
     if project is not None:
-        owners, stored = ledger_owners(project, issue, branches)
+        owners, stored, _ = ledger_owners(project, issue, branches)
         live |= stored
     for number in sorted((live | owners) - rows.keys()):
         rows[number] = decision_issue(track, repo, number)
@@ -141,6 +141,8 @@ def other_owner(repo, since, issue, branches, project=None):
             continue
         if number == issue or number in owners or declared_branches(row) & branches:
             return number
+    if verified is not None:
+        verified |= owners
     return None
 
 
@@ -273,8 +275,8 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     return results
 
 
-def shared_resources(project, find_owner, issue, branches):
-    if (owner := find_owner(issue, branches, project)) is None:
+def shared_resources(project, find_owner, issue, branches, verified):
+    if (owner := find_owner(issue, branches, project, verified)) is None:
         if branches & branches_in_use(sample("pulls", project.repository)):
             return [(f"keep owned resources for #{issue}: its branch has an open or merged pull request", True)]
         return []

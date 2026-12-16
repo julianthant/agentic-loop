@@ -151,11 +151,13 @@ def retained_work(project, issue, rows, heads, orcas):
 
 def ledger_owners(project, issue, branches, validated=None):
     with open_project(project.database) as store:
-        rows = [row for row in store.owned() if row.kind != "pr"]
+        rows = store.owned()
         live = {lease.issue for lease in store.list_leases()}
-    held = {(row.kind, row.host, row.identity) for row in validated or rows if row.issue == issue}
-    return {row.issue for row in rows if row.issue != issue
-            and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}, live
+    own = [row for row in rows if row.issue == issue]
+    held = {(row.kind, row.host, row.identity) for row in validated or own if row.kind != "pr"}
+    owners = {row.issue for row in rows if row.issue != issue
+              and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}
+    return owners, live, own
 
 
 def owned_branch(row):
@@ -168,35 +170,30 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     issue = rows[0].issue
     changed = [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
 
-    def current():
-        with open_project(project.database) as store:
-            return store.owned(issue)
-
-    if current() != rows:
-        return changed
+    with open_project(project.database) as store:
+        if store.owned(issue) != rows:
+            return changed
     if retained := retained_work(project, issue, rows, heads, orcas):
         return retained
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []
     branches = {owned_branch(row) for row in rows} - {None}
-    cleared, _ = ledger_owners(project, issue, branches)
-    if retained := guard() or retained_work(project, issue, rows, heads, orcas):
+    verified, retired = set(), []
+    if retained := guard(verified) or retained_work(project, issue, rows, heads, orcas):
         return retained
 
-    def contested():
-        owners, live = ledger_owners(project, issue, branches, rows)
-        return bool(owners - cleared or (owners | {issue}) & live)
+    def intact():
+        owners, live, own = ledger_owners(project, issue, branches, rows)
+        return (own == [row for row in rows if row not in retired] and owners <= verified
+                and not (owners | {issue}) & live)
 
-    if current() != rows or contested():
+    if not intact():
         return changed
-
-    retired = []
 
     def confirm(row):
         reason = "its ownership changed during cleanup"
         try:
-            owned = current()
-            if row in owned and owned == [item for item in rows if item not in retired] and not contested():
+            if row in rows and row not in retired and intact():
                 return
         except StoreError as failure:
             reason = f"cannot recheck its ownership: {failure}"

@@ -98,7 +98,7 @@ class Tracking:
 
     def waiting(self, repo):
         with open_project(self.project(repo).database) as store:
-            return question_sample(store, self.decisions, time())[0]
+            return question_sample(store, store.list_leases(), self.decisions, time())[0]
 
     def issue_builder(self, repo, sources, *, whole=False):
         contract = contracts(self.poller, self.projects, repo, sources, whole=whole)
@@ -107,8 +107,9 @@ class Tracking:
             aliases = store.seat_aliases()
             asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
             states = store.ticket_rounds(repo)
-            waiting, questions = question_sample(store, self.decisions, time())
-            attention = attention_sample(self, repo, sources, whole, states, store.list_leases(), time())
+            leases, now = store.list_leases(), time()
+            waiting, questions = question_sample(store, leases, self.decisions, now)
+            attention = attention_sample(self, repo, sources, whole, states, leases, now)
 
         def build(number, row, details, leases, *, tracked=True):
             item = questions[number]

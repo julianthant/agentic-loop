@@ -1,6 +1,7 @@
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cache
 
 from fleet.loop.decide import approval
 from fleet.loop.mail import overdue_question
@@ -20,7 +21,7 @@ class Questions:
     settled: bool = False
 
 
-def question_sample(store, decisions, now):
+def question_sample(store, leases, decisions, now):
     try:
         mail = {} if decisions is None else {row.message_id: row for row in decisions.list_decisions()}
     except AccountsStoreError:
@@ -32,7 +33,7 @@ def question_sample(store, decisions, now):
         item.unknown = owner["unsettled"] or bool(owner["question"] and not owner["current_owner"])
         if owner["closed"] and owner["current_owner"]:
             item.answered.add(owner["question"])
-    for lease in store.list_leases():
+    for lease in leases:
         item = by_issue[lease.issue]
         saved, asked = store.question_ids(lease)
         item.answered.update(saved)
@@ -40,7 +41,8 @@ def question_sample(store, decisions, now):
             item.delivery = "saved"
         for key in asked:
             message = mail.get(key)
-            if message and message.sender.removeprefix("dispatch:") not in (lease.session.dispatch, lease.session.terminal):
+            if message and (message.kind != "question" or message.sender.removeprefix("dispatch:") not in
+                            (lease.session.dispatch, lease.session.terminal)):
                 message = None
             if message is None:
                 item.unknown = True
@@ -48,10 +50,16 @@ def question_sample(store, decisions, now):
                 item.answered.add(key)
                 item.delivery = "relay"
                 continue
-            overdue = overdue_question(message, now) if message else None
-            item.open[key] = f"{overdue}. {message.body}" if overdue else message.body if message else None
+            text = message.body if message else None
+            if message and (overdue := overdue_question(message, now)):
+                text = f"{overdue}. {text}"
+            item.open[key] = text
         if lease.wake:
             item.delivery = item.delivery or lease.wake["state"]
+    for item in by_issue.values():
+        linked = item.hold.get("question")
+        if linked and linked not in item.open and linked not in item.answered:
+            item.unknown = True
     held = store.question_holds()
     waiting = {number: {"questions": [{"id": key, "text": item.open[key]} for key in sorted(item.open)],
                         "question_hold": number in held}
@@ -59,10 +67,16 @@ def question_sample(store, decisions, now):
     return waiting, by_issue
 
 
-def operator_decisions(row, item):
+def wait_reasons(row):
     card = row.get("card") or {}
     step = ((card.get("step") or {}).get("text") or "").replace("`", " ").strip()
     blocked = ((row.get("round") or {}).get("blocked") or "").replace("`", " ").strip()
+    return blocked, step
+
+
+def operator_decisions(row, item, reasons):
+    step = reasons[1]
+    card = row.get("card") or {}
     hold = item.hold
     linked = hold.get("question")
     decisions = []
@@ -73,19 +87,19 @@ def operator_decisions(row, item):
     elif not hold and not item.settled and (card.get("stage") or {}).get("name") == "Needs you":
         decisions.append({"id": "card", "text": step or None})
 
-    for reason in dict.fromkeys((blocked, step)):
+    for reason in dict.fromkeys(reasons):
         if reason == approval.WAIT or re.match(r"gate pending:\s*operator\b", reason, re.I):
             decisions.append({"id": f"gate:{reason}", "text": reason})
     if not (decisions or hold or item.answered or item.delivery or item.settled or item.unknown):
-        for reason in (blocked, step):
+        redirected = (row.get("round") or {}).get("waits_on") and not row["leases"]
+        for reason in (reasons[:1] if redirected else reasons):
             if PERSON_STEP.match(reason) and not re.match(r"Waiting on:\s*orchestrator\b", reason, re.I):
                 decisions.append({"id": f"wait:{reason}", "text": reason})
                 break
     return decisions
 
 
-def dependencies(row, repo, lookup):
-    step = (((row.get("card") or {}).get("step") or {}).get("text") or "").strip()
+def dependencies(row, repo, lookup, step):
     refs = {(ref["repository"], ref["number"]) for ref in (row.get("round") or {}).get("waits_on", [])}
     refs.update(dependency_refs(step, repo, row["number"]))
     linked = {(((ref.get("repository") or {}).get("nameWithOwner") or repo).casefold(), ref["number"]):
@@ -106,8 +120,9 @@ def attention(row, repo, item, sources, lookup):
     if row.get("state") == "closed" or pull.get("merged_at") or pull.get("state") == "MERGED":
         return row | {"attention": {"state": "none", "decisions": [], "blockers": [], "delivery": None}}
     outdated = bool(row.get("blocked_by_stale") or any(stale(sources[key]) for key in ("issues", "issue_details", "pulls")))
-    refs, missing = ([], False) if outdated else dependencies(row, repo, lookup)
-    decisions = operator_decisions(row, item)
+    reasons = wait_reasons(row)
+    refs, missing = ([], False) if outdated else dependencies(row, repo, lookup, reasons[1])
+    decisions = operator_decisions(row, item, reasons)
     if outdated:
         state = "stale"
     elif decisions:
@@ -120,7 +135,9 @@ def attention(row, repo, item, sources, lookup):
         state = "waiting"
     elif item.answered or item.delivery or item.settled:
         state = "answered"
-    elif any(label["name"] == "wait:operator" for label in row.get("labels") or []):
+    elif any(re.match(r"Waiting on:\s*orchestrator\b", reason, re.I) for reason in reasons):
+        state = "orchestrator"
+    elif any(label.get("name") == "wait:operator" for label in row.get("labels") or []):
         state = "unknown"
     else:
         state = "none"
@@ -138,6 +155,7 @@ def attention_sample(tracking, repo, sources, whole, states, leases, now):
     except AccountsStoreError:
         settled = None
 
+    @cache
     def lookup(key):
         name, number = names.get(key[0]), key[1]
         if name is None:

@@ -40,11 +40,14 @@ def evidence_problem(worktree, issue, sha):
 
 
 def diagnosis_problem(worktree, issue, sha, base, paths):
-    code, output = git(worktree, "log", "--reverse", "--topo-order", "--no-merges", "--format=%ct %P", f"{base}..{sha}")
-    commits = [line.split() for line in output.splitlines()]
-    if code or not commits or len(commits[0]) != 2:
-        raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
-    started, baseline = min(int(row[0]) for row in commits), commits[0][1]
+    commits = [row for row in added_commits(worktree, sha, base)
+               if len(row[2]) == 1 or introduced(worktree, row, base, ["."])]
+    if not commits:
+        raise OSError(f"could not read the commits {sha} adds to {base}")
+    started, (first, _, parents) = min(row[1] for row in commits), commits[0]
+    baseline = parents[0] if len(parents) == 1 else base_parent(worktree, parents, base)
+    if baseline is None:
+        raise OSError(f"could not tell which base commit {first} started from")
     for row in trusted(issue.get("comments") or []):
         match = POSTED.match(row["body"].lstrip().lstrip("#").lstrip())
         if (match and match[1] == "diagnosis" and timestamp(row.get("created_at")) and changed_at(row) <= started
@@ -56,22 +59,49 @@ def diagnosis_problem(worktree, issue, sha, base, paths):
 
 
 def retroactive_problem(worktree, decision, sha, base):
-    code, output = git(worktree, "log", "--no-merges", "--format=%H %ct", f"{base}..{sha}")
-    if code:
-        raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
     early = set()
-    for commit, at in map(str.split, output.splitlines()):
-        grant = decision.in_force(int(at))
+    for row in added_commits(worktree, sha, base):
+        grant = decision.in_force(row[1])
         specs = [f":(glob){path}" for path in decision.paths]
         specs += [f":(exclude,glob){path}" for path in (grant.paths if grant else ())]
-        code, names = git(worktree, "show", "--format=", "--name-only", "--no-renames", "-z", commit, "--", *specs)
-        if code:
-            raise OSError(f"could not list the paths {commit} changes: {names}")
-        early.update(names.split("\0")[:-1])
+        early |= introduced(worktree, row, base, specs)
     if early:
         return (f"commits changed paths before a grant covered them: {', '.join(sorted(early))}. A grant does not "
-                "approve work that came before it. Use fleet ask")
+                "approve work that came before it or was done while it was paused. Use fleet ask")
     return None
+
+
+def added_commits(worktree, sha, base):
+    code, output = git(worktree, "log", "--reverse", "--topo-order", "--format=%H %ct %P", f"{base}..{sha}")
+    if code:
+        raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
+    rows = [line.split() for line in output.splitlines()]
+    if any(len(row) < 3 for row in rows):
+        raise OSError(f"could not read where the commits {sha} adds to {base} started: {output}")
+    return [(commit, int(at), parents) for commit, at, *parents in rows]
+
+
+def introduced(worktree, row, base, specs):
+    commit, _, parents = row
+    if len(parents) == 1:
+        return listed(worktree, "diff", parents[0], commit, specs=specs)
+    if len(parents) > 2:
+        raise OSError(f"could not tell what the merge {commit} changed itself, because it joins {len(parents)} commits")
+    names = listed(worktree, "show", "--format=", "--remerge-diff", commit, specs=specs)
+    inherited = base_parent(worktree, parents, base) if names else None
+    return names & listed(worktree, "diff", inherited, commit, specs=specs) if inherited else names
+
+
+def base_parent(worktree, parents, base):
+    merged = [parent for parent in parents if in_history(worktree, parent, base)]
+    return next((parent for parent in merged if all(in_history(worktree, other, parent) for other in merged)), None)
+
+
+def listed(worktree, command, *args, specs):
+    code, output = git(worktree, command, "--name-only", "--no-renames", "-z", *args, "--", *specs)
+    if code:
+        raise OSError(f"could not list the paths changed by {args[-1]}: {output}")
+    return set(output.split("\0")[:-1])
 
 
 def covers(worktree, token, baseline, paths):

@@ -68,6 +68,8 @@ def handoff(args, owner, issue, coder, *, locked=False):
     from fleet.loop.run.advisor import advisor_lock
 
     repo, number = args.repo, args.issue
+    if issue.get("state") == "closed":
+        raise TrackingError(f"#{number} is closed, so it is not handed to a new coder")
     if not locked:
         with advisor_lock(repo, number):
             return handoff(args, owner, issue, coder, locked=True)

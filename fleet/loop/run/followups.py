@@ -36,11 +36,16 @@ class FollowUp:
     text: str = ""
     source: str = ""
     granted_at: float = 0
+    resumed_at: float = 0
     ended: tuple = ()
+
+    @property
+    def since(self):
+        return max(self.granted_at, self.resumed_at)
 
     def in_force(self, at):
         windows = (*self.ended, (self, float("inf")))
-        return next((grant for grant, end in windows if grant.granted_at <= at < end), None)
+        return next((grant for grant, end in windows if grant.since <= at < end), None)
 
 
 def is_investigation(body):
@@ -66,13 +71,14 @@ def follow_up(repository, number, body, comments, pulls=(), protected=()):
         if row["body"].strip().lower().startswith(GRANT_OPENING):
             decision = granted = read_grant(repository, number, row, (*PROTECTED, *protected))
         elif continues(repository, number, row):
-            decision = granted
-            ended = [window for window in ended if window[0] is not granted]
+            if decision.reason:
+                decision = granted if granted.reason else replace(granted, resumed_at=changed_at(row))
         elif not decision.reason and not approves_head(row):
             decision = FollowUp(f"{named(row)} is newer than the grant, and no later "
                                 f"`Ruling: follow-up for #{number} unchanged.` keeps it")
         if decision is not before and not before.reason:
-            ended.append((before, changed_at(row)))
+            posted = timestamp(row.get("created_at"))
+            ended.append((before, posted if posted >= before.since else changed_at(row)))
     if decision.reason:
         return decision
     if any(gate.strip("`").casefold() not in ("", "none") for gate in ticket_fields(body, BRIEF).get("Gate", ())):

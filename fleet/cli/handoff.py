@@ -63,12 +63,20 @@ def run(args, c):
 
 
 def ticket(c, number, role, dispatch, handoff):
-    _, info = find_ticket(c, number)
-    if role == "coder" and is_investigation(info.body):
-        _, info = read_ticket(decision_issue(c.tracking, c.project.repository, number), c.machine["tiers"])
-    lock = replacement_lock(c.project.database, number, role) if role == "coder" else nullcontext()
-    with lock:
-        return transfer(c, info, number, role, dispatch, handoff)
+    if role != "coder":
+        return transfer(c, find_ticket(c, number)[1], number, role, dispatch, handoff)
+    with replacement_lock(c.project.database, number, role):
+        return transfer(c, current_ticket(c, number), number, role, dispatch, handoff)
+
+
+def current_ticket(c, number):
+    row = decision_issue(c.tracking, c.project.repository, number)
+    current, info = read_ticket(row, c.machine["tiers"])
+    if not current.open:
+        raise Refused(f"#{number} is not an open issue in {c.project.repository}")
+    if is_investigation(info.body) and not isinstance(row.get("comments"), list):
+        raise Refused(f"tracking has no fresh comments for #{number}, so its follow-up grant cannot be read")
+    return info
 
 
 def transfer(c, info, number, role, dispatch, handoff):

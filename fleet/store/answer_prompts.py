@@ -95,8 +95,9 @@ class AnswerPrompts:
                     AND source NOT LIKE 'ruling:%'""", (issue,))
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 0, claim = NULL
                     WHERE issue = ? AND state != 'sent'""", (issue,))
-                self._connection.execute("""UPDATE coder_questions SET passed = 1 WHERE issue = ? AND (issue, ruling) IN
-                    (SELECT issue, source FROM answer_wakes WHERE state = 'sent')""", (issue,))
+                self._connection.execute("""UPDATE coder_questions SET passed = 1 WHERE issue = ? AND EXISTS
+                    (SELECT 1 FROM json_each(rulings) JOIN answer_wakes w ON w.source = json_each.value
+                     WHERE w.issue = coder_questions.issue AND w.state = 'sent')""", (issue,))
                 if not waiting:
                     self._connection.execute("""UPDATE coder_questions SET passed = 1 WHERE issue = ?
                         AND id IN (SELECT id FROM closed_questions)""", (issue,))
@@ -105,7 +106,7 @@ class AnswerPrompts:
                                              (issue, question["seq"]))
 
     def track_question(self, question, issue, dispatch, terminal):
-        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL, 0)",
+        self._connection.execute("INSERT INTO coder_questions (id, issue, dispatch, terminal, asked_at) VALUES (?, ?, ?, ?, ?)",
                                  (question, issue, dispatch, terminal, self._clock()))
 
     def settle_sent_question(self, question, sent):
@@ -157,10 +158,9 @@ class AnswerPrompts:
 
     def queue_ruling(self, lease, ruling, questions=()):
         source = f"ruling:{json.dumps(ruling)}"
-        self._connection.executemany("""UPDATE coder_questions SET ruling = ? WHERE id = ? AND issue = ? AND NOT EXISTS
-            (SELECT 1 FROM answer_wakes w WHERE w.state = 'sent' AND w.issue = coder_questions.issue
-             AND w.source = coder_questions.ruling)""",
-                                     ((source, question, lease.issue) for question in questions))
+        self._connection.executemany(
+            "UPDATE coder_questions SET rulings = json_insert(rulings, '$[#]', ?) WHERE id = ? AND issue = ?",
+            ((source, question, lease.issue) for question in questions))
         self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
             SELECT issue, {PARK}, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ?
             AND terminal = ? AND {IDLE} AND {PARK} = ?""",

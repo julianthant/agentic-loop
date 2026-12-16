@@ -197,12 +197,13 @@ def _seen_answers(store, lease):
 
 def _answers_wait(wait, body, at, questions):
     current, named = wait_question(wait["reason"], questions), named_questions(body, questions)
-    matched = bool(named) and named == current
-    if at >= floor(wait["since"]):
-        cited = set(MESSAGE_ID.findall(body))
-        known = {name for question in questions for name in (question["id"], question["forward_id"])}
-        return matched or not cited or not (current or MESSAGE_ID.search(wait["reason"]) or cited & known)
-    return matched and floor(at) > floor(named[0]["prompted_at"])
+    if named and named == current:
+        return at >= floor(wait["since"]) or floor(at) > floor(named[0]["prompted_at"])
+    if at < floor(wait["since"]) or not current and MESSAGE_ID.search(wait["reason"]):
+        return False
+    known = {name for question in questions for name in (question["id"], question["forward_id"])}
+    cited = set(MESSAGE_ID.findall(body))
+    return not cited or not current and not cited & known
 
 
 def _pending_rulings(wait, comments, seen):

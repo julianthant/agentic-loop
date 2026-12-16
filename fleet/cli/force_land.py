@@ -19,9 +19,14 @@ def add_parser(verbs):
 def require_operator(store):
     token = os.environ.get("FLEET_OPERATOR_TOKEN", "")
     digest = store.operator_digest()
-    if (not token.strip() or token == os.environ.get("FLEET_API_TOKEN")
-            or not compare_digest(sha256(token.encode()).hexdigest().encode(), digest.encode())):
-        raise Refused("a separate operator token matching the tracking service is required")
+    if not digest:
+        raise Refused("operator authentication is not configured on the tracking service")
+    if not token.strip():
+        raise Refused("the private shell's operator token is missing")
+    if token == os.environ.get("FLEET_API_TOKEN"):
+        raise Refused("use a separate operator token distinct from the API token")
+    if not compare_digest(sha256(token.encode()).hexdigest().encode(), digest.encode()):
+        raise Refused("the private shell's operator token is invalid")
 
 
 def run(args, controls):

@@ -1,7 +1,9 @@
 """Hand off a normal ticket after two failed attempts following advisor feedback."""
 
 from dataclasses import asdict
+from functools import partial
 from time import time
+from types import SimpleNamespace
 
 from fleet.accounts.pick import pick_seat
 from fleet.accounts.usage import check_accounts
@@ -13,6 +15,7 @@ from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker,
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
+from fleet.loop.run.followups import carries_authority, follow_up_brief
 from fleet.loop.run.inputs import read_ticket, ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca
@@ -20,6 +23,20 @@ from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore
 
 TRANSITION = "Transition: hard"
+
+
+def promotion_brief(project, info):
+    target = f"{project.repository}#{info.issue}"
+    goal, limits = follow_up_brief(project, info, target)
+    return "\n".join([
+        goal or f"Implement {target} and hand off the pushed head with fleet done.",
+        "Role: load the worker skill.",
+        "Follow this repository's coder controls in README.md.",
+        f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
+        "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
+        *session_lines(),
+        *limits,
+    ])
 
 
 def due(issue, coder, repo, commit):
@@ -51,6 +68,8 @@ def handoff(args, owner, issue, coder, *, locked=False):
     from fleet.loop.run.advisor import advisor_lock
 
     repo, number = args.repo, args.issue
+    if issue.get("state") == "closed":
+        raise TrackingError(f"#{number} is closed, so it is not handed to a new coder")
     if not locked:
         with advisor_lock(repo, number):
             return handoff(args, owner, issue, coder, locked=True)
@@ -83,16 +102,11 @@ def handoff(args, owner, issue, coder, *, locked=False):
     orca = Orca(environment="local", timeout=60)
     release(orca, current.get("advisor"), args.db, where)
     _, info = read_ticket(issue)
-    brief = "\n".join([
-        f"Implement {repo}#{number} and hand off the pushed head with fleet done.",
-        "Role: load the worker skill.",
-        "Follow this repository's coder controls in README.md.",
-        f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
-        "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
-        *session_lines(),
-    ])
+    project = SimpleNamespace(repository=repo, root=worktree())
+    brief = promotion_brief(project, info)
     started, _ = launch_with_base(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
-                                  brief=brief, title=f"#{number} coder", request=key, prepare=lambda: None,
+                                  brief=brief, title=f"#{number} coder", request=key,
+                                  authority=partial(carries_authority, project, info),
                                   environment=lease_environment(repo, number, "coder", args.db))
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))

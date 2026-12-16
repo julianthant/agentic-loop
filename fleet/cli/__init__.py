@@ -55,11 +55,12 @@ def main(argv=None):
 
     for verb in (start, restart, reroute, redirect_wait, release, settle_round, force_land, plan, audit, ticket_check, findings):
         verb.add_parser(verbs)
-    from fleet.cli import decisions, handoff, landing
+    from fleet.cli import decisions, handoff, landing, review_history
 
     handoff.add_parser(verbs)
     decisions.add_parser(verbs)
     landing.add_parser(verbs)
+    review_history.add_parser(verbs)
 
     from fleet.cli import advise, ci, review, verdict
 
@@ -87,10 +88,13 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
-    if (args.verb in ("force-land", "redirect-wait", "batch") or getattr(args, "operator_shell", False)) and any(os.environ.get(key) for key in (
-            "FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID", "ORCA_AGENT_LAUNCH_TOKEN")):
-        print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
-        return 1
+    if args.verb in ("force-land", "redirect-wait", "batch") or getattr(args, "operator_shell", False):
+        if any(os.environ.get(key) for key in ("FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID")):
+            print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
+            return 1
+        if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
+            print(f"fleet {args.verb}: use a private operator shell outside Orca.", file=sys.stderr)
+            return 1
     if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
         print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
         return 1

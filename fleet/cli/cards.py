@@ -1,13 +1,14 @@
 import os
 import sys
 import time
+from functools import partial
 from types import SimpleNamespace
 
 from fleet.cli.ticket import tracked_project
 from fleet.config.machine import load_machine
 from fleet.github.cards import migrate_status
 from fleet.github.client import GitHub
-from fleet.loop.run.board import apply_changes, changes, host_names, worker_live
+from fleet.loop.run.board import apply_changes, changes, host_names, reviewed_commit, under_review, worker_live
 from fleet.loop.run.inputs import TrackingClient, TrackingError, read_ticket
 
 
@@ -42,10 +43,14 @@ def run(args):
                 raise TrackingError("no active project card")
             ticket, _ = read_ticket(row, machine["tiers"])
             now = time.time()
-            live = any(worker_live(lease["role"], lease.get("harness"), now) for lease in row.get("leases") or [])
+            leases = row.get("leases") or []
+            live = any(worker_live(lease["role"], lease.get("harness"), now) for lease in leases)
+            commit = next((lease.get("commit") for lease in leases if reviewed_commit(
+                lease["role"], lease.get("stage"), lease.get("commit"), lease.get("harness"), now)), None)
             state = row.get("round") or {}
             status, add, remove = changes(ticket, row, SimpleNamespace(state=state.get("state"), blocked=state.get("blocked")),
-                                          live, hosts, machine["tiers"], migrate=True)
+                                          live, hosts, machine["tiers"], migrate=True,
+                                          reviewing=partial(under_review, tracking, repo, row, commit))
             if status or add or remove:
                 added, removed = apply_changes(tracking, repo, number, status, add, remove)
                 edits = [status] if status else []

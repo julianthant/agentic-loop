@@ -14,21 +14,15 @@ REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
 ISSUE_STATE = """id number url state milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
 blockedBy(first: 100) { nodes { id } }"""
-ADD_SUB_ISSUE = """
-mutation AddSubIssue($parent: ID!, $child: ID!) {
+ADD_SUB_ISSUE = """mutation AddSubIssue($parent: ID!, $child: ID!) {
   addSubIssue(input: {issueId: $parent, subIssueId: $child, replaceParent: true}) { subIssue { id } }
-}
-"""
-ADD_CARD = """
-mutation AddCard($project: ID!, $issue: ID!) {
+}"""
+ADD_CARD = """mutation AddCard($project: ID!, $issue: ID!) {
   addProjectV2ItemById(input: {projectId: $project, contentId: $issue}) { item { id } }
-}
-"""
-READ_CARDS = """
-query Cards($issue: ID!) {
+}"""
+READ_CARDS = """query Cards($issue: ID!) {
   node(id: $issue) { ... on Issue { projectItems(first: 50) { nodes { id project { id } } } } }
-}
-"""
+}"""
 FILED_ISSUES = """
 query FiledIssues($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -67,11 +61,9 @@ query Receipt($owner: String!, $name: String!, $number: Int!, $before: String) {
   }
 }
 """
-ADD_BLOCKED_BY = """
-mutation AddBlockedBy($issue: ID!, $blocker: ID!) {
+ADD_BLOCKED_BY = """mutation AddBlockedBy($issue: ID!, $blocker: ID!) {
   addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
-}
-"""
+}"""
 
 
 class TicketRefused(ValueError):
@@ -348,16 +340,21 @@ def _add_blockers(github, issue, blockers, ids, record=None):
                 record(f"blocked by {ref[0]}#{ref[1]}")
 
 
-def _resolve(github, repo, board, refs, resume):
+def resolve_issues(github, repo, board, refs, resume, *, selection=ISSUE_STATE, manual=False):
     params, fields, variables = [], [], {}
     if board is not None:
         params += ["$owner: String!", "$board: Int!"]
         fields.append("owner: repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) { id } } }")
         variables.update(owner=repo.split("/")[0], board=board)
     refs = list(dict.fromkeys(refs))
-    targets = [(f"r{index}", ref, "id") for index, ref in enumerate(refs)]
+    if manual:
+        params.append("$repo: String!")
+        fields.append("repository(owner: $owner, name: $repo) { viewerPermission }")
+        variables["repo"] = repo.split("/")[1]
+    detail = "id state issueType { name }" if manual else "id"
+    targets = [(f"r{index}", ref, detail) for index, ref in enumerate(refs)]
     if resume:
-        targets.append(("target", (repo, resume), ISSUE_STATE))
+        targets.append(("target", (repo, resume), selection))
     for alias, (ref_repo, number), selection in targets:
         owner, name = ref_repo.split("/")
         variables |= {f"{alias}o": owner, f"{alias}n": name, f"{alias}i": number}
@@ -365,7 +362,7 @@ def _resolve(github, repo, board, refs, resume):
         fields.append(f"{alias}: repository(owner: ${alias}o, name: ${alias}n) "
                       f"{{ issue(number: ${alias}i) {{ {selection} }} }}")
     query = f"query Resolve({', '.join(params)}) {{ {' '.join(fields)} }}"
-    data, _ = github.graphql(query, variables, partial=True)
+    data = github.graphql(query, variables) if manual else github.graphql(query, variables, partial=True)[0]
     project = (data.get("owner") or {}).get("projectV2")
     if board is not None and not project:
         raise TicketRefused(f"board {board} not found for {variables['owner']}")
@@ -375,8 +372,13 @@ def _resolve(github, repo, board, refs, resume):
         if not issue:
             raise TicketRefused(f"issue {ref_repo}#{number} not found")
         found[alias] = issue
-    issue = found.pop("target", None)
-    return project["id"] if project else None, {ref: found[f"r{index}"]["id"] for index, ref in enumerate(refs)}, issue
+    rows = {ref: found[f"r{i}"] for i, ref in enumerate(refs)}
+    return (project or {}).get("id"), rows, found.get("target"), data.get("repository")
+
+
+def _resolve(github, repo, board, refs, resume):
+    project, rows, issue, _ = resolve_issues(github, repo, board, refs, resume)
+    return project, {ref: row["id"] for ref, row in rows.items()}, issue
 
 
 def _card(items, project):

@@ -206,3 +206,48 @@ class AskCommandTest(unittest.TestCase):
             code, _, err = self.invoke(runner, "Merge?", "--from", "pane-two", **env)
         self.assertEqual((code, runner.calls, open_url.called), (1, [], False))
         self.assertIn("own session's terminal", err)
+
+    def findings(self, runner, comments, *, issue_error=None, env=None):
+        issue = {"side_effect": issue_error} if issue_error else {"return_value": {"comments": comments}}
+        with patch("fleet.cli.ask.decision_issue", **issue):
+            return self.invoke(runner, "--findings", "Cause", "and", "scope",
+                               **{"FLEET_RUN": "run_fleet", "FLEET_REPO": "example/project"} | (env or self.managed()))
+
+    def retry(self, runner):
+        [call] = runner.calls
+        return call[call.index("--retry-request") + 1]
+
+    def test_findings_reuse_one_request_until_the_next_ruling(self):
+        ruling = {"id": 5, "body": "Ruling: run probe A.", "author_association": "OWNER",
+                  "created_at": "2026-12-10T10:00:00Z"}
+        requests = []
+        for comments in ([], [], [ruling]):
+            runner = Runner(ok({"messageId": "msg_1"}))
+            code, out, err = self.findings(runner, comments)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("An answer alone does not authorize edits", json.loads(out)["next"])
+            self.assertIn("#13: Cause and scope", runner.calls[0])
+            requests.append(self.retry(runner))
+        self.assertEqual(requests[0], requests[1])
+        self.assertNotEqual(requests[0], requests[2])
+
+    def test_reworded_findings_are_not_sent_twice(self):
+        env = self.managed()
+        mismatch = json.dumps({"ok": False, "error": {"code": "request_mismatch", "message": "different input"}})
+        code, out, err = self.findings(Runner((1, mismatch)), [], env=env)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("already sent", json.loads(out)["next"])
+        with open_project(env["FLEET_DB"]) as store:
+            self.assertEqual(store.waiting_dispatches(), set())
+
+    def test_findings_are_not_sent_without_a_fresh_issue(self):
+        from fleet.cli.track import TrackingError
+        runner = Runner(ok({"messageId": "msg_1"}))
+        code, _, err = self.findings(runner, [], issue_error=TrackingError("tracking has no fresh issue data"))
+        self.assertEqual((code, runner.calls), (1, []))
+        self.assertIn("no fresh issue data", err)
+
+    def test_a_plain_question_is_never_replayed(self):
+        runner = Runner(ok({"messageId": "msg_1"}))
+        self.assertEqual(self.invoke(runner, "Merge?", FLEET_RUN="run_fleet", **self.managed())[0], 0)
+        self.assertNotIn("--retry-request", runner.calls[0])

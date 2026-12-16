@@ -31,6 +31,14 @@ decision for the project to the orchestrator. The loop ignores replies to that i
 a successful pull. If a fetch fails, the loop uses the last fetched base ref to tell whether the local
 base is behind.
 
+## Findings
+
+`fleet ask --findings <text>` sends an [investigation's](tickets.md#investigations-and-follow-ups) findings through the
+same question path. The Orca request is derived from the ticket and its latest trusted `Ruling:`, so a retry or a
+restarted coder cannot raise a second question before the next ruling. Orca refuses reworded findings for the same
+request, and the command then prints `"sent": false` and exits 0. The command reads the issue first and sends nothing
+when tracking has no fresh copy. An answer does not authorize edits. Only a grant on the issue does.
+
 ## Live check (2026-12-05)
 
 Question: when the loop's tab owns the Run and re-sends a worker's question to the orchestrator's

@@ -269,7 +269,9 @@ def reconcile_attempt(loop, project, issue, occupant):
             seat = actions.saved_seat(loop.accounts, request)
             return start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
-    result = recover_start(orca, loop.accounts, request, issued, saved, state and state.worktree,
+    with open_project(project.database) as store:
+        worktree = state.worktree if state else store.released_worktree(issue, host)
+    result = recover_start(orca, loop.accounts, request, issued, saved, worktree,
                            f"#{issue} reviewer", quiet=quiet)
     if result.status == "uncertain":
         return "waiting: host quiet for a custody grant" if quiet else "waiting: reviewer launch unconfirmed"
@@ -287,7 +289,7 @@ def reconcile_attempt(loop, project, issue, occupant):
         with open_project(project.database) as store:
             store.record_owned(issue, "terminal", host, terminal, dispatch)
     loop.accounts.reservations(seats.note_dispatch, key, dispatch, terminal=terminal, host=host,
-                               worktree=state and state.worktree, pane=recovered.get("pane"),
+                               worktree=worktree, pane=recovered.get("pane"),
                                execution_host=recovered.get("execution_host") or saved.get("execution_host"))
     if eligible:
         session = LeaseSession(dispatch, terminal, host, saved["account"], saved["route"], saved["tier"])

@@ -74,13 +74,12 @@ Other open blockers still hold the ticket. If the loop resumed the round before 
 A changed hold, lease, claim, pending start, release or open question prevents the redirect.
 The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
 
-Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
-`fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question
-defers restart until the answer arrives. The loop prompts a coder once when its turn ends and restarts it
-after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers
-a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker
-has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
-Tickets using the existing workflow keep their coder lease until explicit handoff.
+Other `fleet done --blocked` reasons can put the round on the decision list. Once Orca confirms that a coder exited before `fleet done`, the next check restarts it in the same round. An open operator question defers restart until the answer arrives.
+The loop prompts a coder once when its turn ends and restarts it after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker has no Dispatch.
+The loop leaves live coders queued for custody or waiting on an open question alone. Tickets using the existing workflow keep their coder lease until explicit handoff.
+
+On restart or account switch, Fleet confirms the old coder stopped, checks the destination branch and saves its HEAD in the launch reservation, even across hosts. If verification fails, restore access to the ticket checkout and retry.
+A retry of an issued launch reuses its saved commit. Lease transfer records the commit and pending environment publication together, so publication can resume without launching another coder.
 
 After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
 pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.

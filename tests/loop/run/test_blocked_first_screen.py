@@ -361,6 +361,7 @@ class NoOtherRouteTest(StuckCase):
         self.assertEqual(len(self.blocked()), 1)
 
     def persist_coding_round(self):
+        self.orcas["mac"].worktrees["task/a"] = "/worktree"
         with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute(
                 """INSERT INTO tickets (

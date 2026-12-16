@@ -91,7 +91,9 @@ def closed_unleased(project, issue):
 
 def claim(project, find_owner, issue, branch):
     owner = find_owner(issue, {branch}, project if project.database.is_file() else None, set())
-    return None if owner is None else f"#{owner} claims it and is open or has a live lease"
+    if owner is None:
+        return None
+    return f"#{owner} {'' if owner == issue else 'claims it and '}is open or has a live lease"
 
 
 def branch_block(project, ticket, issue, branch, recorded):

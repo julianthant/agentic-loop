@@ -4,6 +4,7 @@ import shlex
 from pathlib import Path
 
 from fleet.loop.escalation import timestamp, trusted
+from fleet.loop.run.followups import grant_lines, investigation_lines, project_follow_up
 from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
@@ -68,8 +69,13 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
     goal = f"Implement {target} and hand off the pushed head with fleet done."
+    decision = project_follow_up(project, info)
+    read_only = decision is not None and decision.reason is not None
+    if decision:
+        goal = (f"Investigate {target} and send the findings to the orchestrator with fleet ask." if read_only
+                else f"Finish the approved follow-up for {target} and hand off the pushed head with fleet done.")
     same_head = round_head and round_head[1] == "gate"
-    if round_head:
+    if round_head and not read_only:
         work = {"metadata": "Correct the PR body for", "review": "Address the review findings for", "landing": "Resolve landing for",
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
         goal = (f"{work} {target} on its pushed head and hand back with fleet done." if same_head
@@ -88,7 +94,20 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
-    lines.extend((
+    if decision:
+        lines += investigation_lines(decision) if read_only else grant_lines(decision)
+    if not read_only:
+        lines += handback_lines(project, info, progress, round_head, same_head)
+    if answers:
+        lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order"
+                     f"{', within the read-only limits above' if read_only else ''}, "
+                     "then run fleet track to set your card's stage and step back to the work you resume.")
+        lines += [f"\nAnswer {number}:\n{answer}" for number, answer in enumerate(answers, 1)]
+    return "\n".join(lines)
+
+
+def handback_lines(project, info, progress, round_head, same_head):
+    return (
         f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
         "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
         "and holds landing without it.",
@@ -98,12 +117,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",
-    ))
-    if answers:
-        lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order, "
-                     "then run fleet track to set your card's stage and step back to the work you resume.")
-        lines += [f"\nAnswer {number}:\n{answer}" for number, answer in enumerate(answers, 1)]
-    return "\n".join(lines)
+    )
 
 
 def launch_prompt(agent, brief):
@@ -146,7 +160,8 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
                          round_head=(state.head_sha, source) if state.head_sha else None,
                          orca=orca if remote else None)
-    if not state.notes:
+    decision = project_follow_up(project, info)
+    if not state.notes or decision is not None and decision.reason:
         return brief
     progress = progress_path(path if remote else project.root, info.issue)
     if remote:

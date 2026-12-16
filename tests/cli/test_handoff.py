@@ -54,18 +54,18 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
         self.assertEqual((self.starts()[-1]["run"], self.starts()[-1]["account"]), ("run_fleet", "provider-id"))
 
-    def test_inline_handoff_has_no_proven_starting_head(self):
-        with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40) as read:
-            first = self.coder()
-            with patch.dict(os.environ, {"FLEET_DISPATCH_ID": first.session.dispatch}):
-                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
-        self.assertEqual(read.call_count, 1)
-        [lease] = self.leases()
+    def test_inline_handoff_cannot_stop_its_own_coder(self):
+        first = self.coder()
+        with patch.dict(os.environ, {"FLEET_DISPATCH_ID": first.session.dispatch}):
+            code, _, error = self.handoff(dispatch=first.session.dispatch)
+        self.assertEqual(code, 1)
+        self.assertIn("relay", error)
+        self.assertEqual(self.leases()[0].session, first.session)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
         with open_project(self.database) as store:
-            sessions = coder_sessions(store, 7)
-
-        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
-                         [(first.session.dispatch, "1" * 40), (lease.session.dispatch, None)])
+            self.assertEqual([(s["dispatch"], s["base"]) for s in coder_sessions(store, 7)],
+                             [(first.session.dispatch, "1" * 40)])
 
     def test_start_replays_the_reservation_after_a_lost_reply_and_head_change(self):
         start = self.orca.start_worker
@@ -114,10 +114,14 @@ class HandoffTest(unittest.TestCase):
               patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40)):
             self.assertEqual(self.fleet("start", "7")[0], 1)
         with patch("fleet.loop.run.actions.worktree_head", return_value="2" * 40) as read:
-            self.coder()
+            code, _, error = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("destination HEAD", error)
+        self.assertIn("fleet release", error)
         read.assert_not_called()
+        self.assertEqual((self.leases(), len(self.live_workers())), ([], 1))
         with open_project(self.database) as store:
-            self.assertIsNone(coder_sessions(store, 7)[0]["base"])
+            self.assertEqual(coder_sessions(store, 7), [])
 
     def test_a_restart_stops_the_incumbent_before_it_samples_the_successors_head(self):
         self.allow_successor()
@@ -209,13 +213,16 @@ class HandoffTest(unittest.TestCase):
         self.assertIn(("stop_worker", {"dispatch": before.session.dispatch, "terminal": before.session.terminal}),
                       self.orca.calls)
 
-    def test_old_session_is_stopped_only_after_the_new_one_is_confirmed(self):
+    def test_missing_destination_head_after_stop_starts_no_successor(self):
+        self.allow_successor()
         before = self.coder()
-        with patch.dict(os.environ, {"FLEET_DISPATCH_ID": before.session.dispatch}):
-            self.assertEqual(self.handoff(dispatch=before.session.dispatch)[0], 0)
-        names = [name for name, _ in self.orca.calls]
-        self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
-        self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})
+        with patch("fleet.cli.handoff.worktree_head", return_value=None):
+            code, _, error = self.handoff(dispatch=before.session.dispatch)
+        self.assertEqual(code, 1)
+        self.assertIn("destination HEAD", error)
+        self.assertIn("loop restarts", error)
+        self.assertEqual(self.live_workers(), [])
+        self.assertIn(("stop_worker", {"dispatch": "ctx_1", "terminal": "term_1"}), self.orca.calls)
 
     def test_a_failed_successor_start_stops_nothing(self):
         before = self.coder()

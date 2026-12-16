@@ -163,6 +163,7 @@ class LoopCase(unittest.TestCase):
         tracking.register_projects()
         self.accounts.record_pass({AccountKey(host, "codex", f"acct-{host}"): UsageReading(time(), ())
                                    for host in self.hosts}, now=time())
+        self.enterContext(patch("fleet.loop.run.actions.git", return_value=(0, "1" * 40)))
         self.orcas = {host: self.orca_type() for host in self.hosts}
         self.reads = 0
         self.tracking = FakeTracking([row()])

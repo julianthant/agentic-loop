@@ -3,11 +3,15 @@ from functools import partial
 
 from fleet.github.tickets import tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS
-from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
+from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP, PROSE_REF, REPO, ref_key
+from fleet.loop.run.inputs import TrackingError, _branch
 from fleet.store import lease_activity
 from fleet.store.tickets import PUBLISHING
 
 IN_FLIGHT = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
+REVIEW_STEP = re.compile(r"Waiting on:\s*(?:(?:an?|the)\s+)?(?:independent\s+)?review(?:er)?(?![\w/-])", re.I)
+DECISION = re.compile(r"\b(?:operator|orchestrator|approv\w*|rulings?|permission|decisions?|decides?)\b", re.I)
+PULL_REF = re.compile(rf"(?:https://github\.com/({REPO})/pull/|\b(?:PRs?|pull requests?)\b[\s:]*(?:({REPO})?#)?)(\d+)\b", re.I)
 
 
 def host_names(machine, project_hosts):
@@ -18,6 +22,53 @@ def worker_live(role, harness, now):
     harness = harness or {}
     return (role in ("coder", "reviewer") and not harness.get("confirmed_exit")
             and lease_activity(harness, now) != "dead")
+
+
+def reviewed_commit(role, stage, commit, harness, now):
+    harness = harness or {}
+    if role != "reviewer" or stage != "Reviewing" or not worker_live(role, harness, now):
+        return None
+    activity = lease_activity(harness, now)
+    working = activity in ("generating", "tool") or activity == "live" and not harness.get("managed")
+    return commit if working else None
+
+
+def ticket_branch(row):
+    return _branch(row.get("body")) or f"task/{row['number']}"
+
+
+def review_refs(repo, issue, line):
+    if not REVIEW_STEP.match(line) or DECISION.search(line):
+        return None
+    pulls = {ref_key(ref, repo) for ref in PULL_REF.finditer(line)}
+    refs = list(PROSE_REF.finditer(PULL_REF.sub(" ", line)))
+    if not all(ref[3] for ref in refs):
+        return None
+    return pulls | {ref_key(ref, repo) for ref in refs} - {(repo.casefold(), issue)}
+
+
+def is_open(pull):
+    return (pull.get("state") or "").casefold() == "open"
+
+
+def branch_pulls(tracking, repo, branch, commit):
+    for pull in tracking.pulls(repo).values():
+        head = pull.get("head") or {}
+        source = (head.get("repo") or {}).get("full_name") or ""
+        if is_open(pull) and (source.casefold(), head.get("ref"), head.get("sha")) == (repo.casefold(), branch, commit):
+            yield repo.casefold(), pull["number"]
+
+
+def under_review(tracking, repo, row, commit, line):
+    if not commit or (named := review_refs(repo, row["number"], line)) is None:
+        return False
+    linked = row.get("pull_request") or {}
+    if is_open(linked):
+        source = (linked.get("repository") or {}).get("nameWithOwner") or repo
+        return (linked.get("head") or {}).get("sha") == commit and named <= {(source.casefold(), linked["number"])}
+    branch = ticket_branch(row)
+    return (tracking.heads(repo).get(branch) == commit
+            and (not named or named <= set(branch_pulls(tracking, repo, branch, commit))))
 
 
 def wait_label(line, hosts):
@@ -34,7 +85,7 @@ def wait_label(line, hosts):
     return "wait:evidence"
 
 
-def status_for(ticket, step, state=None, live=False, hosts=()):
+def status_for(ticket, step, state=None, live=False, hosts=(), reviewing=lambda line: False):
     if not ticket.open:
         return "Done", None
     if not HOLD_LABELS.isdisjoint(ticket.labels):
@@ -45,16 +96,16 @@ def status_for(ticket, step, state=None, live=False, hosts=()):
         return "Active", None
     for text in (state and state.blocked, step):
         line = (text or "").replace("`", " ").strip()
-        if re.match(r"Waiting on:\s*\S", line, re.I):
+        if re.match(r"Waiting on:\s*\S", line, re.I) and not reviewing(line):
             return "Waiting", wait_label(line, hosts)
     if live:
         return "Active", None
     return "Todo", None
 
 
-def changes(ticket, row, state, live, hosts, tiers, *, migrate=False):
+def changes(ticket, row, state, live, hosts, tiers, *, reviewing, migrate=False):
     step = ((row.get("card") or {}).get("step") or {}).get("text")
-    status, wait = status_for(ticket, step, state, live, hosts)
+    status, wait = status_for(ticket, step, state, live, hosts, reviewing)
     labels = ticket.labels
     wanted = {wait} if wait else set()
     managed = {name for name in labels if name.startswith("wait:")}
@@ -82,6 +133,8 @@ def apply_changes(tracking, repo, issue, status, add, remove):
 
 def reconcile(loop, project, rows, tickets, states, leases, delegated):
     now = loop.clock()
+    commits = {lease.issue: reviewed_commit(lease.role, lease.stage, lease.commit, lease.harness, now)
+               for lease in leases if lease.role == "reviewer"}
     live = {lease.issue for lease in leases if worker_live(lease.role, lease.harness, now)}
     repo = project.repository
     hosts = host_names(loop.machine, project.hosts)
@@ -89,7 +142,13 @@ def reconcile(loop, project, rows, tickets, states, leases, delegated):
         issue = row["number"]
         if row.get("card") is None:
             continue
-        status, add, remove = changes(tickets[issue], row, states.get(issue), issue in live, hosts, loop.machine["tiers"])
+        reviewing = partial(under_review, loop.tracking, repo, row, commits.get(issue))
+        try:
+            status, add, remove = changes(tickets[issue], row, states.get(issue), issue in live, hosts,
+                                          loop.machine["tiers"], reviewing=reviewing)
+        except TrackingError as error:
+            loop.log(f"fleet loop: {repo}#{issue}: board status unchanged: {error}")
+            continue
         if issue in delegated or (status == "Active" and tickets[issue].card == "In Progress"
                                   and loop.tracking.active_status.get(repo) == "In Progress"):
             status = None

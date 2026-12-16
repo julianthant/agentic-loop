@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fleet.loop.run import actions
 from fleet.orca.adapter import OrcaError
-from fleet.store import DecisionsStore, LeaseSession, open_project
+from fleet.store import DecisionsStore, LeaseSession, coder_sessions, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
@@ -22,10 +22,14 @@ class SwitchTest(LoopCase):
         self.tracking.rows = [row(1, status="In Progress")]
         self.usage(**{"acct-mac": FULL})
         self.open_lease(age=60)
-        [record] = self.check()["actions"]
+        with patch.object(actions, "worktree_head", return_value="2" * 40):
+            [record] = self.check()["actions"]
         self.assertEqual((record["kind"], record["account"]), ("switch", "acct-mac"))
         [lease] = self.leases()
         self.assertEqual((lease.session.account, lease.restarts), ("acct-mac-2", 1))
+        with open_project(self.project.database) as store:
+            successor = coder_sessions(store, 1)[-1]
+        self.assertEqual((successor["dispatch"], successor["base"]), (lease.session.dispatch, "2" * 40))
         orca = self.orcas["mac"]
         [start] = [call for name, call in orca.calls if name == "start_worker"]
         self.assertEqual(start["worktree"], orca.worktrees["task/a"])
@@ -285,7 +289,7 @@ class SwitchTest(LoopCase):
     def test_a_failure_after_the_lease_moved_still_reports_started_and_names_the_failure_apart(self):
         for target, recorded in (("fleet.loop.run.actions.record_switch", False),
                                  ("fleet.loop.run.actions.publish_environment", True),
-                                 ("fleet.loop.run.restart.record_session_base", True)):
+                                 ("fleet.loop.run.restart.published", True)):
             with self.subTest(target=target):
                 self.setUp()
                 self.limited_lease()

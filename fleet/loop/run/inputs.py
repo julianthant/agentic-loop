@@ -12,6 +12,7 @@ from fleet.github.labels import update_labels
 from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
+from fleet.loop.run.followups import linked_pulls
 from fleet.loop.run.jobs import CARD_RETRY
 
 TIMEOUT = 5
@@ -227,6 +228,8 @@ class TicketInfo:
     agent: str | None = None
     gate: str | None = None
     comments: tuple = ()
+    body: str = ""
+    pulls: tuple = ()
 
 
 def _line(body, name):
@@ -277,7 +280,7 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     gate = _line(row.get("body"), "Gate") or "none"
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
-                      issue_comments(row))
+                      issue_comments(row), row.get("body") or "", linked_pulls(row))
     return ticket, info
 
 
@@ -296,7 +299,7 @@ def fresh_coder_info(tracking, project, info, *, starting=False):
             raise TrackingError("tracking has no fresh blocked-by links")
         if open_blockers := [f"#{link['number']}" for link in links if link.get("state") == "OPEN"]:
             raise TrackingError("ticket is blocked by " + ", ".join(open_blockers))
-    return replace(info, comments=issue_comments(row))
+    return replace(info, comments=issue_comments(row), body=row.get("body") or "", pulls=linked_pulls(row))
 
 
 def release_reason_now(tracking, repo, number, tiers):

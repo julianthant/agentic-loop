@@ -88,10 +88,13 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
-    if (args.verb in ("force-land", "redirect-wait", "batch") or getattr(args, "operator_shell", False)) and any(os.environ.get(key) for key in (
-            "FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID", "ORCA_AGENT_LAUNCH_TOKEN")):
-        print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
-        return 1
+    if args.verb in ("force-land", "redirect-wait", "batch") or getattr(args, "operator_shell", False):
+        if any(os.environ.get(key) for key in ("FLEET_ROLE", "FLEET_ISSUE", "FLEET_DISPATCH_ID")):
+            print(f"fleet {args.verb}: use a private operator shell outside a worker session.", file=sys.stderr)
+            return 1
+        if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
+            print(f"fleet {args.verb}: use a private operator shell outside Orca.", file=sys.stderr)
+            return 1
     if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
         print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
         return 1

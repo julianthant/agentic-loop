@@ -4,6 +4,7 @@ import shlex
 from pathlib import Path
 
 from fleet.loop.escalation import timestamp, trusted
+from fleet.loop.run.followups import follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
@@ -67,9 +68,11 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
-    goal = f"Implement {target} and hand off the pushed head with fleet done."
+    follow_up_goal, limits = follow_up_brief(project, info, target)
+    goal = follow_up_goal or f"Implement {target} and hand off the pushed head with fleet done."
+    read_only = is_read_only(project, info)
     same_head = round_head and round_head[1] == "gate"
-    if round_head:
+    if round_head and not read_only:
         work = {"metadata": "Correct the PR body for", "review": "Address the review findings for", "landing": "Resolve landing for",
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
         goal = (f"{work} {target} on its pushed head and hand back with fleet done." if same_head
@@ -88,7 +91,19 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
-    lines.extend((
+    lines += limits
+    if not read_only:
+        lines += handback_lines(project, info, progress, round_head, same_head)
+    if answers:
+        lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order"
+                     f"{', within the read-only limits above' if read_only else ''}, "
+                     "then run fleet track to set your card's stage and step back to the work you resume.")
+        lines += [f"\nAnswer {number}:\n{answer}" for number, answer in enumerate(answers, 1)]
+    return "\n".join(lines)
+
+
+def handback_lines(project, info, progress, round_head, same_head):
+    return (
         f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
         "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
         "and holds landing without it.",
@@ -98,12 +113,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",
-    ))
-    if answers:
-        lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order, "
-                     "then run fleet track to set your card's stage and step back to the work you resume.")
-        lines += [f"\nAnswer {number}:\n{answer}" for number, answer in enumerate(answers, 1)]
-    return "\n".join(lines)
+    )
 
 
 def launch_prompt(agent, brief):
@@ -146,7 +156,7 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
                          round_head=(state.head_sha, source) if state.head_sha else None,
                          orca=orca if remote else None)
-    if not state.notes:
+    if not state.notes or is_read_only(project, info):
         return brief
     progress = progress_path(path if remote else project.root, info.issue)
     if remote:

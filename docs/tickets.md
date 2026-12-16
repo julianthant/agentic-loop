@@ -155,6 +155,84 @@ Outcome: Every linked report Feature is closed.
 Milestone: First cut
 ```
 
+## Investigations and follow-ups
+
+A ticket is an investigation when its `Owned paths:` value starts with `none` and its `Stop when:` line does not
+hand back work. A line hands back work, and keeps the normal route, when a sentence in it opens in one of these ways:
+
+- `Push the completed scope` or `The final coder round pushes the completed scope`
+- `Hand the pushed head to Fleet`, or `Hand it back with fleet done --pushed <sha>`
+- `The completed scope is pushed`, or `is merged`, `is landed` or `is handed back`
+
+Any other wording stays read-only, also when it mentions a push: `Report why the pushed head failed CI.` or
+`Document the failure of fleet done --pushed.`
+
+An investigation's coder edits nothing and pushes nothing. It posts its diagnosis as one issue comment whose first
+line is `Evidence: diagnosis`, with the full SHA of the base commit it read. Then it runs `fleet ask --findings`
+once with the cause and the smallest fix, as an outcome and exact paths. See [findings mail](mail.md#findings).
+The orchestrator decides the next step and brings the operator only a consequential or ambiguous choice.
+
+### Approve one bounded follow-up
+
+The operator, or the orchestrator acting for them, posts this comment on the investigation. It can come before or
+after the diagnosis. The author must be an owner, member or collaborator.
+
+```text
+Ruling: approved follow-up for #12
+Outcome: The report reader closes its file after an error.
+Owned paths: src/reports/reader.py, tests/reports/test_reader.py
+```
+
+The comment has exactly these three lines, and the paths are an exact pathspec list. Every fresh and restarted brief then carries the comment word for word, also when `progress.md` is
+newer, and the coder makes that fix without asking again. One grant covers one merged fix.
+
+The ticket stays read-only, and the brief says why, when:
+
+- the comment is free text, names another ticket, or has a missing or extra line
+- the comment was edited after it was posted. Post a new one, because the newest grant replaces older ones
+- a newer trusted `Ruling:` follows it, whatever it says. To keep the grant, post a separate comment after that
+  ruling with only `Ruling: follow-up for #12 unchanged.`, or add `Resets: FIX count` or `Resets: CI count` as its
+  second line. `Ruling: operator approved <sha>.` alone does not pause a grant
+- a path reaches `.github/`, `fleet.toml` or the project's `operator_approval_paths`, or starts with a wildcard
+- the ticket has a `Gate:` other than `none`
+- a pull request linked to the ticket merged after the grant
+
+A grant never covers security changes, live writes, releases, gates or weaker checks. Fleet cannot recognise these
+from a path, so the brief forbids them and the reviewer checks for them. They need their own ticket.
+
+`fleet done --pushed` reads the issue again. It refuses a path outside the grant, even one named in `pr-body.md` or
+listed in `tickets.always_allowed`. It also refuses a fix unless the diagnosis was posted, and last edited, before the
+first commit. The diagnosis names a base commit, and the approved files must be unchanged from that commit to the one
+the fix started on. A base merged after the fix began does not make it stale.
+
+Each commit must also come after a grant that covers every path it changes. A grant never approves a fix that was
+already committed, and reverting an unapproved change does not clear it. Earlier grants keep the work done while they
+were current.
+
+A newer ruling pauses the grant from when it was posted, and again from when it was edited.
+`Ruling: follow-up for #12 unchanged.` resumes the grant from its own posting time, so a commit made during the pause is
+refused. A merge counts as a change when it was made, for the paths its resolution changed itself. Files it took
+unchanged from the base do not count, and Fleet refuses a merge of more than two commits. The ruling map, evidence, task
+CI and review stay required.
+
+Fleet checks a saved brief against the issue before it starts or recovers a coder. If the grant changed, or the ticket
+became an implementation ticket, after a launch was sent and its reply was lost, Fleet holds that launch and raises a
+decision instead of sending the old grant or starting a second coder. Inspect the terminal, then run `fleet release`.
+`fleet handoff` reads the current ticket before it starts the next coder, and refuses a closed one.
+
+### Stop an unresolved investigation
+
+To end the work, answer the question and close the issue. If the answer ends the investigation and the issue is still
+open, the coder runs `fleet done --blocked "Investigation complete: <answer>"`, which frees its seat and leaves one
+decision. To continue later, post a grant and run `fleet start <n>`.
+
+When the fix belongs elsewhere, publish it with `fleet ticket` and name it in the ruling. This ruling approves no
+edits on the investigation, because it is not a grant:
+
+```text
+Ruling: the diagnosis is accepted. #15 owns the fix and its regression test. End #12 without a push.
+```
+
 ## Reading the report
 
 `active` holds open records and `history` holds closed ones. Tracking lists every open issue and up to

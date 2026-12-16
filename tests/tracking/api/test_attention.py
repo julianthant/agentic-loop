@@ -152,6 +152,56 @@ class AttentionTest(TestCase):
         self.resume_after_wake()
         self.assertEqual(self.attention()["state"], "answered")
 
+    def own_question(self, name):
+        owner = {"dispatch": "worker", "terminal": "pane"}
+        self.assertTrue(self.store.open_owned_question(f"ask:{name}", 7, "coder", **owner))
+        self.assertTrue(self.store.finish_owned_question(f"ask:{name}", 7, "coder", "worker", "pane", name))
+        self.store.question_delivered(name, "worker")
+
+    def test_an_early_ruling_clears_the_wait_and_the_next_question_shows_again(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.own_question("msg_1")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        self.assertEqual(self.attention()["decisions"], [
+            {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_1)"}])
+        [lease] = self.store.list_leases()
+        with self.store.question_admission():
+            self.store.queue_ruling(lease, 123, ["msg_1"])
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": "pending"})
+        self.resume_after_wake()
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
+        self.own_question("msg_2")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.assertEqual(self.attention()["decisions"], [
+            {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_2)"}])
+
+    def test_a_wait_for_a_new_question_shows_after_a_queued_ruling_for_the_previous_one(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.own_question("msg_1")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        with self.store.question_admission():
+            self.store.queue_ruling(self.store.list_leases()[0], 123, ["msg_1"])
+        self.assertEqual(self.attention()["delivery"], "pending")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "prompt"})
+        self.own_question("msg_2")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.assertEqual(self.attention(), {"state": "operator", "blockers": [], "delivery": None, "decisions": [
+            {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_2)"}]})
+
+    def test_a_wait_shows_the_question_it_names(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.own_question("msg_1")
+        self.own_question("msg_2")
+        for named, shown in (("msg_1 and msg_2", ""), ("msg_9", ""), ("msg_1", " (asked in msg_1)"),
+                             ("msg_2", " (asked in msg_2)")):
+            with self.subTest(named=named):
+                step = f"Waiting on: operator for {named}"
+                self.card["step"]["text"] = step
+                self.store.note_step(7, "coder", "worker", "pane", step)
+                self.assertEqual(self.attention()["decisions"], [{"id": f"wait:{step}", "text": step + shown}])
+
     def test_repeated_step_for_the_same_answer_does_not_hide_a_new_question(self):
         self.card["stage"]["name"] = "Waiting"
         with patch.object(self.store, "_clock", return_value=100):

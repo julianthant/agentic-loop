@@ -11,7 +11,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
-from fleet.finish.branches import base_head
+from fleet.finish.branches import base_head, descends
 from fleet.finish.cleanup import (
     clean_worktrees, task_worktree, unlanded_work, worktree_leftovers, worktree_listing,
 )
@@ -91,6 +91,7 @@ def clean_closed(args, project, orca, listing):
             if claimed(project, path, branch) or (issue := closed_ticket(args.repo, branch)) is None:
                 continue
             with advisor_lock(args.repo, issue):
+                project.base_commit = base_head(project.root, project.base_branch)
                 if reason := removal_block(project, orca, issue, path, branch, find_owner):
                     results.append((f"keep {path}: {reason}", True))
                 else:
@@ -122,8 +123,16 @@ def current_block(project, orca, issue, path, branch):
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     if task_worktree(current, project.repository, project.base_branch) != branch:
         return f"Orca no longer lists it as the {branch} worktree"
-    project.base_commit = base_head(project.root, project.base_branch)
+    if reason := rewound(project):
+        return reason
     return unlanded_work(path, branch, project.base_branch, project.base_commit)
+
+
+def rewound(project):
+    previous, project.base_commit = project.base_commit, base_head(project.root, project.base_branch)
+    if not descends(project.root, project.base_commit, previous):
+        return f"origin/{project.base_branch} was rewound during cleanup"
+    return None
 
 
 def declared_branches(ticket):
@@ -290,7 +299,8 @@ def shared_resources(project, find_owner, issue, branches, verified):
     if (owner := find_owner(issue, branches, project, verified)) is None:
         if branches & branches_in_use(sample("pulls", project.repository)):
             return [(f"keep owned resources for #{issue}: its branch has an open or merged pull request", True)]
-        project.base_commit = base_head(project.root, project.base_branch)
+        if reason := rewound(project):
+            return [(f"keep branch {branch} of #{issue}: {reason}", True) for branch in sorted(branches)]
         return []
     return [(f"keep owned resources for #{issue}: #{owner} claims its branch or checkout and is open or has a live lease",
              True)]

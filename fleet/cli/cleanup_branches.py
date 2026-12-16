@@ -38,7 +38,7 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
             continue
         try:
             if reported(project, branch, branch in proposed, earlier):
-                results.extend(settle_reported(project, branch, act=args.act))
+                results.extend(settle_reported(project, branch, find_owner, act=args.act))
                 continue
             if (issue := closed_issue(project, branch)) is None:
                 continue
@@ -49,7 +49,7 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
     return results
 
 
-def settle_reported(project, branch, *, act):
+def settle_reported(project, branch, find_owner, *, act):
     """Forget what is gone beside a branch or worktree an earlier pass keeps."""
     rows = [row for row in ledger(project) if owned_branch(row) == branch]
     if all(row.kind == "remote_branch" for row in rows):
@@ -61,7 +61,7 @@ def settle_reported(project, branch, *, act):
     results = []
     for issue in sorted(issues):
         with advisor_lock(project.repository, issue):
-            if not closed_unleased(project, issue)[1]:
+            if not (claim(project, find_owner, issue, branch) or closed_unleased(project, issue)[1]):
                 results.extend(forget_absent(project, issue, branch, branch_heads(project.root, branch), act=act))
     return results
 
@@ -70,7 +70,9 @@ def clean_branch(project, issue, branch, find_owner, *, act):
     def keep(reason):
         return [(f"keep branch {branch} of #{issue}: {reason}", False)]
 
-    ticket, reason = closed_unleased(project, issue)
+    reason = claim(project, find_owner, issue, branch)
+    if not reason:
+        ticket, reason = closed_unleased(project, issue)
     if reason:
         return keep(reason)
     root, recorded = project.root, any(owned_branch(row) == branch for row in ledger(project))
@@ -78,7 +80,7 @@ def clean_branch(project, issue, branch, find_owner, *, act):
     settled = forget_absent(project, issue, branch, heads, act=act)
     if not heads:
         return settled
-    if reason := branch_block(project, ticket, issue, branch, recorded) or claim(project, find_owner, issue, branch):
+    if reason := branch_block(project, ticket, issue, branch, recorded):
         return settled + keep(reason)
     base = base_head(root, project.base_branch)
     total, unique = unique_commits(root, base, heads)

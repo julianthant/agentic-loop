@@ -11,6 +11,7 @@ from fleet.github.checkout import GitTimeout, ensure_commit
 from fleet.github.client import GitHubError
 
 LOCAL, REMOTE = "refs/heads/", "refs/remotes/origin/"
+UPLOAD = "git -c uploadpack.allowAnySHA1InWant=true -c core.hooksPath=/dev/null upload-pack"
 RECEIVE = ("git -c receive.denyDeletes=false -c receive.denyDeleteCurrent=refuse -c receive.denyCurrentBranch=refuse "
            "-c receive.autogc=false -c core.hooksPath=/dev/null receive-pack")
 
@@ -85,23 +86,19 @@ def descends(root, base, commit):
 
 
 def restore(root, path, base, heads):
-    """Unpack in a repository whose only ref is the base: `git bundle verify` never reads the pack."""
-    objects = checked_git(root, "cannot find the object store", "rev-parse", "--path-format=absolute",
-                          "--git-path", "objects")
-    needed = checked_git(root, "cannot list the branch objects", "rev-list", "--objects", "--no-object-names",
-                         *heads.values(), f"^{base}", "--").splitlines()
+    """Restore in a repository that holds only the base history: `git bundle verify` never reads the pack."""
     with TemporaryDirectory() as folder:
-        failure = "the bundle does not restore"
-        checked_git(folder, failure, "init", "--quiet", "--bare")
-        (Path(folder) / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
-        checked_git(folder, failure, "update-ref", f"{LOCAL}base", base)
-        checked_git(folder, failure, "bundle", "unbundle", str(path))
-        packed = set()
-        for index in (Path(folder) / "objects" / "pack").glob("*.idx"):
-            listing = checked_git(folder, failure, "verify-pack", "-v", str(index))
-            packed |= {line.split(" ", 1)[0] for line in listing.splitlines()}
-    if not packed.issuperset(needed):
-        raise GitHubError("the bundle lacks commits or files that are not on the current base")
+        def run(*args):
+            return checked_git(folder, "the bundle does not restore", *args)
+
+        fetch = ("fetch", "--quiet", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head")
+        run("init", "--quiet", "--bare")
+        run(*fetch, f"--upload-pack={UPLOAD}", str(root), f"{base}:{LOCAL}base")
+        run(*fetch, str(path), *(f"{ref}:refs/restored/{ref}" for ref in heads))
+        for ref, sha in heads.items():
+            if run("rev-parse", "--verify", f"refs/restored/{ref}") != sha:
+                raise GitHubError(f"the bundle does not restore {sha[:10]}")
+        run("rev-list", "--quiet", "--objects", *heads.values(), f"^{base}", "--")
 
 
 def verify_bundle(root, path, base, heads):

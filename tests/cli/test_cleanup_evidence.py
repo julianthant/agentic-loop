@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from fleet.cli.cleanup import decision_issue
 from fleet.finish.owned import cleanup_git, host_git
+from fleet.orca import Orca
 from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import LeaseSession, open_project
 from tests.cli.cleanup_support import ClosedCleanupCase
@@ -124,14 +125,14 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         with self.store() as store:
             store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
 
-    def on_second_status(self, real, change):
+    def after_call(self, real, word, count, change):
         seen = []
 
-        def run(*args):
-            reply = real(*args)
-            if "status" in args:
+        def run(*args, **options):
+            reply = real(*args, **options)
+            if word in args:
                 seen.append(args)
-                if len(seen) == 2:
+                if len(seen) == count:
                     change()
             return reply
 
@@ -153,7 +154,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
                     shutil.rmtree(self.root / "roadmap", ignore_errors=True)
                     self.own()
                     before = self.owned()
-                    with patch("fleet.finish.owned.host_git", side_effect=self.on_second_status(host_git, change)):
+                    with patch("fleet.finish.owned.host_git", side_effect=self.after_call(host_git, "status", 2, change)):
                         code, out, err = self.cleanup(*args)
                     self.assertEqual((code, err), (1, ""))
                     self.assertEqual(out, "keep owned resources for #15: its ownership or leases changed during the check\n")
@@ -165,7 +166,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         for args in ((), ("--act",)):
             with self.subTest(args=args):
                 shutil.rmtree(self.root / "roadmap", ignore_errors=True)
-                with patch("fleet.finish.cleanup.cleanup_git", side_effect=self.on_second_status(cleanup_git, self.claim)):
+                with patch("fleet.finish.cleanup.cleanup_git", side_effect=self.after_call(cleanup_git, "status", 2, self.claim)):
                     code, out, err = self.cleanup(*args)
                 self.assertEqual((code, err), (1, ""))
                 self.assertIn("the project ledger records it for #16", out)
@@ -179,6 +180,43 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         self.assertIn(f"keep worktree {self.path}: another ticket claimed it during cleanup", out)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual([row.kind for row in self.owned()], ["worktree", "local_branch"])
+
+    def test_keeps_a_checkout_claimed_during_the_final_worktree_read(self):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        with self.store() as store:
+            store.record_owned(15, "worktree", "mac", str(self.path), self.branch, head)
+        before = self.owned()
+        real = Orca.call
+        with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(real, "show", 3, self.claim)):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(out, f"keep worktree {self.path}: another ticket claimed it during cleanup\n")
+        self.assertEqual(self.orca.verbs().count("worktree show"), 3)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.owned(), before)
+
+    def test_keeps_a_branch_claimed_during_its_final_read_or_a_failed_deletion(self):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+
+        def claim():
+            self.tracking.states[16] = "open"
+            with self.store() as store:
+                store.record_owned(16, "remote_branch", "", self.branch)
+
+        for word, count, deletions in (("rev-parse", 3, 0), ("-d", 1, 1)):
+            with self.subTest(word=word):
+                shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                with self.store() as store:
+                    store.record_owned(15, "local_branch", "mac", self.branch, head=head)
+                before = self.owned()
+                with patch("fleet.finish.owned.host_git",
+                           side_effect=self.after_call(host_git, word, count, claim)) as run:
+                    code, out, err = self.cleanup("--act")
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(out, f"keep local_branch {self.branch}: another ticket claimed it during cleanup\n")
+                self.assertEqual(sum("-d" in call.args for call in run.call_args_list), deletions)
+                self.assertEqual(self.owned(), before)
+                self.assertEqual(self.command("rev-parse", self.branch), head)
 
     def test_looks_up_a_checkout_owner_the_issue_list_omits(self):
         self.share_checkout("open")

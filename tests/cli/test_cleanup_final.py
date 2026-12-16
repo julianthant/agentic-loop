@@ -1,0 +1,97 @@
+from unittest.mock import patch
+
+from fleet.finish.owned import host_git
+from fleet.loop.run import ownership
+from tests.cli.cleanup_support import ClosedCleanupCase
+
+
+class CleanupFinalEvidenceTest(ClosedCleanupCase):
+    def closing(self, change):
+        real = ownership.guarded_close
+
+        def close(*args, **options):
+            real(*args, **options)
+            change()
+
+        return patch("fleet.loop.run.ownership.guarded_close", side_effect=close)
+
+    def publish(self):
+        self.commit("Unlanded", at=self.path)
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        self.orca.worktrees[1]["head"] = head
+        self.tracking.heads[self.branch] = head
+        return head
+
+    def assert_stopped(self, out, reason, kept):
+        for kind, identity in kept:
+            self.assertIn(f"keep {kind} {identity}: {reason}", out)
+        self.assertEqual({row.kind for row in self.owned()}, {kind for kind, _ in kept})
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_an_advisor_checkout_written_while_terminals_close(self):
+        path = self.advisor()
+        self.command("switch", "--detach", at=self.path)
+        note = path / "finding.txt"
+        with self.closing(lambda: note.write_text("finding", encoding="utf-8")):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assert_stopped(out, f"advisor {path} changed during cleanup: it has local changes",
+                            [("advisor", path), ("worktree", self.path), ("local_branch", self.branch)])
+        self.assertEqual(note.read_text(encoding="utf-8"), "finding")
+        self.assertTrue(self.command("branch", "--list", self.branch))
+
+    def test_keeps_a_task_checkout_written_while_terminals_close(self):
+        self.own()
+        note = self.path / "late.txt"
+        with self.closing(lambda: note.write_text("late", encoding="utf-8")):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assert_stopped(out, f"worktree {self.path} changed during cleanup: it has local changes",
+                            [("worktree", self.path), ("local_branch", self.branch)])
+        self.assertEqual(note.read_text(encoding="utf-8"), "late")
+
+    def test_keeps_a_checkout_moved_to_a_published_unlanded_head_while_terminals_close(self):
+        self.own()
+        moved = []
+        with self.closing(lambda: moved.append(self.publish())):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assert_stopped(out, f"worktree {self.path} changed during cleanup: its head moved",
+                            [("worktree", self.path), ("local_branch", self.branch)])
+        self.assertEqual(self.command("rev-parse", self.branch), moved[0])
+
+    def own_branch(self):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        with self.store() as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            store.record_owned(15, "local_branch", "mac", self.branch, head=head)
+
+    def test_keeps_a_branch_moved_to_a_published_unlanded_head_before_its_deletion(self):
+        self.own_branch()
+        moved = []
+        with (self.closing(lambda: moved.append(self.publish())),
+              patch("fleet.finish.owned.host_git", side_effect=host_git) as run):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assert_stopped(out, f"local_branch {self.branch} changed during cleanup: its head moved",
+                            [("local_branch", self.branch)])
+        self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+        self.assertEqual(self.command("rev-parse", self.branch), moved[0])
+
+    def test_never_retries_a_branch_deletion_after_its_head_moves(self):
+        self.own_branch()
+        moved = []
+
+        def run(*args):
+            if "-d" in args and not moved:
+                moved.append(self.publish())
+                return 1, "error: the branch is not fully merged"
+            return host_git(*args)
+
+        with patch("fleet.finish.owned.host_git", side_effect=run) as git:
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep local_branch {self.branch}: ", out)
+        self.assertEqual(sum("-d" in call.args for call in git.call_args_list), 1)
+        self.assertEqual({row.kind for row in self.owned()}, {"local_branch"})
+        self.assertEqual(self.command("rev-parse", self.branch), moved[0])

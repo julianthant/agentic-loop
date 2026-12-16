@@ -275,15 +275,6 @@ class CleanupEvidenceTest(ClosedCleanupCase):
             system.lstat.side_effect = PermissionError("permission denied")
             self.assert_ledger_kept(f"keep worktree {self.branch}: permission denied")
 
-    def advisor(self, marked=True):
-        path = self.root / "roadmap" / "tickets" / "15" / "advisor"
-        path.parent.mkdir(parents=True)
-        self.command("worktree", "add", "--detach", str(path), self.branch)
-        if marked:
-            (path / ADVISOR_MARKER).touch()
-        self.own(path)
-        return path
-
     def test_keeps_every_resource_beside_a_dirty_advisor_checkout(self):
         path = self.advisor()
         (path / "notes.txt").write_text("finding", encoding="utf-8")

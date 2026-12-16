@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.github.checkout import git
+from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import open_project
 from tests.cli.test_finish import REPO, FakeOrcaCli, FakeTracking, invoke, worktree
 from tests.config import write_workflows
@@ -74,6 +75,15 @@ class ClosedCleanupCase(unittest.TestCase):
             store.record_owned(15, "terminal", "mac", "pane-one")
             if advisor:
                 store.record_owned(15, "advisor", "", str(advisor))
+
+    def advisor(self, marked=True):
+        path = self.root / "roadmap" / "tickets" / "15" / "advisor"
+        path.parent.mkdir(parents=True)
+        self.command("worktree", "add", "--detach", str(path), self.branch)
+        if marked:
+            (path / ADVISOR_MARKER).touch()
+        self.own(path)
+        return path
 
     def owned(self):
         with open_project(self.root / "roadmap" / "project.sqlite3") as store:

@@ -57,10 +57,10 @@ class LostLaunchTest(LoopCase):
             self.check()
         self.assertEqual(self.orcas["mac"].workers, [])
         self.withdraw()
-        for _ in range(4):
-            if not self.orcas["mac"].workers:
-                self.clock.now += 901
-                self.check()
+        for delay in (61, 121):
+            self.assertEqual(self.orcas["mac"].workers, [])
+            self.clock.now += delay
+            self.check()
         [worker] = self.orcas["mac"].workers
         self.assertTrue(worker)
         brief = self.briefs()[-1]

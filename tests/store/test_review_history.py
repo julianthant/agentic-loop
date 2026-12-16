@@ -120,6 +120,29 @@ class RecoveryProvenanceTest(ReviewHistoryCase):
         self.accounts_sql("INSERT INTO worker_exits VALUES ('ctx_two', 'mac', 'pane-replaced', ?)", self.origin + 490.0)
         self.assert_refused(reason)
 
+    def test_the_earliest_confirmed_exit_bounds_the_author(self):
+        watch = "INSERT INTO worker_exits VALUES ('ctx_three', 7, 'coder', 'pane-three', 'mac', '', ?, ?)"
+        event = ("INSERT INTO events (route, at, issue, role, kind, account, dispatch, text) "
+                 "VALUES (?, ?, 7, 'coder', 'worker_exited', '', 'ctx_three', '')")
+        proof = self.proof()
+        for table, statement in (("worker_exits", watch), ("events", event)):
+            for exited, reason in ((550, "the branch moved while no recorded session was running"),
+                                   (600, "cannot be placed inside one session's run"),
+                                   (505, "coder session 3 of 3 ended before it started"),
+                                   (450, "a worker's exit contradicts its launch")):
+                with self.subTest(table=table, exited=exited):
+                    self.project_sql(statement, FIRST.route, float(self.origin + exited))
+                    self.assert_refused(reason)
+                    self.assert_repair_refused(proof, reason)
+                    self.project_sql(f"DELETE FROM {table}")
+            with self.subTest(table=table, exited="inside the run"):
+                self.project_sql(statement, FIRST.route, float(self.origin + 650))
+                self.assertNotEqual(self.proof(), proof)
+                self.assert_repair_refused(proof, "changed since the inspection")
+                self.project_sql(f"DELETE FROM {table}")
+        self.accounts_sql("INSERT INTO exited_dispatches VALUES ('ctx_three', ?)", self.origin + 550.0)
+        self.assert_refused("the branch moved while no recorded session was running")
+
 
 if __name__ == "__main__":
     unittest.main()

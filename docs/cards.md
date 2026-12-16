@@ -15,7 +15,7 @@ The first matching row determines the displayed status.
 | Active | A coder or reviewer lease is live. |
 | Todo | No earlier condition applies. |
 
-A review wait is `Waiting on: review`, with or without an explanation. It stays Waiting when the text also names a decision or another issue, or while the reviewer is queued, idle, stale, exited or on an older commit. If the current head cannot be read, the loop logs it and leaves the card and labels unchanged until the next check. When the reviewer leaves, the card returns to the status its step gives.
+A review wait is `Waiting on: review`, with or without an explanation. It stays Waiting when the text also names a decision, another issue or a pull request other than the ticket's own, or while the reviewer is queued, idle, stale, exited or on an older commit. If the current head or the ticket's pull requests cannot be read, the loop logs it and leaves the card and labels unchanged until the next check. When the reviewer leaves, the card returns to the status its step gives.
 
 A wait carries one label. Fleet uses `wait:operator` for decisions, `wait:host` for hosts and machine names, `wait:ci` for CI, `wait:ticket` for issue references and `wait:evidence` for other evidence such as a recurrence or a traced failure. Leaving Waiting clears the wait label. Fleet mirrors valid `Tier:` and `Kind:` lines into `tier:*` and `kind:*` labels.
 

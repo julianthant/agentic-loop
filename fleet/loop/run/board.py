@@ -3,7 +3,7 @@ from functools import partial
 
 from fleet.github.tickets import tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS
-from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP, PROSE_REF, ref_key
+from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP, PROSE_REF, REPO, ref_key
 from fleet.loop.run.inputs import TrackingError, _branch
 from fleet.store import lease_activity
 from fleet.store.tickets import PUBLISHING
@@ -11,7 +11,7 @@ from fleet.store.tickets import PUBLISHING
 IN_FLIGHT = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 REVIEW_STEP = re.compile(r"Waiting on:\s*(?:(?:an?|the)\s+)?(?:independent\s+)?review(?:er)?(?![\w/-])", re.I)
 DECISION = re.compile(r"\b(?:operator|orchestrator|approv\w*|rulings?|permission|decisions?|decides?)\b", re.I)
-PULL_REF = re.compile(r"\b(?:PR|pull request)\s*#\d+", re.I)
+PULL_REF = re.compile(rf"(?:https://github\.com/({REPO})/pull/|\b(?:PRs?|pull requests?)\b[\s:]*(?:({REPO})?#)?)(\d+)\b", re.I)
 
 
 def host_names(machine, project_hosts):
@@ -33,11 +33,29 @@ def reviewed_commit(role, stage, commit, harness, now):
     return commit if working else None
 
 
-def review_wait(line, repo, row):
+def ticket_branch(row):
+    return _branch(row.get("body")) or f"task/{row['number']}"
+
+
+def own_pulls(tracking, repo, row):
+    if pull := row.get("pull_request"):
+        yield ((pull.get("repository") or {}).get("nameWithOwner") or repo).casefold(), pull["number"]
+    for pull in tracking.pulls(repo).values():
+        head = pull.get("head") or {}
+        source = (head.get("repo") or {}).get("full_name") or ""
+        if (source.casefold(), head.get("ref")) == (repo.casefold(), ticket_branch(row)):
+            yield repo.casefold(), pull["number"]
+
+
+def review_wait(tracking, repo, row, line):
     if not REVIEW_STEP.match(line) or DECISION.search(line):
         return False
-    own = {(repo.casefold(), number) for number in (row["number"], (row.get("pull_request") or {}).get("number"))}
-    return all(ref[3] and ref_key(ref, repo) in own for ref in PROSE_REF.finditer(PULL_REF.sub(" ", line)))
+    pulls = {ref_key(ref, repo) for ref in PULL_REF.finditer(line)}
+    refs = list(PROSE_REF.finditer(PULL_REF.sub(" ", line)))
+    if not all(ref[3] for ref in refs):
+        return False
+    named = pulls | {ref_key(ref, repo) for ref in refs} - {(repo.casefold(), row["number"])}
+    return not named or named <= set(own_pulls(tracking, repo, row))
 
 
 def current_head(tracking, repo, row):
@@ -45,11 +63,11 @@ def current_head(tracking, repo, row):
     sha = (pull.get("head") or {}).get("sha")
     if sha and (pull.get("state") or "").casefold() == "open":
         return sha
-    return tracking.heads(repo).get(_branch(row.get("body")) or f"task/{row['number']}")
+    return tracking.heads(repo).get(ticket_branch(row))
 
 
 def under_review(tracking, repo, row, commit, line):
-    return bool(commit) and review_wait(line, repo, row) and commit == current_head(tracking, repo, row)
+    return bool(commit) and review_wait(tracking, repo, row, line) and commit == current_head(tracking, repo, row)
 
 
 def wait_label(line, hosts):

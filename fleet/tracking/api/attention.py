@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 
-from fleet.loop.decide import approval
+from fleet.loop.decide import HOLD_LABELS, approval
 from fleet.loop.mail import overdue_question
 from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS, round_waits, settle_key
@@ -81,7 +81,16 @@ def wait_reasons(row):
     return blocked, step
 
 
+def deferred(row, item, reasons):
+    status = ((row.get("card") or {}).get("status") or {}).get("name")
+    labelled = any(label.get("name") in HOLD_LABELS for label in row.get("labels") or [])
+    busy = row["leases"] or row.get("round") or item.open or item.unknown or item.gate or approval.WAIT in reasons
+    return item.hold.get("kind") == "operator" and status == "Held" and labelled and not busy
+
+
 def operator_decisions(row, item, reasons):
+    if deferred(row, item, reasons):
+        return []
     step = reasons[1]
     card = row.get("card") or {}
     hold = item.hold

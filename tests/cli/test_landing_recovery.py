@@ -3,7 +3,7 @@ import json
 from fleet.cli.serve import projects_at as served_projects
 from fleet.store import open_project
 from tests.cli.controls_support import REPO
-from tests.cli.test_landing_switch import SETTINGS, LandingSwitchCase
+from tests.cli.test_landing_switch import CUTOVER, SETTINGS, LandingSwitchCase
 from tests.store.test_landing_batch import MEMBERS
 
 BROKEN = {
@@ -125,6 +125,11 @@ class LandingRecoveryTest(LandingSwitchCase):
                 damaged("empty pins", phase="cutover", cutover=pins | {"heads": []}),
                 damaged("bad pin", phase="cutover", cutover=pins | {"heads": [[7, None]]}),
                 damaged("unpinned head", phase="cutover", cutover=pins | {"head": "b" * 40}),
+                damaged("one ticket pinned at two heads", phase="cutover",
+                        cutover=pins | {"heads": [[7, "a" * 40], [7, "b" * 40]]}),
+                damaged("one ticket pinned twice", phase="draining",
+                        cutover=pins | {"heads": [[7, "a" * 40], [7, "a" * 40]]}),
+                damaged("steady with pins", cutover=pins | {"generation": None}),
                 damaged("bad generation", phase="cutover", cutover=pins | {"generation": "1"}),
                 damaged("drained null pins", phase="draining", cutover=pins | {"heads": None}),
                 ("missing row", "DELETE FROM landing_modes", (), "without its saved batch mode"),
@@ -145,6 +150,18 @@ class LandingRecoveryTest(LandingSwitchCase):
                 with open_project(self.database) as store:
                     self.assertEqual(store.landing_batch(), batch)
                 self.assertEqual(rows(), before)
+
+    def test_a_draining_cutover_recovers_with_or_without_its_pins(self):
+        for pins in (CUTOVER, None):
+            with self.subTest(pins=pins):
+                self.save(self.database, REPO, mode="batch", phase="draining", base="main", settings=SETTINGS, cutover=pins)
+
+                def recover(_, pins=pins):
+                    self.assertEqual(self.command("drain")["cutover"], pins)
+                    self.command("switch", "serial")
+
+                self.run_loop(recover)
+                self.assertIsNone(self.mode()["cutover"])
 
     def test_a_changed_base_branch_is_refused_until_it_matches_the_running_loop(self):
         base = 'base_branch = "main"', 'base_branch = "trunk"'

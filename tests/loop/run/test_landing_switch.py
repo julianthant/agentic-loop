@@ -1,10 +1,11 @@
+import json
 from dataclasses import replace
 from threading import Thread
 from unittest.mock import patch
 
 from fleet.loop.run import landing, landing_cycle
 from fleet.loop.run.advisor import advisor_lock
-from fleet.store import LeaseSession
+from fleet.store import LeaseSession, StoreError
 from fleet.store.landing import GATE_DONE
 from fleet.store.landing_batch import landing_status
 
@@ -168,6 +169,33 @@ class LandingSwitchTest(LandingCycleCase):
         self.drain(abandon=batch["generation"])
         self.assertIsNone(self.cycle())
         self.assertEqual(self.switch("serial")["mode"], "serial")
+
+    def test_contradictory_pins_prepare_select_and_reserve_nothing(self):
+        head = self.cutover_head()
+        self.drain()
+        good = self.switch("batch", head=head, cutover=1, others=[2])
+        moved = good["cutover"] | {"heads": [[1, head], [1, self.base]]}
+        twice = good["cutover"] | {"heads": [[1, head], [1, head]]}
+        for damage in ({"cutover": moved}, {"cutover": twice}, {"phase": "steady"}):
+            record = json.dumps(good | damage)
+            with self.subTest(damage=damage), self.store._connection as db:
+                db.execute("UPDATE landing_modes SET record = ?", (record,))
+            with self.subTest(damage=damage), \
+                    patch("fleet.loop.run.batch_landing.candidates") as candidates, \
+                    patch("fleet.loop.run.batch_prepare.prepare") as prepare:
+                for paused in (True, False):
+                    self.loop.paused = paused
+                    with self.assertRaisesRegex(StoreError, "corrupt"):
+                        self.cycle()
+                    with self.assertRaisesRegex(StoreError, "corrupt"):
+                        landing_cycle.advance(self.loop, self.project, self.ticket(), good)
+                candidates.assert_not_called()
+                prepare.assert_not_called()
+                self.assertEqual((self.store.landing_slot(), self.store.landing_batch()), ([], None))
+                self.assertEqual(self.store._connection.execute("SELECT record FROM landing_modes").fetchone()[0], record)
+        with self.store._connection as db:
+            db.execute("UPDATE landing_modes SET record = ?", (json.dumps(good),))
+        self.assertEqual(self.issues(self.cycle()), [2, 1])
 
     def test_cutover_prepares_only_the_pinned_heads(self):
         head = self.cutover_head()

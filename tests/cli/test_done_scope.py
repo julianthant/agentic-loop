@@ -130,3 +130,68 @@ class OutsideOwnedPathsTest(unittest.TestCase):
         problem, _ = self.problem("`src/a.ts`", {"src/b.ts": "B", "baselines/dup.json": "{}"})
         self.assertEqual(problem.count("; "), 1)
         self.assertIn("Owned paths: src/b.ts.", problem)
+
+
+INVESTIGATION = "Stop when: Post a diagnosis and send it with fleet ask.\nOwned paths: none\nGate: none\n"
+BEFORE, AFTER = "2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z"
+
+
+def ruling(body, at="2026-01-01T00:00:00Z"):
+    return {"body": body, "author_association": "OWNER", "created_at": at, "updated_at": at}
+
+
+class FollowUpScopeTest(unittest.TestCase):
+    def setUp(self):
+        OutsideOwnedPathsTest.setUp(self)
+        self.base = run(self.worktree, "rev-parse", "HEAD")
+        self.grant = ruling("Ruling: approved follow-up for #7\nOutcome: a.ts reads once\nOwned paths: src/a.ts, tests/")
+        self.evidence = ruling(f"Evidence: diagnosis\nRead at {self.base}.", BEFORE)
+
+    def hand_back(self, files, *comments):
+        sha = commit(self.worktree, files, "change")
+        args = SimpleNamespace(repo="team/app", issue=7, pushed=sha)
+        with redirect_stderr(io.StringIO()):
+            return scope_problem(self.project, self.ticket, self.worktree, args,
+                                 {"body": INVESTIGATION, "comments": list(comments)})
+
+    def test_the_approved_fix_is_handed_back(self):
+        self.assertIsNone(self.hand_back({"src/a.ts": "A", "tests/a.test.ts": "t"}, self.grant, self.evidence))
+
+    def test_a_push_without_a_current_grant_is_refused(self):
+        stop = ruling("Ruling: leave src/a.ts alone.", "2026-01-02T00:00:00Z")
+        for comments in ((), (self.evidence,), (ruling("Ruling: approved, fix src/a.ts."), self.evidence),
+                         (self.grant, self.evidence, stop)):
+            with self.subTest(comments=comments):
+                (self.ticket / "pr-body.md").write_text("Edits `src/a.ts` because of the diagnosis.\n")
+                problem = self.hand_back({"src/a.ts": f"A{len(comments)}{comments}"}, *comments)
+                self.assertIn("read-only investigation", problem)
+                self.assertIn("fleet ask --findings", problem)
+
+    def test_a_path_beyond_the_grant_is_refused_even_when_named_or_always_allowed(self):
+        (self.ticket / "pr-body.md").write_text("Edits `src/b.ts` and AGENTS.md because the import moved.\n")
+        problem = self.hand_back({"src/a.ts": "A", "src/b.ts": "B", "AGENTS.md": "x"}, self.grant, self.evidence)
+        self.assertIn("outside the approved follow-up: AGENTS.md, src/b.ts.", problem)
+
+    def test_a_listed_file_inside_the_grant_must_still_be_named(self):
+        grant = ruling(self.grant["body"] + ", baselines/shape.json")
+        problem = self.hand_back({"baselines/shape.json": "{}"}, grant, self.evidence)
+        self.assertIn("pr-body.md must name each changed baselines/shape.json", problem)
+
+    def test_a_configured_approval_path_cannot_be_granted(self):
+        (self.project / "fleet.toml").write_text('operator_approval_paths = ["src/a.ts"]\n' + CONFIG)
+        self.assertIn("protected", self.hand_back({"src/a.ts": "A"}, self.grant, self.evidence))
+
+    def test_missing_late_or_stale_evidence_is_refused(self):
+        run(self.worktree, "checkout", "-q", "--orphan", "elsewhere")
+        unrelated = commit(self.worktree, {"src/a.ts": "other"}, "unrelated")
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        fix = commit(self.worktree, {"src/a.ts": "first"}, "first")
+        stale = [(), (ruling(self.evidence["body"], AFTER),), (ruling("Evidence: diagnosis\nI read the code.", BEFORE),),
+                 (ruling(f"Evidence: diagnosis\nRead at {unrelated}.", BEFORE),),
+                 (ruling(f"Evidence: diagnosis\nRead at {fix}.", BEFORE),),
+                 (self.evidence | {"author_association": "NONE"},)]
+        for number, comments in enumerate(stale):
+            with self.subTest(comments=comments):
+                problem = self.hand_back({"src/a.ts": str(number)}, self.grant, *comments)
+                self.assertIn("no diagnosis was recorded before the first commit", problem)
+        self.assertIsNone(self.hand_back({"src/a.ts": "done"}, self.grant, self.evidence))

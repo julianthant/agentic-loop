@@ -101,6 +101,7 @@ class DoneRulingsTest(unittest.TestCase):
                 code, errors = self.hand_back(sha)
                 self.assertEqual(code, 1)
                 self.assertIn(f"{sha} has no change against origin/main", errors)
+                self.assertIn("A read-only investigation pushes nothing", errors)
         self.api.assert_not_called()
 
     def test_a_changed_head_on_an_issue_without_rulings_or_acceptance_is_handed_back(self):

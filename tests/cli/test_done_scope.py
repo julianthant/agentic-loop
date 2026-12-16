@@ -214,8 +214,87 @@ class FollowUpScopeTest(unittest.TestCase):
         again = self.grant | {"created_at": "2026-01-04T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"}
         self.assertIn("before a grant covered them: src/a.ts",
                       self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence, stop, again))
-        kept = ruling("Ruling: follow-up for #7 unchanged.", "2026-01-04T00:00:00Z")
-        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, self.grant, self.evidence, stop, kept))
+
+    def paused(self, *days):
+        bodies = ("Ruling: stop the fix.", "Ruling: follow-up for #7 unchanged.")
+        return [self.grant, self.evidence, *(ruling(bodies[number % 2], f"2026-01-{day:02}T00:00:00Z")
+                                             for number, day in enumerate(days))]
+
+    def test_a_continuation_resumes_the_grant_without_covering_the_pause(self):
+        comments = self.paused(3, 5, 7, 9)
+        for day, text in ((2, "before"), (6, "between the pauses"), (10, "after")):
+            self.committed_at(f"2026-01-{day:02}T00:00:00Z", {"src/a.ts": text})
+            with self.subTest(allowed=text):
+                self.assertIsNone(self.hand_back({"tests/a.test.ts": text}, *comments))
+        for day in (4, 8):
+            start = run(self.worktree, "rev-parse", "HEAD")
+            self.committed_at(f"2026-01-{day:02}T00:00:00Z", {"src/a.ts": f"paused on {day}"})
+            with self.subTest(refused=day):
+                self.assertIn("before a grant covered them: src/a.ts",
+                              self.hand_back({"tests/a.test.ts": str(day)}, *comments))
+            run(self.worktree, "reset", "-q", "--hard", start)
+
+    def test_a_stop_edited_later_still_pauses_from_when_it_was_posted(self):
+        comments = self.paused(3, 7)
+        comments[2] = comments[2] | {"updated_at": "2026-01-05T00:00:00Z"}
+        self.committed_at("2026-01-04T00:00:00Z", {"src/a.ts": "A"})
+        self.assertIn("before a grant covered them", self.hand_back({"tests/a.test.ts": "t"}, *comments))
+
+    def merge_base_at(self, at, base_files, resolution):
+        run(self.worktree, "checkout", "-q", "development")
+        moved = commit(self.worktree, base_files, "base moves")
+        run(self.worktree, "push", "-q", "origin", "development")
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        git(self.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "development")
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": at}):
+            commit(self.worktree, resolution, "merge the base")
+        return moved
+
+    def tests_only_then_wider(self):
+        narrow = ruling(self.grant["body"].replace("src/a.ts, tests/", "tests/"))
+        return narrow, self.evidence, ruling(self.grant["body"], "2026-01-05T00:00:00Z")
+
+    def test_a_fix_made_in_a_merge_before_the_wider_grant_is_refused(self):
+        comments = self.tests_only_then_wider()
+        self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
+        self.merge_base_at("2026-01-03T00:00:00Z", {"README.md": "newer"}, {"src/a.ts": "fixed in the merge"})
+        self.assertIn("before a grant covered them: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
+
+    def test_a_merge_that_drops_the_bases_change_counts_as_its_own_change(self):
+        comments = self.tests_only_then_wider()
+        self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
+        self.merge_base_at("2026-01-03T00:00:00Z", {"src/a.ts": "newer"}, {"src/a.ts": "a"})
+        self.assertIn("before a grant covered them: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
+
+    def test_a_clean_base_merge_brings_no_change_of_its_own(self):
+        comments = self.tests_only_then_wider()
+        self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
+        self.merge_base_at("2026-01-03T00:00:00Z", {"src/a.ts": "newer on the base"}, {})
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, *comments))
+
+    def test_a_conflict_resolved_to_the_bases_file_is_not_the_tickets_change(self):
+        comments = self.paused(3, 5)
+        self.committed_at("2026-01-02T00:00:00Z", {"src/a.ts": "mine"})
+        self.merge_base_at("2026-01-04T00:00:00Z", {"src/a.ts": "theirs"}, {"src/a.ts": "theirs"})
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, *comments))
+
+    def test_a_fix_that_starts_in_a_merge_needs_the_diagnosis_first(self):
+        moved = self.merge_base_at("2026-01-03T00:00:00Z", {"README.md": "newer"}, {"src/a.ts": "fixed in the merge"})
+        late = ruling(f"Evidence: diagnosis\nRead at {moved}.", "2026-01-04T00:00:00Z")
+        self.assertIn("no diagnosis was recorded before the first commit",
+                      self.hand_back({"tests/a.test.ts": "t"}, self.grant, late))
+        early = ruling(late["body"], "2026-01-02T00:00:00Z")
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, self.grant, early))
+
+    def test_a_merge_of_several_branches_holds_the_handback(self):
+        for name in ("one", "two"):
+            run(self.worktree, "checkout", "-qb", name, self.base)
+            commit(self.worktree, {f"tests/{name}.ts": name}, name)
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        commit(self.worktree, {"tests/a.test.ts": "t"}, "own")
+        run(self.worktree, "merge", "-q", "--no-edit", "one", "two")
+        with self.assertRaisesRegex(OSError, "could not tell what the merge"):
+            self.hand_back({"src/a.ts": "A"}, self.grant, self.evidence)
 
     def test_a_path_beyond_the_grant_is_refused_even_when_named_or_always_allowed(self):
         (self.ticket / "pr-body.md").write_text("Edits `src/b.ts` and AGENTS.md because the import moved.\n")

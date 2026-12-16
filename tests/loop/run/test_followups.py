@@ -135,6 +135,9 @@ class WorkerBriefTest(FollowUpCase):
             return {"pull_request": {"number": number, "state": "closed", "merged_at": at},
                     "pull_requests": [{"number": number, "state": "MERGED", "repository": {"nameWithOwner": repository}}]}
         self.assert_read_only(self.brief(ruling(GRANT), **merged("2026-12-11T00:00:00Z")), "already used")
+        resumed = (ruling("Ruling: stop the fix.", "2026-12-12T00:00:00Z", number=2),
+                   ruling("Ruling: follow-up for #1 unchanged.", "2026-12-13T00:00:00Z", number=3))
+        self.assert_read_only(self.brief(ruling(GRANT), *resumed, **merged("2026-12-11T00:00:00Z")), "already used")
         self.assertIn(PUSH, self.brief(ruling(GRANT), **merged("2026-12-09T00:00:00Z")))
 
     def test_implementation_tickets_keep_the_normal_route(self):

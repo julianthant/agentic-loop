@@ -223,6 +223,8 @@ def check_writers(history, logs):
         raise Unproven("a worker has no confirmed exit")
     if any(worker.first_exit < worker.reserved_at for worker in workers):
         raise Unproven("a worker's exit contradicts its launch")
+    if history.unlinked:
+        raise Unproven("a recorded worker has no launch record")
     if history.unresolved:
         raise Unproven("a worker's terminal was replaced or is still being watched")
     if any(worker.dispatch not in listed and moved(logs, worker.reserved_at, worker.exited_at) for worker in workers):

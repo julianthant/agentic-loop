@@ -21,6 +21,9 @@ CONTROLS = """SELECT 1 FROM review_attempts WHERE issue = :issue
 PROJECT_EXITS = """SELECT dispatch, exited_at FROM worker_exits WHERE issue = :issue AND exited_at IS NOT NULL
     UNION ALL SELECT dispatch, at FROM events WHERE issue = :issue AND kind = 'worker_exited'"""
 
+RECORDED = " UNION ".join(f"SELECT dispatch FROM {table} WHERE issue = :issue AND dispatch != ''" for table in (
+    "worker_exits", "events", "outcome_sessions", "prior_lease_seats"))
+
 
 class Unproven(StoreError):
     pass
@@ -56,6 +59,7 @@ class History:
     launches: tuple[Launch, ...]
     shared: bool
     unresolved: bool
+    unlinked: bool
 
 
 @dataclass(frozen=True)
@@ -80,7 +84,8 @@ def read_history(accounts, project, database, repo, issue):
     rounds = _rows(project, "SELECT * FROM tickets WHERE repository = ? AND issue = ?", (repo, issue))
     state = TicketRound(**known(TicketRound, rounds[0])) if rounds else None
     worktree = state and Path(state.worktree).resolve()
-    launches, shared, elsewhere = [], False, set()
+    launches, shared, elsewhere = [], False, {}
+    recorded = {row["dispatch"] for row in _rows(project, RECORDED, {"issue": issue})}
     for row in _rows(accounts, LAUNCHES):
         owner = _owner(row.pop("slot"))
         ours = owner is not None and owner[:2] == (Path(database).resolve(), issue)
@@ -90,11 +95,11 @@ def read_history(accounts, project, database, repo, issue):
             launches.append(Launch(owner[2], **row | {"start": json.loads(row["start"] or "null") or {}}))
         elif here and not ours:
             shared = True
-        elif ours:
-            elsewhere.add(row["dispatch"])
+        elif row["worktree"] and row["dispatch"] in recorded:
+            elsewhere[row["dispatch"]] = (row["dispatch"], row["host"], row["terminal"])
     exits = {tuple(row.values()) for row in _rows(accounts, "SELECT dispatch, host, terminal FROM worker_exits")}
-    watches = [row for row in _rows(project, "SELECT dispatch, host, terminal, exited_at FROM worker_exits WHERE issue = ?",
-                                    (issue,)) if row["dispatch"] not in elsewhere]
+    watches = _rows(project, "SELECT dispatch, host, terminal, exited_at FROM worker_exits WHERE issue = ?", (issue,))
+    custody = {launch.dispatch: (launch.dispatch, launch.host, launch.terminal) for launch in launches if launch.dispatch}
     confirmed = [*_rows(project, PROJECT_EXITS, {"issue": issue}),
                  *_rows(accounts, "SELECT dispatch, exited_at FROM exited_dispatches")]
     launches = [_bounded(launch, confirmed) for launch in launches]
@@ -103,7 +108,7 @@ def read_history(accounts, project, database, repo, issue):
                     (issue,))),
         state, bool(_rows(project, "SELECT 1 FROM leases WHERE issue = ?", (issue,))),
         bool(_rows(project, CONTROLS, {"issue": issue})), tuple(launches), shared,
-        _unresolved(launches, exits, watches))
+        _unresolved(custody, elsewhere, exits, watches), bool(recorded - custody.keys() - elsewhere.keys()))
 
 
 def _bounded(launch, confirmed):
@@ -113,13 +118,12 @@ def _bounded(launch, confirmed):
     return replace(launch, first_exit=min(exits), exited_at=max(exits))
 
 
-def _unresolved(launches, exits, watches):
-    custody = {launch.dispatch: (launch.dispatch, launch.host, launch.terminal) for launch in launches if launch.dispatch}
-    seen = exits | {(watch["dispatch"], watch["host"], watch["terminal"]) for watch in watches}
-    if any(worker[0] in custody and worker != custody[worker[0]] for worker in seen):
+def _unresolved(custody, elsewhere, exits, watches):
+    known_at = elsewhere | custody
+    watched = {(watch["dispatch"], watch["host"], watch["terminal"]): watch["exited_at"] for watch in watches}
+    if any(worker[0] in known_at and worker != known_at[worker[0]] for worker in exits | watched.keys()):
         return True
-    return any(watch["exited_at"] is None and (watch["dispatch"], watch["host"], watch["terminal"]) not in exits
-               for watch in watches)
+    return any(exited_at is None and worker[0] in custody and worker not in exits for worker, exited_at in watched.items())
 
 
 def inspect_history(accounts_path, database, repo, issue):

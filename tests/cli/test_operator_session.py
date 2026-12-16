@@ -18,7 +18,7 @@ class OperatorSessionTest(ControlsCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {}, clear=True))
         super().setUp()
-        self.enterContext(patch.dict("os.environ", {"FLEET_OPERATOR_TOKEN": "shell-secret"}))
+        self.enterContext(patch.dict("os.environ", {"HOME": str(self.root.parent), "FLEET_OPERATOR_TOKEN": "shell-secret"}))
         with open_project(self.database) as store:
             store.set_operator_digest(sha256(b"shell-secret").hexdigest())
 

@@ -57,13 +57,13 @@ class RecoveryCommandsTest(ControlsCase):
                 store.open_lease(8, "coder", repository="team/other", stage="Coding",
                                  session=replace(old.session, dispatch="other"))
             self.orca.workers.append({"dispatchId": "other", "terminal": old.session.terminal, "state": "ready"})
-            self.orca.calls.clear()
 
         with patch.object(self.tracking, "write_card", claim):
             self.assertEqual(self.handoff(dispatch=old.session.dispatch)[::2], (0, ""))
         self.assertEqual(len(self.live_workers()), 2)
         self.assertIsNotNone(self.accounts.read_worker_environment(old.session.terminal))
-        self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
+        self.assertEqual([(name, fields) for name, fields in self.orca.calls if name in ("stop_worker", "close_terminal")],
+                         [("stop_worker", {"dispatch": old.session.dispatch, "terminal": old.session.terminal})])
 
 
 class ReviewerStartTest(test_review.CommandCase):

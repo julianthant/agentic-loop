@@ -94,6 +94,8 @@ class AnswerPrompts:
                     AND source NOT LIKE 'ruling:%'""", (issue,))
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 0, claim = NULL
                     WHERE issue = ? AND state != 'sent'""", (issue,))
+                self._connection.execute("""DELETE FROM coder_questions WHERE issue = ? AND (issue, ruling) IN
+                    (SELECT issue, source FROM answer_wakes WHERE state = 'sent')""", (issue,))
                 if not waiting:
                     self._connection.execute("""DELETE FROM coder_questions WHERE issue = ?
                         AND id IN (SELECT id FROM closed_questions)""", (issue,))
@@ -154,7 +156,9 @@ class AnswerPrompts:
 
     def queue_ruling(self, lease, ruling, questions=()):
         source = f"ruling:{json.dumps(ruling)}"
-        self._connection.executemany("UPDATE coder_questions SET ruling = ? WHERE id = ? AND issue = ?",
+        self._connection.executemany("""UPDATE coder_questions SET ruling = ? WHERE id = ? AND issue = ? AND NOT EXISTS
+            (SELECT 1 FROM answer_wakes w WHERE w.state = 'sent' AND w.issue = coder_questions.issue
+             AND w.source = coder_questions.ruling)""",
                                      ((source, question, lease.issue) for question in questions))
         self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
             SELECT issue, {PARK}, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ?
@@ -184,8 +188,6 @@ class AnswerPrompts:
             if sent:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'sent', sent_at = ?
                     WHERE claim = ? AND state = 'claimed'""", (self._clock(), token))
-                self._connection.execute("""DELETE FROM coder_questions WHERE (issue, ruling) IN
-                    (SELECT issue, source FROM answer_wakes WHERE claim = ? AND state = 'sent')""", (token,))
             else:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 1, claim = NULL
                     WHERE claim = ? AND state = 'claimed'""", (token,))

@@ -199,8 +199,8 @@ def _answers_wait(wait, body, at, questions):
     current, named = wait_question(wait["reason"], questions), named_questions(body, questions)
     matched = bool(named) and named == current
     if at >= floor(wait["since"]):
-        asked, answered = (set(MESSAGE_ID.findall(text)) for text in (wait["reason"], body))
-        return matched or not asked or not answered or asked == answered
+        targeted = questions or MESSAGE_ID.search(wait["reason"])
+        return matched or not (targeted and MESSAGE_ID.search(body))
     return matched and floor(at) > floor(named[0]["prompted_at"])
 
 

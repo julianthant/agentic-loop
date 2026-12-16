@@ -47,6 +47,12 @@ fleet landing switch batch --cutover 41 --head "$reviewed_sha" --with 42
 - The first batch contains exactly the named tickets at the heads they had at the switch. Only those tickets are
   prepared, at those heads. If a head moves
   or a ticket does not qualify, nothing is cut.
+- A named ticket may still be at its first handback (`ci_pending` or `ci_green`) with an independent
+  `REVIEW VERDICT: PUSH` already on the issue for that head. While paused, the loop settles task CI and that verdict
+  for the named heads only, so they reach `push` without a reviewer, a coder or a serial merge. Every other ticket
+  stays paused. A red run, a missing or conflicting verdict, a hold or a moved head keeps that member out, and then
+  nothing is cut.
+- Repeating the same switch returns the saved cutover and changes nothing.
 - The paused loop prepares, builds, checks and merges that one batch. It must pass the same required
   checks as any batch. There is no admin merge.
 - When the cutover head is on the base branch and the checkout loads the same settings, the saved

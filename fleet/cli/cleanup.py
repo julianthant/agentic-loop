@@ -30,7 +30,7 @@ sleep, clock = time.sleep, time.monotonic
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees left by finished tickets")
+    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees and branches left by finished tickets")
     session_arguments(parser, ("repo",))
     parser.add_argument("--project", type=Path, default=Path(os.getenv("FLEET_PROJECT") or Path.cwd()))
     parser.add_argument("--branch", help="only the worktree on this branch")
@@ -55,7 +55,10 @@ def run(args):
         return fail(str(error))
     results.extend(clean_worktrees(orca, found, act=args.act))
     if project is not None:
+        from fleet.cli.cleanup_branches import clean_branches
+
         results.extend(clean_closed(args, project, orca, listing))
+        results.extend(clean_branches(args, project, listing, pulls, heads, tuple(results)))
     for message, _ in results:
         print(message)
     return int(any(failed for _, failed in results))
@@ -68,8 +71,10 @@ def closed_project(args):
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
         return None
-    return SimpleNamespace(repository=args.repo, database=root / "roadmap" / "project.sqlite3",
-                           base_branch=config["base_branch"])
+    return SimpleNamespace(repository=args.repo, root=root, database=root / "roadmap" / "project.sqlite3",
+                           base_branch=config["base_branch"],
+                           protected={"main", "staging", *(config[name] for name in (
+                               "base_branch", "staging_branch", "production_branch"))})
 
 
 def clean_closed(args, project, orca, listing):

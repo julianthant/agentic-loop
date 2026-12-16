@@ -239,11 +239,6 @@ class ClosedBranchCleanupTest(ClosedCleanupCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([path.name for path in self.bundle.parent.iterdir()], ["branch.bundle"])
 
-    def record(self, host="mac", branch=None):
-        with self.store() as store:
-            store.own_worktree(15, host, str(self.path), branch or self.branch, self.command("rev-parse", "main"))
-            store.record_owned(15, "remote_branch", "", branch or self.branch)
-
     def test_forgets_the_ledger_rows_of_an_unlanded_branch_it_deletes(self):
         head = self.leave_branch(commits=1)
         with self.store() as store:
@@ -276,11 +271,14 @@ class ClosedBranchCleanupTest(ClosedCleanupCase):
 
     def test_keeps_rows_and_branches_recorded_on_another_host(self):
         self.leave_branch(commits=1)
-        self.record(host="other")
+        with self.store() as store:
+            store.own_worktree(15, "other", str(self.path), self.branch)
+            store.record_owned(15, "remote_branch", "", self.branch)
         head = self.local()
         before = self.owned()
         code, out, _ = self.cleanup("--act")
-        self.assertIn("host other records it", out)
+        self.assertEqual(code, 1)
+        self.assertIn("host other is unavailable", out)
         self.assertEqual((self.local(), self.remote()), (head, head))
         self.assertEqual(self.owned(), before)
 

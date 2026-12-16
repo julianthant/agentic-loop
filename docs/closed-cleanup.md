@@ -27,7 +27,7 @@ from an unreachable host.
 
 For a ticket closed without a merge, `fleet cleanup` counts commits outside the
 configured base branch on `origin` and lists these heads as `unlanded` with the commit
-count. They stay in place even with `--act`. When the ticket was closed as not
+count. This step keeps them in place even with `--act`. When the ticket was closed as not
 planned, they also do not trigger a cleanup decision. A worktree with local
 changes keeps all of its ticket's resources, including terminals, and so does a checkout that
 still exists after Orca stopped listing it or an advisor checkout with changes
@@ -42,3 +42,33 @@ or the branch head on GitHub; otherwise nothing is touched. A final read that no
 matches or reads a checkout or branch also stops the ticket's cleanup. Only this cleanup retries
 a refused `git branch -d` with `origin/<base>` as the upstream. Fleet can fetch a missing remote head by commit ID for the count
 without updating refs. A failed lookup, fetch or count still needs attention.
+
+## Branches
+
+After those steps `fleet cleanup` looks at each `task/**` branch on GitHub, in the
+main checkout or in the ledger whose ticket closed without a merge. It finds the
+ticket from the ledger, or from the branch name when the ledger has no row. It
+never considers the base, staging or production branch, `main`, `staging`, or a
+branch whose own pull request merged.
+
+Fleet lists and keeps a branch when its ticket has a live lease or a merged pull
+request, the branch has an open pull request, a worktree has it checked out,
+another open or leased ticket claims it, or another host records it. Otherwise it
+counts the commits on the local and remote heads that are outside the base branch
+on `origin`. With `--act` it writes a branch with such commits to
+`roadmap/tickets/<n>/branch.bundle` in the main checkout, runs `git bundle verify`
+and checks that the bundle lists each of those heads. A bundle that already holds
+other heads is never replaced; the next one is `branch-2.bundle`. Fleet then
+repeats the ticket, lease, pull request and worktree checks, deletes the remote
+branch only at the head it read, and deletes the local branch. A failed step keeps
+what is left, is reported and makes the command exit 1; a rerun reuses the bundle.
+
+Restore a branch from the main checkout with
+`git fetch roadmap/tickets/<n>/branch.bundle refs/heads/<branch>:refs/heads/<branch>`.
+A head that was only on GitHub is listed as `refs/remotes/origin/<branch>`;
+`git bundle list-heads <file>` shows the names.
+
+With `--act` Fleet forgets the ledger rows of a deleted branch, and rows whose
+remote branch, local branch and worktree are all confirmed absent, which clears
+the cleanup decision once no other record is left. An unreachable host or a failed
+lookup is not absence and keeps the rows.

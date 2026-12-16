@@ -1,0 +1,112 @@
+"""Reads, bundles and deletes the branch of a ticket closed without a merge."""
+
+import os
+from pathlib import Path
+
+from fleet.finish import linked
+from fleet.finish.owned import cleanup_git
+from fleet.finish.remote_branch import delete_remote, remote_head
+from fleet.github.checkout import GitTimeout, ensure_commit
+from fleet.github.client import GitHubError
+
+LOCAL, REMOTE = "refs/heads/", "refs/remotes/origin/"
+
+
+def checked_git(root, failure, *args):
+    code, output = cleanup_git(root, *args)
+    if code:
+        raise GitHubError(f"{failure}: {output}")
+    return output
+
+
+def checkouts(root):
+    rows = []
+    for line in checked_git(root, "cannot list worktrees", "worktree", "list", "--porcelain").splitlines():
+        field, _, value = line.partition(" ")
+        if field == "worktree":
+            rows.append([value, None])
+        elif field == "branch":
+            rows[-1][1] = value.removeprefix(LOCAL)
+    return rows
+
+
+def local_branches(root, pattern="task/"):
+    output = checked_git(root, "cannot read local branches", "for-each-ref", "--format=%(objectname) %(refname)",
+                         f"{LOCAL}{pattern}")
+    return {ref.removeprefix(LOCAL): sha for sha, ref in (line.split() for line in output.splitlines())}
+
+
+def branch_heads(root, branch):
+    heads = {LOCAL + branch: local_branches(root, branch).get(branch), REMOTE + branch: remote_head(root, branch)}
+    return {ref: sha for ref, sha in heads.items() if sha}
+
+
+def unique_commits(root, base, heads):
+    def count(*shas):
+        return int(checked_git(root, f"cannot count commits outside origin/{base}", "rev-list", "--count", *shas,
+                               f"^{REMOTE}{base}", "--"))
+
+    for sha in heads.values():
+        try:
+            if not ensure_commit(root, sha):
+                raise GitHubError(f"cannot fetch {sha[:10]} for the unique commit count")
+        except GitTimeout as error:
+            raise GitHubError(f"fetching {sha[:10]} timed out") from error
+    return count(*heads.values()), {ref: sha for ref, sha in heads.items() if count(sha)}
+
+
+def verify_bundle(root, path, heads):
+    checked_git(root, "the bundle does not verify", "bundle", "verify", str(path))
+    listed = checked_git(root, "cannot list the bundle heads", "bundle", "list-heads", str(path)).splitlines()
+    for ref, sha in heads.items():
+        if f"{sha} {ref}" not in listed:
+            raise GitHubError(f"the bundle does not list {sha[:10]} as {ref}")
+
+
+def bundle_path(root, issue, heads):
+    """The first free bundle name, or the bundle that already holds these heads."""
+    folder, number = Path(root) / "roadmap" / "tickets" / str(issue), 1
+    if linked(root, folder):
+        raise OSError(f"refusing to use {folder}: a link redirects it")
+    while True:
+        path = folder / ("branch.bundle" if number == 1 else f"branch-{number}.bundle")
+        if not os.path.lexists(path):
+            return path, False
+        try:
+            verify_bundle(root, path, heads)
+            return path, True
+        except GitHubError:
+            number += 1
+
+
+def save_bundle(root, base, issue, branch, heads):
+    path, saved = bundle_path(root, issue, heads)
+    if saved:
+        return path
+    if REMOTE + branch in heads:
+        checked_git(root, "cannot fetch the remote branch", "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=",
+                    "origin", f"+{LOCAL}{branch}:{REMOTE}{branch}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
+    try:
+        checked_git(root, "cannot write the bundle", "bundle", "create", str(partial), *heads, f"^{REMOTE}{base}")
+        verify_bundle(root, partial, heads)
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
+
+
+def delete_branch(root, branch, heads):
+    local = heads.get(LOCAL + branch)
+
+    def unmoved():
+        if local_branches(root, branch).get(branch) != local:
+            raise GitHubError("the local branch moved during cleanup")
+
+    unmoved()
+    if sha := heads.get(REMOTE + branch):
+        delete_remote(root, branch, branch, sha)
+    if local:
+        unmoved()
+        checked_git(root, "local branch cleanup failed", "branch", "-D", "--", branch)

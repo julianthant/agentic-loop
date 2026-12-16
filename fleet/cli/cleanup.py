@@ -142,7 +142,8 @@ def issues_since(repo, since):
     deadline = clock() + LIST_WAIT_SECONDS
     while True:
         asked, reply = clock(), api("issues", repo=repo)
-        if isinstance(reply, dict) and not reply.get("stale") and isinstance(reply.get("data"), list):
+        if (isinstance(reply, dict) and not reply.get("stale") and not reply.get("error")
+                and isinstance(reply.get("data"), list)):
             age, duration = reply.get("age_seconds"), reply.get("duration_seconds")
             if age is not None and duration is not None and asked - age - duration >= since:
                 return reply["data"]

@@ -9,12 +9,20 @@ from fleet.github.checkout import PINNED, GitTimeout, _credentials, ensure_commi
 from fleet.github.client import GitHubError
 from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
-from fleet.orca.advisor import remove_checkout
+from fleet.orca.advisor import ADVISOR_MARKER, remove_checkout
 from fleet.store import open_project
 from fleet.store.authors import COMMIT
 
 HOSTLESS = {"pr", "remote_branch", "advisor"}
 STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+PROBE = """import os, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    print("absent")
+else:
+    print("present")
+"""
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
@@ -77,9 +85,12 @@ def unlanded(project, row, orcas, head):
 
 def checkout_exists(orca, path):
     if getattr(orca, "environment", None) in (None, "local"):
-        return os.path.lexists(path)
-    script = "import os, sys; print('present' if os.path.lexists(sys.argv[1]) else 'absent')"
-    code, output = orca.terminal_output(["python3", "-c", script, path], orca.timeout)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        return True
+    code, output = orca.terminal_output(["python3", "-c", PROBE, path], orca.timeout)
     if code or output.strip() not in ("present", "absent"):
         raise OrcaError(f"cannot check whether {path} exists")
     return output.strip() == "present"
@@ -94,13 +105,33 @@ def worktree_block(project, orca, row, listed):
     return "it has local changes" if changes.strip() else None
 
 
+def advisor_block(path):
+    if not checkout_exists(None, path):
+        return None
+    if not all((Path(path) / name).is_file() for name in (ADVISOR_MARKER, ".git")):
+        return "it is not marked for this advisor"
+    code, changes = cleanup_git(path, *STATUS)
+    if code:
+        return f"cannot read local changes: {changes}"
+    if any(line != f"?? {ADVISOR_MARKER}" for line in changes.splitlines()):
+        return "it has local changes"
+    code, count = cleanup_git(path, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags")
+    if code or not count.isdigit():
+        return "cannot check its commits"
+    return "it has commits on no branch" if int(count) else None
+
+
 def retained_work(project, issue, rows, heads, orcas):
     retained = {}
     for row in rows:
-        if row.kind not in ("worktree", "local_branch", "remote_branch"):
+        if row.kind not in ("worktree", "local_branch", "remote_branch", "advisor"):
             continue
         name = row.detail if row.kind == "worktree" else row.identity
         try:
+            if row.kind == "advisor":
+                if reason := advisor_block(row.identity):
+                    retained[row.identity, row.kind] = (f"keep advisor {row.identity}: {reason}", True)
+                continue
             head = branch_head(project, row, orcas, heads)
             if head is not None and (count := unlanded(project, row, orcas, head)):
                 retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)

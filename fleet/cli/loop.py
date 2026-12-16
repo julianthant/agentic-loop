@@ -17,6 +17,7 @@ from fleet.orca.launch import LOCAL_EXECUTION_HOST
 from fleet.store.seat_schema import backfill_execution_host
 from fleet.store import StoreError
 from fleet.store.landing_batch import landing_status
+from fleet.store.landing_mode import switched
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.tracking.supervise.code import CODE_ROOT, checkout_head, record_loop_start, stale_loop_notice
 
@@ -48,12 +49,23 @@ def projects_at(roots, machine):
     return projects
 
 
-def saved_mode(project):
+def saved_landing(project):
     try:
-        saved = landing_status(project.database).get("landing") or {}
+        return landing_status(project.database).get("landing") or {}
     except StoreError as error:
         raise ConfigError(f"could not read the saved landing mode of {project.repository}: {error}") from error
-    return {"landing_mode": "batch"} if saved.get("mode") == "batch" else {}
+
+
+def saved_mode(project):
+    return {"landing_mode": "batch"} if saved_landing(project).get("mode") == "batch" else {}
+
+
+def check_saved_names(projects):
+    for project in projects:
+        saved = saved_landing(project)
+        if saved and switched(saved) and saved["repository"] != project.repository:
+            raise ConfigError(f"landing is saved for {saved['repository']}, not {project.repository}. "
+                              "Restore that repository name in fleet.toml, then return it to serial before renaming")
 
 
 def watch_code(root, started, stop, log):
@@ -88,8 +100,13 @@ def run_owned(args, owned):
     orcas = {name: Orca(**target) for name, target in targets.items() if name != local_host}
     orcas[local_host] = local
     accounts = AccountsStore(directory / "accounts.sqlite3")
+
+    def validate():
+        projects_at(args.roots, machine)
+        check_saved_names(projects)
+
     try:
-        owned.enter_context(own_landings(projects, lambda: projects_at(args.roots, machine)))
+        owned.enter_context(own_landings(projects, validate))
     except (ConfigError, OSError) as error:
         log(f"fleet loop: {error}", file=sys.stderr)
         return 1

@@ -10,6 +10,19 @@ def read_mode(db, repo):
     return json.loads(row[0]) if row else dict(SERIAL)
 
 
+def switched(record):
+    return record["mode"] == "batch" or record["phase"] != "steady"
+
+
+def saved_landing(db):
+    rows = [{"repository": repo} | json.loads(record) for repo, record in db.execute(
+        "SELECT repository, record FROM landing_modes ORDER BY repository")]
+    active = [row for row in rows if row["mode"] == "batch"] or [row for row in rows if switched(row)]
+    if len(active) > 1:
+        raise ValueError("more than one saved landing mode is active: " + ", ".join(row["repository"] for row in active))
+    return next(iter(active or rows), None)
+
+
 def undrained(db, repo, mode):
     held = [(name, issue) for name, issue in db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1")]
     work = [f"{name}#{issue} holds the landing slot" if name else f"batch generation {-issue} is active"

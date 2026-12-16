@@ -5,7 +5,7 @@ from contextlib import closing
 from .authors import COMMIT, NOW
 from .database import connect
 from .errors import StoreError
-from .landing_mode import read_mode, undrained
+from .landing_mode import saved_landing, undrained
 
 BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
@@ -301,10 +301,9 @@ def landing_status(path):
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "landing_slot" not in tables:
                 return view
-            if "landing_modes" in tables:
-                for (repo,) in db.execute("SELECT repository FROM landing_modes").fetchall():
-                    view["landing"] = {"repository": repo} | read_mode(db, repo)
-                    view["undrained"] = undrained(db, repo, view["landing"]["mode"])
+            if "landing_modes" in tables and (landing := saved_landing(db)):
+                view["landing"] = landing
+                view["undrained"] = undrained(db, landing["repository"], landing["mode"])
             if "batch_pulls" in tables:
                 queued = saved_pulls(db, None)
                 if queued:

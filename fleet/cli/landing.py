@@ -52,20 +52,21 @@ def require_paused(controls):
 
 def start_drain(args, controls):
     require_paused(controls)
-    return landing_switch.drain(controls.project, abandon=args.abandon)
+    with landing_switch.owners_lock():
+        require_only_lander(controls)
+        return landing_switch.drain(controls.project, abandon=args.abandon)
 
 
 def require_only_lander(controls):
     if not landing_switch.lands_alone(controls.project):
         raise Refused("this checkout must be the only project the running loop lands for its repository. "
-                      "Fix the loop's project roots and restart it")
+                      "Fix the loop's project roots or the repository name in fleet.toml and restart it")
 
 
 def change_mode(args, controls):
     require_paused(controls)
     with landing_switch.owners_lock():
-        if args.mode == "batch":
-            require_only_lander(controls)
+        require_only_lander(controls)
         return landing_switch.switch(controls.project, args.mode, head=args.head, cutover=args.cutover, others=args.others)
 
 

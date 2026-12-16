@@ -18,6 +18,7 @@ from tests.cli.controls_support import REPO, ControlsCase
 from tests.config import write_workflows
 
 KEYS = 'landing_mode = "batch"\nlanding_batch_prefix = "landing/batch/"\nlanding_batch_workflow = "batch.yml"\n'
+CUTOVER = {"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": None}
 
 
 class LandingSwitchTest(ControlsCase):
@@ -44,6 +45,14 @@ class LandingSwitchTest(ControlsCase):
     def copy_checkout(self):
         copytree(self.root, self.other, ignore=ignore_patterns("roadmap"))
         return self.other.resolve() / "roadmap" / "project.sqlite3"
+
+    def save(self, database, repo, **changes):
+        with open_project(database) as store:
+            store.change_landing_mode(store.landing_mode(repo), repo, idle=False, **changes)
+
+    def drain(self):
+        with self.own(self.database):
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
 
     def loop(self, *roots, pane="pane", during=lambda _: None):
         error = StringIO()
@@ -82,12 +91,13 @@ class LandingSwitchTest(ControlsCase):
     def test_switch_refuses_a_second_serial_lander_for_the_same_repository(self):
         self.pause()
         self.allow_batch()
-        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        self.drain()
         for databases in ((self.database, self.other / "project.sqlite3"), (self.other / "project.sqlite3",), ()):
             with self.subTest(databases=databases), self.own(*databases):
                 code, _, error = self.fleet("landing", "switch", "batch")
                 self.assertEqual((code, self.mode()["mode"]), (1, "serial"))
                 self.assertIn("only project", error)
+                self.assertEqual(self.fleet("landing", "drain")[0], 1)
         with self.own(self.database):
             self.assertEqual(self.fleet("landing", "switch", "batch")[0], 0)
 
@@ -95,7 +105,7 @@ class LandingSwitchTest(ControlsCase):
         self.pause()
         database = self.copy_checkout()
         self.allow_batch()
-        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        self.drain()
         seen = []
 
         def first(_):
@@ -114,12 +124,11 @@ class LandingSwitchTest(ControlsCase):
             seen.append("second")
             self.assertEqual(coordinator(self.accounts), "pane-other")
             self.assertEqual(self.loop(self.root)[:2], (1, False))
-            self.assertEqual(self.fleet("landing", "drain")[0], 0)
-            self.assertEqual(self.fleet("landing", "switch", "serial")[0], 0)
-            self.assertEqual(self.fleet("landing", "drain")[0], 0)
-            code, _, error = self.fleet("landing", "switch", "batch")
-            self.assertEqual((code, self.mode()["mode"]), (1, "serial"))
-            self.assertIn("only project", error)
+            before = self.mode()
+            for command in (("drain",), ("switch", "serial"), ("switch", "batch")):
+                code, _, error = self.fleet("landing", *command)
+                self.assertEqual((code, self.mode()), (1, before))
+                self.assertIn("only project", error)
 
         self.assertEqual(self.loop(self.root, during=first)[0], 0)
         self.assertEqual(self.loop(self.other, pane="pane-other", during=second)[0], 0)
@@ -146,30 +155,55 @@ class LandingSwitchTest(ControlsCase):
         self.assertEqual(self.loop(self.root, during=during)[0], 0)
         self.assertEqual(seen, ["owner"])
 
-    def test_switch_refuses_a_repository_respelled_after_the_loop_started(self):
+    def test_a_respelled_repository_cannot_hide_the_owner_from_drain_rollback_or_restart(self):
         self.pause()
+        self.copy_checkout()
         self.allow_batch()
         path = self.root / "fleet.toml"
-        running = path.read_text(encoding="utf-8")
-        renamed = REPO.upper()
+        running, renamed = path.read_text(encoding="utf-8"), REPO.upper()
+        respelled = running.replace(REPO, renamed)
         seen = []
 
-        def during(_):
-            self.assertEqual(self.fleet("landing", "drain")[0], 0)
-            path.write_text(running.replace(REPO, renamed), encoding="utf-8")
-            self.assertEqual(self.fleet("landing", "drain")[0], 0)
-            code, _, error = self.fleet("landing", "switch", "batch")
-            with open_project(self.database) as store:
-                modes = [store.landing_mode(repo)["mode"] for repo in (REPO, renamed)]
-            self.assertEqual((code, modes), (1, ["serial", "serial"]))
-            self.assertIn("only project", error)
+        def refused(*commands):
+            before = self.mode()
+            path.write_text(respelled, encoding="utf-8")
+            for command in commands:
+                code, _, error = self.fleet("landing", *command)
+                with open_project(self.database) as store:
+                    self.assertEqual((code, store.landing_mode(renamed)["revision"]), (1, 0))
+                self.assertIn("only project", error)
             path.write_text(running, encoding="utf-8")
+            self.assertEqual(self.mode(), before)
+
+        def during(_):
+            refused(("drain",))
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
+            refused(("switch", "batch"), ("switch", "serial"))
             code, _, error = self.fleet("landing", "switch", "batch")
             self.assertEqual((code, error, self.mode()["mode"]), (0, "", "batch"))
+            refused(("drain",), ("switch", "serial"))
             seen.append("owner")
 
         self.assertEqual(self.loop(self.root, during=during)[0], 0)
-        self.assertEqual(seen, ["owner"])
+        self.save(self.database, renamed, phase="steady")
+        view = json.loads(self.fleet("landing", "status")[1])["landing"]
+        self.assertEqual((view["repository"], view["mode"]), (REPO, "batch"))
+        path.write_text(respelled, encoding="utf-8")
+        code, started, error = self.loop(self.root)
+        self.assertEqual((code, started), (1, False))
+        self.assertIn(f"saved for {REPO}", error)
+        code, started, error = self.loop(self.other, self.root)
+        self.assertEqual((code, started), (1, False))
+        self.assertIn("more than one project", error)
+        path.write_text(running, encoding="utf-8")
+
+        def rollback(_):
+            self.assertEqual(self.fleet("landing", "drain")[0], 0)
+            self.assertEqual(self.fleet("landing", "switch", "serial")[0], 0)
+            seen.append("rollback")
+
+        self.assertEqual(self.loop(self.root, during=rollback)[0], 0)
+        self.assertEqual((seen, self.mode()["mode"]), (["owner", "rollback"], "serial"))
 
     def test_a_replacement_loop_waits_for_the_old_one_without_blocking_commands(self):
         owner = self.own(self.database)
@@ -186,7 +220,7 @@ class LandingSwitchTest(ControlsCase):
     def test_a_switch_between_startup_validation_and_ownership_stops_the_new_loop(self):
         self.pause()
         self.copy_checkout()
-        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        self.drain()
         codes = []
 
         def switch(**_):
@@ -209,7 +243,7 @@ class LandingSwitchTest(ControlsCase):
     def test_a_switch_waits_for_a_loop_that_is_claiming_its_projects(self):
         self.pause()
         self.allow_batch()
-        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        self.drain()
         waiting = Thread(target=self.fleet, args=("landing", "switch", "batch"))
 
         def start():
@@ -228,16 +262,27 @@ class LandingSwitchTest(ControlsCase):
         machine = {"accounts": {"local_host": "mac"}, "hosts": {}}
         roots = [self.root, other]
         self.assertEqual(len(projects_at(roots, machine)), 2)
-        with open_project(database) as store:
-            store.change_landing_mode(store.landing_mode(REPO), REPO, mode="batch", phase="cutover", settings={},
-                                      cutover={"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": None})
+        self.save(database, REPO, mode="batch", phase="cutover", settings={}, cutover=CUTOVER)
         for order in (roots, roots[::-1]):
             with self.subTest(order=order), self.assertRaisesRegex(ConfigError, "more than one project"):
                 projects_at(order, machine)
         self.assertEqual(len(projects_at([other], machine)), 1)
 
+    def test_restart_finds_a_saved_cutover_beside_a_respelled_serial_record(self):
+        database = self.copy_checkout()
+        machine = {"accounts": {"local_host": "mac"}, "hosts": {}}
+        for owner, stale in ((REPO, REPO.upper()), (REPO.upper(), REPO)):
+            with self.subTest(owner=owner):
+                projects_at([self.other], machine)
+                self.save(database, owner, mode="batch", phase="cutover", settings={}, cutover=CUTOVER)
+                self.save(database, stale, mode="serial", phase="steady", cutover=None)
+                for order in ((self.root, self.other), (self.other, self.root)):
+                    with self.assertRaisesRegex(ConfigError, "more than one project"):
+                        projects_at(order, machine)
+
     def test_cutover_options_go_together(self):
         self.pause()
+        self.enterContext(self.own(self.database))
         self.assertEqual(self.fleet("landing", "drain")[0], 0)
         for options in (("--head", "a" * 40), ("--cutover", "7"), ("--with", "8")):
             with self.subTest(options=options):

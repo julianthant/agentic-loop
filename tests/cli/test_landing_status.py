@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
@@ -31,6 +31,22 @@ class LandingStatusTest(unittest.TestCase):
             self.assertEqual(store.landing_batch(), saved)
             self.assertTrue(store.finish_batch(saved))
         self.assertEqual(self.status()["stage"], "empty")
+
+    def save(self, repo, **changes):
+        with open_project(self.path) as store:
+            store.change_landing_mode(store.landing_mode(repo), repo, idle=False, **changes)
+
+    def test_status_shows_the_active_mode_and_refuses_two(self):
+        for owner, stale in ((REPO, REPO.upper()), (REPO.upper(), REPO)):
+            with self.subTest(owner=owner):
+                self.save(owner, mode="batch", phase="steady")
+                self.save(stale, mode="serial", phase="draining")
+                view = self.status()["landing"]
+                self.assertEqual((view["repository"], view["mode"]), (owner, "batch"))
+                self.save(stale, mode="batch", phase="steady")
+                with redirect_stderr(StringIO()) as error:
+                    self.assertEqual(main(["landing", "status", "--db", str(self.path)]), 1)
+                self.assertIn("more than one saved landing mode", error.getvalue())
 
     def test_serial_status_does_not_upgrade_the_database(self):
         with open_project(self.path) as store, store._connection as db:

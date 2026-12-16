@@ -1,9 +1,12 @@
-from hashlib import sha256
 import json
+from hashlib import sha256
+from shutil import copytree, ignore_patterns
 from time import time
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.cli.loop import projects_at
+from fleet.config import ConfigError
 from fleet.store import open_project
 from tests.cli.controls_support import REPO, ControlsCase
 from tests.config import write_workflows
@@ -20,6 +23,10 @@ class LandingSwitchTest(ControlsCase):
 
     def pause(self):
         self.accounts.record_check("loop", {"checked_at": time(), "paused": True})
+        self.own(self.database)
+
+    def own(self, *databases):
+        self.accounts.record_check("loop_projects", {"projects": [[REPO, str(path.resolve())] for path in databases]})
 
     def mode(self):
         with open_project(self.database) as store:
@@ -48,6 +55,37 @@ class LandingSwitchTest(ControlsCase):
         self.assertEqual(self.fleet("landing", "drain")[0], 0)
         self.assertEqual(self.fleet("landing", "switch", "serial")[0], 0)
         self.assertEqual(self.mode()["mode"], "serial")
+
+    def test_switch_refuses_a_second_serial_lander_for_the_same_repository(self):
+        self.pause()
+        write_workflows(self.root, "batch.yml")
+        path = self.root / "fleet.toml"
+        path.write_text(KEYS + path.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        other = self.root.parent / "other" / "project.sqlite3"
+        for databases in ((self.database, other), (other,), ()):
+            with self.subTest(databases=databases):
+                self.own(*databases)
+                code, _, error = self.fleet("landing", "switch", "batch")
+                self.assertEqual((code, self.mode()["mode"]), (1, "serial"))
+                self.assertIn("only project", error)
+        self.own(self.database)
+        self.assertEqual(self.fleet("landing", "switch", "batch")[0], 0)
+
+    def test_restart_refuses_two_serial_roots_once_either_saved_a_cutover(self):
+        other = self.root.parent / "other"
+        copytree(self.root, other, ignore=ignore_patterns("roadmap"))
+        machine = {"accounts": {"local_host": "mac"}, "hosts": {}}
+        roots = [self.root, other]
+        self.assertEqual(len(projects_at(roots, machine)), 2)
+        database = other.resolve() / "roadmap" / "project.sqlite3"
+        with open_project(database) as store:
+            store.change_landing_mode(store.landing_mode(REPO), REPO, mode="batch", phase="cutover", settings={},
+                                      cutover={"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": None})
+        for order in (roots, roots[::-1]):
+            with self.subTest(order=order), self.assertRaisesRegex(ConfigError, "more than one project"):
+                projects_at(order, machine)
+        self.assertEqual(len(projects_at([other], machine)), 1)
 
     def test_cutover_options_go_together(self):
         self.pause()

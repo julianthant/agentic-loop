@@ -1,9 +1,11 @@
 from dataclasses import replace
+from threading import Thread
 from unittest.mock import patch
 
 from fleet.github.batch import publish_batch
 from fleet.github.landing import LandingPulls
-from fleet.loop.run import landing_cycle, landing_switch
+from fleet.loop.run import landing, landing_cycle, landing_switch
+from fleet.loop.run.advisor import advisor_lock
 from fleet.store import open_project
 from fleet.store.landing_batch import landing_status
 
@@ -240,6 +242,61 @@ class LandingCycleTest(LandingCycleCase):
             self.drain(abandon=batch["generation"])
         self.assertIsNotNone(self.store.landing_batch())
 
+    def test_abandon_closes_only_the_recorded_pull_and_needs_its_closed_readback(self):
+        self.activate()
+        batch = self.cycle()
+        good = dict(self.batch_pulls[0])
+        replacement = good | {"number": 41, "id": "PR_41"}
+        for pulls in ([], [replacement], [good, replacement], [good | {"headRefOid": self.base}],
+                      [good | {"baseRefName": "other"}], [good | {"id": "PR_X"}]):
+            with self.subTest(pulls=pulls), patch("fleet.github.landing.LandingPulls.close") as close:
+                self.batch_pulls = pulls
+                with self.assertRaisesRegex(RuntimeError, "recorded pull request"):
+                    self.drain(abandon=batch["generation"])
+                close.assert_not_called()
+                self.assertEqual(self.store.landing_batch(), batch)
+        self.batch_pulls = [good]
+        for after in ([], [good], [good | {"state": "CLOSED", "id": "PR_X"}]):
+            def close(pulls, resource, number, after=after):
+                self.batch_pulls = after
+
+            with self.subTest(after=after), patch("fleet.github.landing.LandingPulls.close", autospec=True, side_effect=close):
+                self.batch_pulls = [good]
+                with self.assertRaises(RuntimeError):
+                    self.drain(abandon=batch["generation"])
+                self.assertEqual(self.store.landing_batch(), batch)
+        self.batch_pulls = [good]
+        self.drain(abandon=batch["generation"])
+        self.assertIsNone(self.store.landing_batch())
+
+    def test_abandon_leaves_an_unrecorded_pull_open(self):
+        self.activate()
+        batch = self.cycle()
+        unrecorded = self.store.update_batch(batch, pull=None)
+        with patch("fleet.github.landing.LandingPulls.close") as close, self.assertRaisesRegex(RuntimeError, "not recorded"):
+            self.drain(abandon=batch["generation"])
+        close.assert_not_called()
+        self.assertEqual(self.store.landing_batch(), unrecorded)
+
+    def test_paused_drain_settles_a_ticket_closed_by_its_auto_merge(self):
+        self.assertTrue(self.store.take_landing_slot(self.ticket()))
+        self.assertTrue(self.store.enter_landing(self.ticket(), "landing", base=self.base))
+        self.loop.paused = True
+        self.drain()
+        self.configure(BATCH)
+        with self.assertRaisesRegex(RuntimeError, "#1"):
+            self.switch("batch")
+        pull = {"number": 16, "state": "MERGED", "base": {"ref": "main"},
+                "head": {"ref": BRANCH, "sha": self.reviewed, "repo": {"full_name": REPO}}}
+        self.tracking.pull_requests["16"] = pull
+        self.row.update(state="closed", pull_request=pull, card={"status": {"name": "Done"}})
+        starts = len(self.starts())
+        for _ in range(2):
+            self.check()
+        self.assertEqual(list(self.store.ticket_rounds(REPO)), [2])
+        self.assertEqual(self.switch("batch")["mode"], "batch")
+        self.assertEqual(len(self.starts()), starts)
+
     def test_changed_settings_stop_new_cuts_and_keep_the_active_batch_on_its_saved_settings(self):
         self.activate()
         self.configure(BATCH.replace("batch.yml", "ci.yml"))
@@ -310,6 +367,52 @@ class LandingCycleTest(LandingCycleCase):
         self.assertIsNone(self.cycle())
         self.assertEqual(self.switch("serial")["mode"], "serial")
 
+    def test_cutover_prepares_only_the_pinned_heads(self):
+        head = self.cutover_head()
+        self.drain()
+        self.switch("batch", head=head, cutover=1, others=[2])
+        with self.store._connection as db:
+            db.execute("UPDATE tickets SET head_sha = ? WHERE issue = 2", (self.base,))
+        self.loop.paused = True
+        states = self.store.ticket_rounds(REPO)
+        with patch("fleet.loop.run.landing.advance") as advance:
+            for _ in range(2):
+                self.check()
+            for state in (states[2], replace(states[1], issue=9)):
+                landing_cycle.advance(self.loop, self.project, state)
+            self.assertEqual({call.args[2].issue for call in advance.call_args_list}, {1})
+
+    def delayed(self, change):
+        real = landing.advance
+
+        def late(loop, project, state):
+            change()
+            real(loop, project, state)
+
+        with patch("fleet.loop.run.landing.advance", side_effect=late), \
+                patch("fleet.loop.run.batch_prepare.prepare") as prepare, \
+                patch("fleet.loop.run.landing.check_landing") as serial:
+            landing_cycle.advance(self.loop, self.project, self.ticket())
+        prepare.assert_not_called()
+        serial.assert_not_called()
+
+    def test_a_job_queued_before_a_switch_writes_nothing_after_it(self):
+        self.configure(BATCH)
+        self.delayed(self.activate)
+        self.assertEqual(self.mode()["mode"], "batch")
+        self.delayed(self.drain)
+        self.assertEqual((self.ticket().state, self.store.landing_slot()), ("push", []))
+
+    def test_a_mode_change_waits_for_a_running_landing_job(self):
+        change = Thread(target=self.drain)
+        with advisor_lock(REPO, 1):
+            change.start()
+            change.join(0.5)
+            self.assertTrue(change.is_alive())
+            self.assertEqual(self.mode()["phase"], "steady")
+        change.join(10)
+        self.assertEqual(self.mode()["phase"], "draining")
+
     def test_paused_loop_starts_no_batch_after_a_plain_switch(self):
         self.activate()
         self.loop.paused = True
@@ -366,4 +469,4 @@ class BatchPrepareTest(LandingCycleCase):
             self.prepare()
             prepare.assert_not_called()
             waiting = replace(self.ticket(), issue=9)
-            self.assertFalse(self.store.blocks_landing(waiting))
+            self.assertFalse(self.store.blocks_landing(waiting, self.mode()))

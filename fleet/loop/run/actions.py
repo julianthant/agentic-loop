@@ -20,7 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_re
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info
-from fleet.loop.run.log import UNVERIFIED_HEAD
+from fleet.loop.run.log import MISSING_BASE, UNVERIFIED_HEAD
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
                                     off_loop_host, read_claim as read_claim, request_key, saved_seat as saved_seat)
@@ -194,7 +194,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
         elif prepare and not COMMIT.fullmatch(base or ""):
-            raise OrcaError("reserved launch has no verified destination HEAD; cannot replay")
+            raise OrcaError(MISSING_BASE)
         fresh = prior is None
         prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
         check_launch(safe_to_retire=bool(record.get("prepare_base")))

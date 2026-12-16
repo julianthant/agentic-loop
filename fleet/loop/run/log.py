@@ -58,7 +58,8 @@ SAFE_REASONS = frozenset({
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 UNVERIFIED_HEAD = "cannot verify destination HEAD; check the checkout and retry"
-SAFE_JOB_MESSAGES = SAFE_REASONS | {"database is locked", "tracking GET issues: timed out", UNVERIFIED_HEAD}
+MISSING_BASE = "reserved launch has no verified destination HEAD; cannot replay. Ask the operator to run fleet release"
+SAFE_JOB_MESSAGES = SAFE_REASONS | {"database is locked", "tracking GET issues: timed out", UNVERIFIED_HEAD, MISSING_BASE}
 NAMED_READ_TIMEOUT = re.compile(r"tracking GET issues: HTTP Error 504: issue read timed out waiting for "
                                 r"(?:a handler|(?:issue details and links(?: or comments)?|comments)(?: \(#[0-9]+\))?)")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",

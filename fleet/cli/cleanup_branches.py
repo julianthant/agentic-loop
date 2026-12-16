@@ -38,6 +38,7 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
             continue
         try:
             if reported(project, branch, branch in proposed, earlier):
+                results.extend(settle_reported(project, branch, act=args.act))
                 continue
             if (issue := closed_issue(project, branch)) is None:
                 continue
@@ -45,6 +46,23 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
                 results.extend(clean_branch(project, issue, branch, find_owner, act=args.act))
         except ERRORS as error:
             results.append((f"keep branch {branch}: {error}", True))
+    return results
+
+
+def settle_reported(project, branch, *, act):
+    """Forget what is gone beside a branch or worktree an earlier pass keeps."""
+    rows = [row for row in ledger(project) if owned_branch(row) == branch]
+    if all(row.kind == "remote_branch" for row in rows):
+        return []
+    heads = branch_heads(project.root, branch)
+    issues = {row.issue for row in rows if absent(project, row, branch, heads)}
+    if not issues or closed_issue(project, branch) is None:
+        return []
+    results = []
+    for issue in sorted(issues):
+        with advisor_lock(project.repository, issue):
+            if not closed_unleased(project, issue)[1]:
+                results.extend(forget_absent(project, issue, branch, branch_heads(project.root, branch), act=act))
     return results
 
 
@@ -140,17 +158,18 @@ def ledger(project):
         return store.owned()
 
 
-def forget_absent(project, issue, branch, heads, *, act):
-    def gone(row):
-        if row.kind == "remote_branch":
-            return REMOTE + branch not in heads
-        if row.host != project.host:
-            return False
-        return not present(row.identity) if row.kind == "worktree" else LOCAL + branch not in heads
+def absent(project, row, branch, heads):
+    if row.kind == "remote_branch":
+        return REMOTE + branch not in heads
+    if row.host != project.host:
+        return False
+    return not present(row.identity) if row.kind == "worktree" else LOCAL + branch not in heads
 
+
+def forget_absent(project, issue, branch, heads, *, act):
     results = []
     for row in ledger(project):
-        if row.issue != issue or owned_branch(row) != branch or not gone(row):
+        if row.issue != issue or owned_branch(row) != branch or not absent(project, row, branch, heads):
             continue
         if act:
             with open_project(project.database) as store:

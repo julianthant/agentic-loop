@@ -74,21 +74,23 @@ def closed_project(args):
         return None
     return SimpleNamespace(repository=args.repo, root=root, database=root / "roadmap" / "project.sqlite3",
                            base_branch=config["base_branch"],
-                           protected={"main", "staging", *(config[name] for name in (
-                               "base_branch", "staging_branch", "production_branch"))})
+                           protected=protected_branches(config))
+
+
+def protected_branches(config):
+    return {"main", "staging", *(config[name] for name in ("base_branch", "staging_branch", "production_branch"))}
 
 
 def clean_closed(args, project, orca, listing):
     results, find_owner = [], owner_finder(args)
     for worktree in listing.get("worktrees") or []:
         path, branch = worktree["path"], task_worktree(worktree, args.repo, project.base_branch)
-        if branch is None or args.branch not in (None, branch):
+        if branch is None or branch in project.protected or args.branch not in (None, branch):
             continue
         try:
             if claimed(project, path, branch) or (issue := closed_ticket(args.repo, branch)) is None:
                 continue
             with advisor_lock(args.repo, issue):
-                project.base_commit = base_head(project.root, project.base_branch)
                 if reason := removal_block(project, orca, issue, path, branch, find_owner):
                     results.append((f"keep {path}: {reason}", True))
                 else:
@@ -120,6 +122,7 @@ def current_block(project, orca, issue, path, branch):
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     if task_worktree(current, project.repository, project.base_branch) != branch:
         return f"Orca no longer lists it as the {branch} worktree"
+    project.base_commit = base_head(project.root, project.base_branch)
     return unlanded_work(path, branch, project.base_branch, project.base_commit)
 
 
@@ -229,7 +232,7 @@ def finish_ledger(args, orca, pulls, heads):
         return [], set()
     hosts = {host: entry["checkout"] for host, entry in config["hosts"].items() if host != WSL_HOST}
     project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"],
-                              hosts=hosts)
+                              hosts=hosts, protected=protected_branches(config))
     with open_project(database) as store:
         ledger = store.owned()
     if not ledger:
@@ -264,7 +267,7 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     results, states, find_owner = [], {}, owner_finder(args)
     for issue in sorted({issue for issue, _ in owned}):
         branches = {branch for number, branch in owned if number == issue}
-        if branches & in_use or args.branch is not None and args.branch not in branches:
+        if branches & (in_use | project.protected) or args.branch is not None and args.branch not in branches:
             continue
         try:
             for number in sorted({number for number, branch in owned if branch in branches}):
@@ -287,6 +290,7 @@ def shared_resources(project, find_owner, issue, branches, verified):
     if (owner := find_owner(issue, branches, project, verified)) is None:
         if branches & branches_in_use(sample("pulls", project.repository)):
             return [(f"keep owned resources for #{issue}: its branch has an open or merged pull request", True)]
+        project.base_commit = base_head(project.root, project.base_branch)
         return []
     return [(f"keep owned resources for #{issue}: #{owner} claims its branch or checkout and is open or has a live lease",
              True)]

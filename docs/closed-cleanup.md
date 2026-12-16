@@ -28,7 +28,8 @@ from an unreachable host.
 For a ticket closed without a merge, `fleet cleanup` counts commits outside the
 configured base branch on `origin` and lists these heads as `unlanded` with the commit
 count. This step keeps them in place even with `--act`. A head
-must be on both the local `origin/<base>` and the base as `origin` has it now. When the ticket was closed as not
+must be on both the local `origin/<base>` and the base as `origin` has it now,
+read again after the wait for other claimants. Protected branches are skipped. When the ticket was closed as not
 planned, they also do not trigger a cleanup decision. A worktree with local
 changes keeps all of its ticket's resources, including terminals, and so does a checkout that
 still exists after Orca stopped listing it or an advisor checkout with changes
@@ -57,9 +58,10 @@ request, the branch has an open pull request, a worktree has it checked out,
 another open or leased ticket claims it, or another host records it. Otherwise it
 counts the commits on the local and remote heads that are outside the base branch
 as `origin` has it now, and keeps the branch when it cannot read that base. With `--act` it writes a branch with such commits to
-`roadmap/tickets/<n>/branch.bundle` in the main checkout, runs `git bundle verify`
-and checks that the bundle lists each of those heads. A bundle that holds
-other heads, or needs commits no longer on the current base, is never reused or
+`roadmap/tickets/<n>/branch.bundle` in the main checkout, runs `git bundle verify`,
+checks that the bundle lists each of those heads and unpacks it in a temporary
+repository to prove it holds everything the base lacks. A bundle that holds
+other heads, or needs commits no longer on the current base, or is damaged, is never reused or
 replaced; the next one is `branch-2.bundle`. Fleet then
 repeats the claimant, ticket, lease, pull request and worktree checks, then deletes
 the remote and the local branch, each only at the head it read and the local one

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fleet.finish import linked
 from fleet.finish.owned import cleanup_git
@@ -83,6 +84,26 @@ def descends(root, base, commit):
     return not cleanup_git(root, "merge-base", "--is-ancestor", commit, base)[0]
 
 
+def restore(root, path, base, heads):
+    """Unpack in a repository whose only ref is the base: `git bundle verify` never reads the pack."""
+    objects = checked_git(root, "cannot find the object store", "rev-parse", "--path-format=absolute",
+                          "--git-path", "objects")
+    needed = checked_git(root, "cannot list the branch objects", "rev-list", "--objects", "--no-object-names",
+                         *heads.values(), f"^{base}", "--").splitlines()
+    with TemporaryDirectory() as folder:
+        failure = "the bundle does not restore"
+        checked_git(folder, failure, "init", "--quiet", "--bare")
+        (Path(folder) / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+        checked_git(folder, failure, "update-ref", f"{LOCAL}base", base)
+        checked_git(folder, failure, "bundle", "unbundle", str(path))
+        packed = set()
+        for index in (Path(folder) / "objects" / "pack").glob("*.idx"):
+            listing = checked_git(folder, failure, "verify-pack", "-v", str(index))
+            packed |= {line.split(" ", 1)[0] for line in listing.splitlines()}
+    if not packed.issuperset(needed):
+        raise GitHubError("the bundle lacks commits or files that are not on the current base")
+
+
 def verify_bundle(root, path, base, heads):
     checked_git(root, "the bundle does not verify", "bundle", "verify", str(path))
     listed = checked_git(root, "cannot list the bundle heads", "bundle", "list-heads", str(path)).splitlines()
@@ -91,6 +112,7 @@ def verify_bundle(root, path, base, heads):
             raise GitHubError(f"the bundle does not list {sha[:10]} as {ref}")
     if not all(descends(root, base, commit) for commit in prerequisites(path)):
         raise GitHubError("the bundle needs commits that are not on the current base")
+    restore(root, path, base, heads)
 
 
 def bundle_path(root, base, issue, heads):

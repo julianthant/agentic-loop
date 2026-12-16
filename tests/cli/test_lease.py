@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.loop.decide.liveness import liveness_action
 from fleet.store import LeaseSession, open_project
 
 
@@ -74,6 +75,33 @@ class LeaseCommandTest(unittest.TestCase):
         coder, reviewer = self.store.list_leases()
         self.assertEqual(coder.harness["turn"]["tools"], {"codex-call": coder.updated_at + 3600})
         self.assertIsNone(reviewer.harness)
+
+    def test_rejected_before_execution_without_a_post_hook(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        transcript = self.path.with_name("lead.jsonl")
+        transcript.touch()
+
+        def hook(name, call):
+            payload = {"hook_event_name": name, "session_id": "lead", "transcript_path": str(transcript),
+                       "tool_name": "Bash", "tool_use_id": call}
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+                self.assertEqual(main(["lease", "hook"]), 0)
+            return self.store.list_leases()[0]
+
+        deadline = hook("PreToolUse", "rejected").harness["turn"]["tools"]["rejected"]
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": "lead", "isSidechain": False,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "rejected", "is_error": True, "content": "hook denied"},
+            ]},
+        }) + "\n")
+        next_call = hook("PreToolUse", "later")
+        self.assertEqual(next_call.harness["turn"]["tools"], {"later": next_call.updated_at + 120})
+        for name in ("PostToolUse", "PostToolUseFailure"):
+            lease = hook(name, "later")
+            self.assertEqual(lease.harness["turn"]["tools"], {})
+            self.assertIsNone(liveness_action(lease, deadline + 240, 600, 900))
 
     def test_native_claude_timeout_and_tool_failure_events(self):
         self.add_leases()

@@ -73,23 +73,22 @@ def unlanded(project, row, orcas, head):
     return int(count)
 
 
-def clean_abandoned(project, issue, heads, orcas, down, *, act, check_unlanded=False):
+def clean_abandoned(project, issue, heads, orcas, down, *, act):
     with open_project(project.database) as store:
         rows = store.owned(issue)
-    if check_unlanded:
-        retained = {}
-        for row in rows:
-            if row.kind not in ("worktree", "local_branch", "remote_branch"):
-                continue
-            name = row.detail if row.kind == "worktree" else row.identity
-            try:
-                head = branch_head(project, row, orcas, heads)
-                if head is not None and (count := unlanded(project, row, orcas, head)):
-                    retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
-            except (GitHubError, OrcaError, OSError) as error:
-                retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
-        if retained:
-            return list(retained.values())
+    retained = {}
+    for row in rows:
+        if row.kind not in ("worktree", "local_branch", "remote_branch"):
+            continue
+        name = row.detail if row.kind == "worktree" else row.identity
+        try:
+            head = branch_head(project, row, orcas, heads)
+            if head is not None and (count := unlanded(project, row, orcas, head)):
+                retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
+        except (GitHubError, OrcaError, OSError) as error:
+            retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
+    if retained:
+        return list(retained.values())
 
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []

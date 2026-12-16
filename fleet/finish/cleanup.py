@@ -31,19 +31,19 @@ def worktree_leftovers(orca, repo, pulls, heads, branch=None, listing=None):
     return rows
 
 
-def unmerged_worktrees(listing, repo, skip, base, branch=None):
-    for worktree in listing.get("worktrees") or []:
-        name = (worktree.get("branch") or "").removeprefix("refs/heads/")
-        if (worktree.get("isMainWorktree") or not name or name == base or name in skip
-                or task_branch_problem(name) or branch not in (None, name)
-                or (worktree.get("projectId") or "").casefold() != f"github:{repo}".casefold()):
-            continue
-        yield {"path": worktree["path"], "branch": name, "head": worktree.get("head") or ""}
+def task_worktree(worktree, repo, base):
+    name = (worktree.get("branch") or "").removeprefix("refs/heads/")
+    if (worktree.get("isMainWorktree") or not name or name == base or task_branch_problem(name)
+            or (worktree.get("projectId") or "").casefold() != f"github:{repo}".casefold()):
+        return None
+    return name
 
 
 def unlanded_work(path, branch, base):
-    code, count = cleanup_git(path, "rev-list", "--count", "HEAD", f"refs/heads/{branch}",
-                              f"^refs/remotes/origin/{base}", "--")
+    code, current = cleanup_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if code or current != branch:
+        return f"cannot confirm it is on {branch}"
+    code, count = cleanup_git(path, "rev-list", "--count", f"refs/remotes/origin/{base}..HEAD", "--")
     if code or not count.isdigit():
         return f"cannot compare {branch} with origin/{base}"
     if int(count):
@@ -58,9 +58,7 @@ def clean_worktrees(orca, rows, *, act):
     results = []
     for row in rows:
         path, branch = row["path"], row["branch"]
-        if row.get("keep"):
-            results.append((f"keep {path}: {row['keep']}", True))
-        elif not row["proven"]:
+        if not row["proven"]:
             results.append((f"keep {path}: head {row['head'][:7]} of {branch} is not on GitHub", True))
         elif not act:
             results.append((f"would remove {path} and branch {branch}", False))

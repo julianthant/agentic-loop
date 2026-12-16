@@ -1,7 +1,14 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.cli.promote import promotion_brief
+from fleet.loop.run.inputs import read_ticket
+
 from tests.cli import test_handoff
+from tests.loop.run.support import REPO, row
 from tests.loop.run.test_followups import BODY, GRANT, ruling
 
 
@@ -32,3 +39,19 @@ class FollowUpHandoffTest(unittest.TestCase):
         for brief in (first, second):
             self.assertIn(grant, brief)
             self.assertNotIn("read-only investigation", brief)
+
+
+class PromotionBriefTest(unittest.TestCase):
+    def test_a_hard_tier_successor_gets_the_grant_or_the_read_only_limits(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        project = SimpleNamespace(repository=REPO, root=root)
+
+        def brief(*comments, body=BODY):
+            return promotion_brief(project, read_ticket(row(body=body) | {"comments": list(comments)})[1])
+
+        granted, withheld = brief(ruling(GRANT)), brief()
+        self.assertIn(GRANT, granted)
+        self.assertIn("hand off the pushed head", granted)
+        self.assertIn("This ticket is a read-only investigation", withheld)
+        self.assertNotIn("hand off the pushed head", withheld)
+        self.assertNotIn("investigation", brief(body="Tier: normal\nKind: backend\nBranch: `task/a`"))

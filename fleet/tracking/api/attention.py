@@ -3,9 +3,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from fleet.loop.decide import approval
-from fleet.loop.run._dependency_wait import PERSON_STEP
 from fleet.loop.mail import overdue_question
+from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs
+from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS, round_waits, settle_key
 from fleet.store.accounts import AccountsStoreError
+from fleet.store.answer_prompts import settled_waits
 
 
 @dataclass
@@ -15,6 +17,7 @@ class Questions:
     answered: set = field(default_factory=set)
     delivery: str | None = None
     unknown: bool = False
+    settled: bool = False
 
 
 def question_sample(store, decisions, now):
@@ -67,13 +70,13 @@ def operator_decisions(row, item):
         decisions.append({"id": linked, "text": item.open[linked]})
     elif hold.get("kind") == "operator":
         decisions.append({"id": f"hold:{hold['op']}", "text": step or None})
-    elif not hold and (card.get("stage") or {}).get("name") == "Needs you":
+    elif not hold and not item.settled and (card.get("stage") or {}).get("name") == "Needs you":
         decisions.append({"id": "card", "text": step or None})
 
     for reason in dict.fromkeys((blocked, step)):
         if reason == approval.WAIT or re.match(r"gate pending:\s*operator\b", reason, re.I):
             decisions.append({"id": f"gate:{reason}", "text": reason})
-    if not (decisions or hold or item.answered or item.delivery):
+    if not (decisions or hold or item.answered or item.delivery or item.settled or item.unknown):
         for reason in (blocked, step):
             if PERSON_STEP.match(reason) and not re.match(r"Waiting on:\s*orchestrator\b", reason, re.I):
                 decisions.append({"id": f"wait:{reason}", "text": reason})
@@ -81,23 +84,77 @@ def operator_decisions(row, item):
     return decisions
 
 
-def attention(row, repo, item):
+def dependencies(row, repo, lookup):
+    step = (((row.get("card") or {}).get("step") or {}).get("text") or "").strip()
+    refs = {(ref["repository"], ref["number"]) for ref in (row.get("round") or {}).get("waits_on", [])}
+    refs.update(dependency_refs(step, repo, row["number"]))
+    linked = {(((ref.get("repository") or {}).get("nameWithOwner") or repo).casefold(), ref["number"]):
+              ref["state"].casefold() for ref in row.get("blocked_by") or []}
+    unknown = False
+    blockers = []
+    for key in sorted(refs | linked.keys()):
+        state = linked[key] if key in linked else lookup(key)
+        if state == "open":
+            blockers.append({"repository": key[0], "number": key[1]})
+        elif state != "closed":
+            unknown = True
+    return blockers, unknown
+
+
+def attention(row, repo, item, sources, lookup):
     pull = row.get("pull_request") or {}
     if row.get("state") == "closed" or pull.get("merged_at") or pull.get("state") == "MERGED":
         return row | {"attention": {"state": "none", "decisions": [], "blockers": [], "delivery": None}}
+    outdated = bool(row.get("blocked_by_stale") or any(stale(sources[key]) for key in ("issues", "issue_details", "pulls")))
+    refs, missing = ([], False) if outdated else dependencies(row, repo, lookup)
     decisions = operator_decisions(row, item)
-    refs = [{"repository": ((ref.get("repository") or {}).get("nameWithOwner") or repo).casefold(),
-             "number": ref["number"]} for ref in row.get("blocked_by") or [] if ref["state"] == "OPEN"]
-    if decisions:
+    if outdated:
+        state = "stale"
+    elif decisions:
         state = "operator"
-    elif item.unknown:
+    elif item.unknown or missing:
         state = "unknown"
     elif item.open:
         state = "orchestrator"
     elif refs:
         state = "waiting"
-    elif item.answered or item.delivery:
+    elif item.answered or item.delivery or item.settled:
         state = "answered"
+    elif any(label["name"] == "wait:operator" for label in row.get("labels") or []):
+        state = "unknown"
     else:
         state = "none"
     return row | {"attention": {"state": state, "decisions": decisions, "blockers": refs, "delivery": item.delivery}}
+
+
+def stale(sample):
+    return sample.get("stale") or sample.get("restored") or sample.get("error") or sample.get("data") is None
+
+
+def attention_sample(tracking, repo, sources, whole, states, leases, now):
+    names = {name.casefold(): name for name in tracking.projects}
+    try:
+        settled = settled_waits(tracking.decisions, now - SETTLED_WAIT_SECONDS, now) if tracking.decisions else {}
+    except AccountsStoreError:
+        settled = None
+
+    def lookup(key):
+        name, number = names.get(key[0]), key[1]
+        if name is None:
+            return None
+        sample = (sources if whole and name == repo else tracking.poller.issue_snapshot(name, number)[0])["issues"]
+        if not stale(sample):
+            return (sample["data"].get(number) or {}).get("state")
+
+    def project(row, item):
+        number = row["number"]
+        state = states.get(number)
+        if state and state.blocked:
+            key = settle_key(repo, {"issue": number, "tier": state.tier, "condition": "ci-round", "at": state.updated_at})
+            if settled is None:
+                item.unknown = True
+            elif key in settled and settled[key] == round_waits([row], states, leases)[number]:
+                item.settled = True
+        return attention(row, repo, item, sources, lookup)
+
+    return project

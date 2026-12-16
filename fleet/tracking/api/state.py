@@ -15,7 +15,7 @@ from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
 from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
-from .attention import attention, question_sample
+from .attention import attention_sample, question_sample
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
@@ -96,20 +96,32 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             return [asdict(lease) for lease in store.list_leases()]
 
-    def rounds(self, repo):
+    def waiting(self, repo):
+        with open_project(self.project(repo).database) as store:
+            return question_sample(store, self.decisions, time())[0]
+
+    def issue_builder(self, repo, sources, *, whole=False):
+        contract = contracts(self.poller, self.projects, repo, sources, whole=whole)
+        pulls = sources["pulls"]["data"] or {}
         with open_project(self.project(repo).database) as store:
             aliases = store.seat_aliases()
             asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
-            return {number: {field: getattr(row, field) for field in ROUND_FIELDS}
-                    | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")} | wait_fields(row)
-                    for number, row in store.ticket_rounds(repo).items()}
+            states = store.ticket_rounds(repo)
+            waiting, questions = question_sample(store, self.decisions, time())
+            attention = attention_sample(self, repo, sources, whole, states, store.list_leases(), time())
 
-    def questions(self, repo):
-        with open_project(self.project(repo).database) as store:
-            return question_sample(store, self.decisions, time())
+        def build(number, row, details, leases, *, tracked=True):
+            item = questions[number]
+            state = states.get(number)
+            fields = None
+            if state:
+                fields = {field: getattr(state, field) for field in ROUND_FIELDS} | wait_fields(state)
+                fields.update(asking=number in asking, hold=item.hold.get("kind"))
+            built = issue_row(self.cards, repo, number, row, details, leases, pulls, contract,
+                              round_state=fields, waiting=waiting.get(number), tracked=tracked)
+            return attention(built, item)
 
-    def waiting(self, repo):
-        return self.questions(repo)[0]
+        return build
 
     def issue(self, repo, number, *, comments=True, fresh=False, caller="issues", deadline=None):
         self.project(repo)
@@ -148,16 +160,12 @@ class Tracking:
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number),
                 fresh=fresh, deadline=deadline)["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
-        waiting, questions = self.questions(repo)
-        data = issue_row(self.cards, repo, number, row, details, leases, sources["pulls"]["data"] or {},
-                         contracts(self.poller, self.projects, repo, audited),
-                         round_state=self.rounds(repo).get(number), waiting=waiting.get(number),
-                         tracked=tracked)
+        data = self.issue_builder(repo, audited)(number, row, details, leases, tracked=tracked)
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
             data["comments"] = discussion
-        return sample | {"data": attention(data, repo, questions[number])}
+        return sample | {"data": data}
 
     def lookup_issue(self, repo, field, value):
         self.project(repo)
@@ -245,16 +253,12 @@ class Tracking:
         if sample["data"] is None:
             return sample
         details = sources["issue_details"]["data"] or {}
-        pulls = sources["pulls"]["data"] or {}
         leases = {}
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
-        rounds = self.rounds(repo)
-        waiting, questions = self.questions(repo)
-        contract = contracts(self.poller, self.projects, repo, sources, whole=True)
+        build = self.issue_builder(repo, sources, whole=True)
         return sample | {"data": [
-            attention(issue_row(self.cards, repo, number, row, details.get(number, {}), leases.get(number, []), pulls, contract,
-                      round_state=rounds.get(number), waiting=waiting.get(number)), repo, questions[number])
+            build(number, row, details.get(number, {}), leases.get(number, []))
             | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}

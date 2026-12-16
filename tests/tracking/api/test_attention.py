@@ -150,7 +150,7 @@ class AttentionTest(TestCase):
             self.sources["issues"]["data"][9]["state"] = "open"
             self.sources["issues"]["stale"] = True
             self.sources["issues"]["restored"] = True
-            self.assertEqual(self.attention()["state"], "unknown")
+            self.assertEqual(self.attention()["state"], "stale")
 
     def test_stale_links_and_unknown_mail_are_not_confirmation(self):
         self.block()
@@ -158,7 +158,7 @@ class AttentionTest(TestCase):
         self.card["step"]["text"] = "Waiting for #9"
         self.assertEqual(self.attention()["state"], "waiting")
         self.detail["blocked_by_stale"] = True
-        self.assertEqual(self.attention()["state"], "unknown")
+        self.assertEqual(self.attention()["state"], "stale")
         self.detail["blocked_by_stale"] = False
         self.store.open_question("missing", "worker")
         self.assertEqual(self.attention()["state"], "unknown")

@@ -123,3 +123,9 @@ class AnswerPrompts:
             else:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 1, claim = NULL
                     WHERE claim = ? AND state = 'claimed'""", (token,))
+
+
+def settled_waits(decisions, since, now):
+    with decisions._connect(write=False) as connection:
+        return {row["settle_key"]: row["wait"] for row in connection.execute(
+            "SELECT settle_key, wait FROM backstop_settlements WHERE settled_at > ? AND settled_at <= ?", (since, now))}

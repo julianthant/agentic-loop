@@ -311,6 +311,13 @@ class EarlyRulingsTest(ParkedCase):
         self.expect_wakes(1)
         self.rule("Ruling: msg_1 is off, stop instead.")
         self.expect_wakes(2)
+        self.rule("Ruling: msg_1 is on again.")
+        self.check()
+        self.assertEqual(self.leases()[0].wake["state"], "pending")
+        self.event("prompt")
+        self.rule()
+        self.park_idle()
+        self.expect_wakes(2)
 
     def test_a_ruling_that_cites_a_message_answers_a_wait_without_a_question(self):
         self.park_idle()

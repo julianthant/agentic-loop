@@ -123,7 +123,7 @@ class AutoSettleTest(IdleStopCase):
 
     def test_the_orchestrator_settles_one_decision_by_hand(self):
         lease = self.live(9)
-        self.add("hand-q", "question", lease)
+        self.add("hand-q", "stuck", lease)
         lines = []
         self.assertTrue(settle_by_hand(self.decisions, "hand-q", "operator handled it", lines.append))
         self.assertFalse(self.stored("hand-q"))

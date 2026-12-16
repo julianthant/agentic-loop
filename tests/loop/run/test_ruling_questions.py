@@ -1,3 +1,4 @@
+from fleet.loop.mail.settle import settle_by_hand
 from fleet.store import Decision, DecisionsStore
 
 from .ruling_case import SEAT, WAKE, RulingCase
@@ -278,11 +279,25 @@ class RulingQuestionsTest(RulingCase):
     def test_a_ruling_that_names_the_forwarded_message_answers_its_question(self):
         decisions = DecisionsStore(self.accounts.path)
         self.ask("msg_1", reply=False)
-        decisions.add(Decision("msg_1", "question", SEAT["dispatch"], "#1: Merge?", "Merge?", self.clock.now, "msg_fwd",
-                               "The operator will rule on the issue."))
+        decisions.add(Decision("msg_1", "question", SEAT["dispatch"], "#1: Merge?", "Merge?", self.clock.now, "msg_fwd"))
+        with self.assertRaisesRegex(ValueError, "mail session"):
+            settle_by_hand(decisions, "msg_1", "deferred", self.logs.append)
+        self.assertTrue(decisions.record_answer("msg_fwd", "The operator will rule on the issue."))
+        orca = self.orcas["mac"]
+        orca.fail_next("reply")
+        self.check()
+        with self.store() as store:
+            self.assertEqual(store.question_ids(self.leases()[0]), (set(), {"msg_1"}))
+        with self.assertRaisesRegex(ValueError, "mail session"):
+            settle_by_hand(decisions, "msg_1", "retry", self.logs.append)
         self.restart_loop()
         self.check()
         self.assertEqual(decisions.list_decisions(), [])
         self.rule("Ruling: proceed with msg_fwd.")
         self.park_idle()
         self.expect_wakes(1)
+
+        first, retry = [fields for name, fields in orca.calls if name == "reply"]
+        self.assertEqual(first, retry)
+        self.assertEqual(retry["message_id"], "msg_1")
+        self.assertTrue(retry["body"].endswith("The operator will rule on the issue."))

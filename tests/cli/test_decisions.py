@@ -1,13 +1,17 @@
 import json
+from threading import Thread
+from urllib.request import urlopen
 
-from fleet.store import Decision, DecisionsStore
-from tests.cli.controls_support import ControlsCase
+from fleet.store import Decision, DecisionsStore, open_project
+from fleet.tracking.api import Project, Tracking, make_server
+from tests.cli.controls_support import REPO, ControlsCase
+from tests.tracking.api.fakes import FakePoller
 
 
 class DecisionsSettleTest(ControlsCase):
     def test_settle_removes_the_decision_and_prints_its_reason(self):
         store = DecisionsStore(self.accounts.path)
-        store.add(Decision("msg_q1", "question", "ctx_gone", "Which base?", "Which base?", 100))
+        store.add(Decision("msg_q1", "stuck", REPO, "Which base?", "Which base?", 100))
         code, out, error = self.fleet("decisions", "settle", "msg_q1", "--reason", "the ticket landed")
         self.assertEqual((code, error), (0, ""))
         result = json.loads(out)
@@ -20,3 +24,53 @@ class DecisionsSettleTest(ControlsCase):
         self.assertEqual(code, 1)
         self.assertIn("no decision msg_none", error)
         self.assertEqual(out, "")
+
+    def refuse(self, message):
+        code, out, error = self.fleet("decisions", "settle", message, "--reason", "ruled on the issue")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("mail session", error)
+        self.assertIn(message, error)
+
+    def test_refusal_keeps_the_linked_question_actionable_and_its_reply_intact(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        sender = lease.session.dispatch
+        tracking = Tracking({REPO: Project(self.database)}, FakePoller(), accounts_database=self.accounts.path)
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        def attention():
+            with urlopen(f"http://127.0.0.1:{server.server_port}/api/issues?repo={REPO}&number=7", timeout=5) as response:
+                return json.load(response)["data"]["attention"]
+
+        mail = tracking.decisions
+        with open_project(self.database) as store:
+            for name in ("first", "second"):
+                store.open_question(name, sender)
+                mail.add(Decision(name, "question", sender, "Question", name + "?", 1, "forward-" + name))
+            store.settle_hold(7, store.begin_link(7, "first"), True)
+            before = attention()
+            self.assertEqual(before["decisions"], [{"id": "first", "text": "first?"}])
+            reply = {"id": "reply", "thread_id": "forward-first", "body": "Defer"}
+            mail.journal(mail.read_request("read"), [reply])
+            self.refuse("first")
+            self.assertEqual(mail.journaled(), [reply])
+            self.assertEqual(attention(), before)
+            self.assertTrue(mail.receive("reply", thread="forward-first", answer="Defer"))
+            self.refuse("first")
+            self.assertEqual(attention()["delivery"], "relay")
+            self.assertEqual(store.question_ids(lease), (set(), {"first", "second"}))
+            self.assertEqual(store.question_holds(), {7: "coder"})
+            self.assertEqual([(d.message_id, d.answer) for d in mail.list_decisions()],
+                             [("first", "Defer"), ("second", None)])
+
+    def test_without_a_known_owner_even_an_unforwarded_request_is_protected(self):
+        mail = DecisionsStore(self.accounts.path)
+        for kind in ("question", "stop"):
+            message = Decision(kind, kind, "former-worker", "Question", "Proceed?", 1)
+            mail.add(message)
+            self.refuse(kind)
+            self.assertIn(message, mail.list_decisions())

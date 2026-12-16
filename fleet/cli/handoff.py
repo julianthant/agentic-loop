@@ -9,6 +9,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
+from fleet.loop.issue import decision_issue
 from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
@@ -63,7 +64,7 @@ def run(args, c):
 def ticket(c, number, role, dispatch, handoff):
     _, info = find_ticket(c, number)
     if role == "coder" and is_investigation(info.body):
-        _, info = read_ticket(c.tracking.fresh_issue(c.project.repository, number), c.machine["tiers"])
+        _, info = read_ticket(decision_issue(c.tracking, c.project.repository, number), c.machine["tiers"])
     lock = replacement_lock(c.project.database, number, role) if role == "coder" else nullcontext()
     with lock:
         return transfer(c, info, number, role, dispatch, handoff)

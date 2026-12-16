@@ -47,7 +47,7 @@ def run(args):
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
     try:
-        request = _findings_request(args) if args.findings else None
+        request = _findings_request(args) if getattr(args, "findings", False) else None
         wait = _local(db, args, role, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
     except TrackingError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
@@ -55,7 +55,8 @@ def run(args):
     if not wait.open():
         return 1
     try:
-        receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"), request)
+        receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"),
+                                      **({"request": request} if request else {}))
     except (OrcaError, TimeoutError) as error:
         if request and isinstance(error, OrcaError) and error.code == "request_mismatch":
             wait.close(None)

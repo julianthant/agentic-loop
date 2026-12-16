@@ -59,9 +59,12 @@ def migrate_wakes(db):
 class AnswerPrompts:
     def attention_holds(self):
         return [dict(row) for row in self._connection.execute("""
-            SELECT h.*, c.id IS NOT NULL AS closed, l.dispatch IS NOT NULL AS current_owner
-            FROM hold_owners h LEFT JOIN closed_questions c ON c.id = h.question
-            LEFT JOIN leases l USING (issue, role, dispatch)
+            WITH pending AS (SELECT DISTINCT issue FROM hold_operations)
+            SELECT COALESCE(h.issue, p.issue) AS issue, h.kind, h.op, h.question, c.id IS NOT NULL AS closed,
+                   l.dispatch IS NOT NULL AS current_owner, p.issue IS NOT NULL AS unsettled
+            FROM hold_owners h FULL JOIN pending p USING (issue)
+            LEFT JOIN closed_questions c ON c.id = h.question
+            LEFT JOIN leases l ON l.issue = h.issue AND l.role = h.role AND l.dispatch = h.dispatch
         """)]
 
     def note_step(self, issue, role, dispatch, terminal, text):

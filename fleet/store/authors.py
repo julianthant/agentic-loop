@@ -20,6 +20,9 @@ AUTHORS_SCHEMA = (
     "DROP TABLE IF EXISTS review_authors",
     """CREATE TABLE IF NOT EXISTS head_authors (
         issue INTEGER NOT NULL, "commit" TEXT NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, "commit"))""",
+    """CREATE TABLE IF NOT EXISTS base_recoveries (
+        issue INTEGER NOT NULL, dispatch TEXT NOT NULL, base TEXT NOT NULL, "commit" TEXT NOT NULL,
+        proof TEXT NOT NULL, evidence TEXT NOT NULL, recovered_at REAL NOT NULL, PRIMARY KEY (issue, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS release_head_authors AFTER DELETE ON leases WHEN OLD.role = 'reviewer'
     BEGIN DELETE FROM head_authors WHERE issue = OLD.issue; END""",
 )
@@ -46,7 +49,7 @@ def legacy_coder_models(routes, session_route):
     return route_models((routes or [session_route])[-1])
 
 
-def head_author(sessions, contains):
+def head_session(sessions, contains):
     sessions = list(sessions or ())
     if not sessions or not all(entry.get("base") for entry in sessions):
         return None
@@ -54,7 +57,34 @@ def head_author(sessions, contains):
     lacking = inside.index(True) if True in inside else len(inside)
     if None in inside or lacking == 0 or any(not result for result in inside[lacking:]):
         return None
-    return sessions[lacking - 1]["route"]
+    return lacking - 1
+
+
+def head_author(sessions, contains):
+    sessions = list(sessions or ())
+    author = head_session(sessions, contains)
+    return None if author is None else sessions[author]["route"]
+
+
+def history_gap(sessions, contains):
+    sessions = list(sessions or ())
+    if not sessions:
+        return "no coder session is recorded"
+    total = len(sessions)
+    if missing := [str(number) for number, entry in enumerate(sessions, 1) if not entry.get("base")]:
+        few = len(missing) == 1
+        return (f"coder session{'' if few else 's'} {', '.join(missing)} of {total} "
+                f"{'has' if few else 'have'} no recorded starting commit")
+    inside = [contains(entry["base"]) for entry in sessions]
+    if None in inside:
+        return f"Git cannot compare the starting commit of coder session {inside.index(None) + 1} of {total}"
+    if inside[0]:
+        return f"coder session 1 of {total} already started from this commit"
+    lacking = inside.index(True) if True in inside else total
+    if False in inside[lacking:]:
+        return (f"coder session {inside.index(False, lacking) + 1} of {total} started without a commit that an "
+                "earlier session already had")
+    return None
 
 
 def coder_sessions(store, issue):

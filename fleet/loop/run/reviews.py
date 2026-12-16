@@ -12,8 +12,8 @@ from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, qui
                                     worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.log import safe_job_message
-from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, has_verdict, release, same_seat, settle,
-                                           skipped_review, stop_reviewer, stop_start)
+from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, exhausted, give_up, has_verdict, release,
+                                           same_seat, settle, skipped_review, stop_reviewer, stop_start)
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.launch import launched
@@ -78,6 +78,8 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         return blocked
     if state.state == "reviewing" and (held := recover_review(loop, project, state, occupant)) != CLEAR:
         return held
+    if dead and exhausted(dead):
+        return give_up(project, state, dead)
     return launch_review(loop, project, seat, state, dead, occupant, recovering=recovering)
 
 

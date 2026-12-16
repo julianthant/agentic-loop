@@ -164,12 +164,9 @@ publishes it and retires the reviewer.
 
 ### Review attempts
 
-The loop claims a review after discovery. Before reserving the start, it checks
-the same round and request and any outgoing reviewer, then marks the attempt
-as starting. The store checks lease ownership at that point and again at bind.
-A refused start releases its claim. An uncertain start retries the same request
-to recover the worker Orca already started. Coder-started `fleet review` uses
-the coder's active lease and its existing review workflow.
+The loop claims a review after discovery. Before reserving the start, it checks the same round and request and any outgoing reviewer, then marks the attempt as starting. The store checks lease ownership at that point and again at bind. A refused start releases its claim. An uncertain start retries the same request to recover the worker Orca already started. Coder-started `fleet review` uses the coder's active lease and its existing review workflow.
+
+After three reviewers for one head exit without a verdict, the loop releases the proven-dead lease and holds the round on the decision list instead of starting another. An unproven exit keeps the lease. `fleet release` also removes the ticket's loop review attempt. While that attempt's start has no proven outcome, the release refuses to finish. The loop settles the start, and rerunning the same release request finishes it.
 
 ### Verdicts
 

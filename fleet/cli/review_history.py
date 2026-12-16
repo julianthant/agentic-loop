@@ -236,6 +236,8 @@ def check_custody(history, launches, names):
         if launch.start.get("prepare_base") is not False:
             raise Unproven(f"{name} has an unfinished launch record")
     for launch, entry, name in zip(launches, history.sessions, names):
+        if history.starts.get(entry["dispatch"]) != (entry["route"], entry["started_at"]):
+            raise Unproven(f"{name} has conflicting start records")
         if launch.first_exit < entry["started_at"]:
             raise Unproven(f"{name} ended before it started")
     recorded = [{launch.execution_host, launch.start.get("execution_host")} - {None}
@@ -247,7 +249,7 @@ def check_custody(history, launches, names):
 
 def check_authorship(sessions, launches, author, logs, commit, contains):
     histories = [[(move.old, move.new, move.at) for move in log
-                  if move.old not in (ZERO, move.new) and move.at >= floor(sessions[0]["started_at"])]
+                  if move.old not in (ZERO, move.new) and move.at >= floor(launches[0].reserved_at)]
                  for log in logs.values()]
     if histories[0] != histories[1]:
         raise Unproven("the worktree and branch histories disagree")

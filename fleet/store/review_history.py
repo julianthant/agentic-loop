@@ -60,6 +60,7 @@ class History:
     shared: bool
     unresolved: bool
     unlinked: bool
+    starts: dict[str, tuple[str, float]]
 
 
 @dataclass(frozen=True)
@@ -103,12 +104,15 @@ def read_history(accounts, project, database, repo, issue):
     confirmed = [*_rows(project, PROJECT_EXITS, {"issue": issue}),
                  *_rows(accounts, "SELECT dispatch, exited_at FROM exited_dispatches")]
     launches = [_bounded(launch, confirmed) for launch in launches]
+    starts = {row["dispatch"]: (row["route"], row["started_at"]) for row in _rows(
+        project, "SELECT dispatch, route, started_at FROM outcome_sessions WHERE issue = ?", (issue,))}
     return History(
         tuple(_rows(project, "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY rowid",
                     (issue,))),
         state, bool(_rows(project, "SELECT 1 FROM leases WHERE issue = ?", (issue,))),
         bool(_rows(project, CONTROLS, {"issue": issue})), tuple(launches), shared,
-        _unresolved(custody, elsewhere, exits, watches), bool(recorded - custody.keys() - elsewhere.keys()))
+        _unresolved(custody, elsewhere, exits, watches), bool(recorded - custody.keys() - elsewhere.keys()),
+        starts)
 
 
 def _bounded(launch, confirmed):

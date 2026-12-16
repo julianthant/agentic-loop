@@ -81,8 +81,10 @@ class AnswerPrompts:
         updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",
                                            (self._clock(), sender))
         if wake:
-            self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
-                SELECT issue, {PARK}, ? FROM leases WHERE {ASKER} AND role = 'coder' AND {IDLE}""",
+            self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source, state, active)
+                SELECT issue, {PARK}, ?, CASE WHEN {IDLE} THEN 'pending' ELSE 'sent' END, {IDLE}
+                FROM leases WHERE {ASKER} AND role = 'coder' AND
+                    ({IDLE} OR (json_extract(harness, '$.turn.phase') = 'generating' AND {PARK} != 'initial'))""",
                                      (f"question:{question}", sender))
         return updated.rowcount
 

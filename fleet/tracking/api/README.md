@@ -121,6 +121,11 @@ Issue lists, numbered reads and issue stream updates include `attention`. Read i
   for delivery (`saved`), or have a worker wake in progress (`pending`, `claimed`, `sent`).
   A failed wake returns to `pending`. A sent wake does not confirm that work resumed.
 
+An answer stays tied to the current step when the worker starts its next turn. A reply
+delivered during active work on a recorded step leaves an inactive receipt and schedules
+no prompt. Recording a new step ends that match even when the wording repeats. A linked
+question keeps its own identity across step changes.
+
 A backstop settlement matches the same round, dispatch, reason and step within the loop's
 settlement window. The display leaves the original card, labels, round and scheduling inputs intact.
 

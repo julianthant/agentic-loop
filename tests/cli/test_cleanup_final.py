@@ -225,7 +225,7 @@ class CleanupFinalEvidenceTest(ClosedCleanupCase):
         def read(project, orca, row):
             if row.identity == self.branch and "closed" in reads:
                 reads.append(row.identity)
-                if reads.count(self.branch) == 2:
+                if reads.count(self.branch) >= 2:
                     return None
             return local_head(project, orca, row)
 

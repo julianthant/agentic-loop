@@ -15,7 +15,7 @@ from fleet.loop.run.questions import cancel_replacement
 from fleet.orca import OrcaError
 from fleet.orca.harness import matches_worker, read_harness
 from fleet.orca.launch import launched
-from fleet.store import Decision, DecisionsStore, lease_activity, open_project, record_session_base, seats
+from fleet.store import Decision, DecisionsStore, lease_activity, open_project, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
 
@@ -163,7 +163,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             accounts.reservations(seats.predecessor, project.database, lease, request, now())
         with open_project(project.database, accounts=machine["accounts"]) as store:
             transferred = store.restart_session(lease, session, request=request, log=log,
-                                                publication=(values, bound_run),
+                                                publication=(values, bound_run, base),
                                                 managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         if not transferred:
             retire_orphan(orca, accounts, machine["accounts"], actions.worker_start_key(actions.worker_request(accounts, request)))
@@ -172,8 +172,6 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
         try:
             publish(orca, accounts, project.database, session, values, bound_run)
         finally:
-            with open_project(project.database, accounts=machine["accounts"]) as store:
-                record_session_base(store, lease.issue, session.dispatch, base)
             if old_orca is not None and old.dispatch != session.dispatch:
                 if not retire_predecessor(old_orca, accounts, machine["accounts"], project.database, lease, request):
                     cleanup_failed("predecessor exit could not be confirmed")
@@ -184,7 +182,6 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             key = predecessor_key(accounts, project.database, lease, request)
             if not proven_exit(old_orca, accounts, key, old):
                 raise held_predecessor(accounts, project.database, lease, request)
-        return old.host == seat.host
 
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,

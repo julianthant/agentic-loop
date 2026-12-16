@@ -69,7 +69,7 @@ class AnswerPrompts:
 
     def note_step(self, issue, role, dispatch, terminal, text):
         step = {"id": uuid4().hex, "text": text, "at": self._clock()}
-        waiting = text.replace("`", " ").strip().casefold().startswith("waiting on:")
+        waiting = (text or "").replace("`", " ").strip().casefold().startswith("waiting on:")
         with self._transaction():
             if role == "coder" and waiting and (asked := self.coder_questions(issue, dispatch, terminal)):
                 step["questions"] = asked

@@ -138,7 +138,7 @@ class LandingCycleTest(LandingCycleCase):
         self.assertIsNone(self.cycle())
         self.assertEqual(self.mode()["mode"], "serial")
         with patch("fleet.loop.run.landing.advance") as advance:
-            landing_cycle.advance(self.loop, self.project, self.ticket())
+            landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
         self.assertIsNone(advance.call_args.args[1].landing)
 
     def test_green_multi_member_batch_lands_once_across_a_lost_push_reply_and_restarts(self):
@@ -235,7 +235,7 @@ class LandingCycleTest(LandingCycleCase):
 
 class BatchPrepareTest(LandingCycleCase):
     def prepare(self):
-        landing_cycle.advance(self.loop, self.project, self.ticket())
+        landing_cycle.advance(self.loop, self.project, self.mode(), self.ticket())
 
     def test_first_push_round_gets_an_owned_draft_with_matching_metadata(self):
         self.activate()
@@ -266,4 +266,4 @@ class BatchPrepareTest(LandingCycleCase):
             self.prepare()
             prepare.assert_not_called()
             waiting = replace(self.ticket(), issue=9)
-            self.assertFalse(self.store.blocks_landing(waiting, self.mode()))
+            self.assertFalse(self.store.blocks_landing(waiting, replace(self.project, landing=self.mode())))

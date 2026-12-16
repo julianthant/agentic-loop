@@ -1,12 +1,16 @@
 import json
+from contextlib import redirect_stderr
 from hashlib import sha256
+from io import StringIO
 from shutil import copytree, ignore_patterns
+from threading import Thread
 from time import time
 from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.cli.loop import projects_at
 from fleet.config import ConfigError
+from fleet.loop.run.landing_switch import owners_lock
 from fleet.store import open_project
 from tests.cli.controls_support import REPO, ControlsCase
 from tests.config import write_workflows
@@ -72,6 +76,45 @@ class LandingSwitchTest(ControlsCase):
                 self.assertIn("only project", error)
         self.own(self.database)
         self.assertEqual(self.fleet("landing", "switch", "batch")[0], 0)
+
+    def test_a_switch_between_startup_validation_and_publication_stops_the_new_loop(self):
+        self.pause()
+        write_workflows(self.root, "batch.yml")
+        path = self.root / "fleet.toml"
+        other = self.root.parent / "other"
+        copytree(self.root, other, ignore=ignore_patterns("roadmap"))
+        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        codes = []
+
+        def bind(*_):
+            path.write_text(KEYS + path.read_text(encoding="utf-8"), encoding="utf-8")
+            codes.append(self.fleet("landing", "switch", "batch")[0])
+            return "run_fleet"
+
+        with (patch.dict("os.environ", {"ORCA_TERMINAL_HANDLE": "pane"}), patch("fleet.cli.loop.Orca"),
+              patch("fleet.cli.loop.bind", side_effect=bind), patch("fleet.cli.loop.Loop") as loop,
+              redirect_stderr(StringIO()) as error):
+            self.assertEqual(main(["loop", str(self.root), str(other)]), 1)
+        loop.assert_not_called()
+        self.assertEqual((codes, self.mode()["mode"]), ([0], "batch"))
+        self.assertIn("more than one project", error.getvalue())
+        owned = self.accounts.check_state("loop_projects")["result"]["projects"]
+        self.assertEqual(owned, [[REPO, str(self.database.resolve())]])
+
+    def test_a_switch_waits_for_a_loop_that_is_publishing_its_projects(self):
+        self.pause()
+        write_workflows(self.root, "batch.yml")
+        path = self.root / "fleet.toml"
+        path.write_text(KEYS + path.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.fleet("landing", "drain")[0], 0)
+        waiting = Thread(target=self.fleet, args=("landing", "switch", "batch"))
+        with owners_lock():
+            waiting.start()
+            waiting.join(0.5)
+            self.assertTrue(waiting.is_alive())
+            self.own(self.database, self.root.parent / "other" / "project.sqlite3")
+        waiting.join(10)
+        self.assertEqual(self.mode()["mode"], "serial")
 
     def test_restart_refuses_two_serial_roots_once_either_saved_a_cutover(self):
         other = self.root.parent / "other"

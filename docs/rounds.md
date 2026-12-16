@@ -2,10 +2,8 @@
 
 For projects whose task CI runs on pull requests, open a draft PR without closing keywords before handing off.
 Save the PR description as `roadmap/tickets/<n>/pr-body.md`.
-After pushing the task branch, record the full commit SHA and next step in
-`roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
-ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
-it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+After pushing, record the full SHA and next step in `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the ticket worktree.
+Fleet checks that the note names the SHA and GitHub shows it at the ticket branch tip, then releases the coder lease and parks the terminal.
 
 When the ticket's `Owned paths:` line is a comma-separated list of pathspecs (each may sit in
 backticks; `none` owns nothing), `fleet done --pushed` fetches the base branch and lists the paths
@@ -22,17 +20,16 @@ comment can add a name the same way. `fleet done --pushed` reads the issue fresh
 name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
 or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
 Landing-gate proof is not an evidence item; the landing round clears it. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
-A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
-the same completion leaves the round as it is.
+A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating the same completion leaves the round unchanged.
 
-Fresh starts and handoffs require a verified destination HEAD. Fleet confirms the previous coder stopped on its own host before a handoff, saves HEAD before launch and records it with the lease. If verification fails, check the destination checkout and retry. Replays reuse the saved commit, and parked coders keep their original base.
-On red CI, a FIX verdict or a landing retry, the loop restores the parked
-coder's lease and mails it the progress and current findings. The same terminal
-can resume while it is live, inside its agent's parking window, below the
-350,000-token handoff threshold and eligible for a seat on its original account.
-Otherwise the loop closes the terminal before starting a fresh coder. The loop
-records how long the coder was parked at wake or cold start, and closes parked
-terminals when their window expires or their ticket closes or lands.
+Fresh starts and handoffs require a verified destination HEAD. For a handoff, Fleet first confirms the previous coder stopped on its own host.
+Fleet saves HEAD before launch and records it with the lease. If verification fails, check the destination checkout and retry.
+Replays reuse the saved commit, and parked coders keep their original base.
+
+On red CI, a FIX verdict or a landing retry, the loop restores the parked coder's lease and mails it the progress and current findings.
+The terminal can resume while live, within its agent's parking window, below the 350,000-token handoff threshold and eligible for a seat on its original account.
+Otherwise the loop closes the terminal before starting a fresh coder. It records the time parked at wake or cold start.
+The loop closes parked terminals when their window expires or their ticket closes or lands.
 
 Set a window in minutes with `[loop.park_minutes]` in the machine config.
 Claude defaults to 55 minutes, Codex to 1,380 minutes, and other agents to zero.
@@ -89,15 +86,16 @@ pending CI or landing wait, or planned action. Moving or leasing the round clear
 
 In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
-Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
-only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
-SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
-Without this digest tracking refuses operator writes. Keep the usual API token and use an encrypted connection off host.
+An Orca launch identifies the host context. It proves neither worker assignment nor operator authority. A title or claimed role grants no access.
+Run `redirect-wait`, `force-land`, `batch add-pr`, `landing drain` and `landing switch` in a private operator shell outside Orca.
+Fleet refuses these commands before relay on any worker role, issue or dispatch marker or an Orca launch. Coders and reviewers can still read `landing status`.
 
-From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
-outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
-Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time.
-`GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
+Set `FLEET_OPERATOR_TOKEN` only in the operator's private shell, never in a shared profile. Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`.
+If operator authentication is unconfigured, give `fleet serve` or `fleet install` only the token's lowercase SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
+Without this digest tracking refuses operator writes. For a missing, shared or invalid token, check the private shell. Keep the usual API token and use an encrypted connection off host.
+
+From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"` outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
+Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time. `GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
 At the budget, Fleet raises a decision and keeps the hold. Run `fleet custody release <resource> --operator` to grant the next waiter.
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.

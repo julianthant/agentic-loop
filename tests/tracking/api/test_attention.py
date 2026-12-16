@@ -163,9 +163,9 @@ class AttentionTest(TestCase):
         self.own_question("msg_1")
         self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
         self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
-        self.assertEqual(self.attention()["state"], "operator")
+        self.assertEqual(self.attention()["decisions"], [
+            {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_1)"}])
         [lease] = self.store.list_leases()
-        self.assertEqual([name for name, _ in lease.harness["step"]["questions"]], ["msg_1"])
         with self.store.question_admission():
             self.store.queue_ruling(lease, 123, ["msg_1"])
         self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": "pending"})
@@ -173,9 +173,8 @@ class AttentionTest(TestCase):
         self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
         self.own_question("msg_2")
         self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
-        [lease] = self.store.list_leases()
-        self.assertEqual([name for name, _ in lease.harness["step"]["questions"]], ["msg_2"])
-        self.assertEqual(self.attention()["state"], "operator")
+        self.assertEqual(self.attention()["decisions"], [
+            {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_2)"}])
 
     def test_repeated_step_for_the_same_answer_does_not_hide_a_new_question(self):
         self.card["stage"]["name"] = "Waiting"

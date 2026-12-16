@@ -4,7 +4,7 @@ from functools import partial
 from unittest.mock import patch
 
 from fleet.loop.run import Loop, backstop, tells
-from fleet.store import open_project
+from fleet.store import Decision, DecisionsStore, open_project
 
 from .parked import ParkedCase
 from .support import MACHINE, quiet_pull, row
@@ -39,13 +39,13 @@ class EarlyRulingsTest(ParkedCase):
         if reply:
             self.reply(question)
 
-    def reply(self, question):
-        self.clock.now += 2
+    def reply(self, question, after=2):
+        self.clock.now += after
         with self.store() as store:
             self.assertEqual(store.question_delivered(question, SEAT["dispatch"]), 1)
 
-    def rule(self, body="Ruling: proceed.", author="OWNER"):
-        self.clock.now += 2
+    def rule(self, body="Ruling: proceed with msg_1.", author="OWNER", after=2):
+        self.clock.now += after
         self.ruling(author, self.clock.now, number=1)
         self.tracking.rows[0]["comments"][-1]["body"] = body
 
@@ -124,7 +124,7 @@ class EarlyRulingsTest(ParkedCase):
         self.expect_wakes(1)
         self.event("prompt")
         self.ask("msg_2")
-        self.rule()
+        self.rule("Ruling: proceed with msg_2.")
         self.park_idle()
         self.expect_wakes(2)
 
@@ -144,47 +144,79 @@ class EarlyRulingsTest(ParkedCase):
         self.expect_wakes(1)
 
     def test_unrelated_and_untrusted_rulings_before_the_wait_are_ignored(self):
-        self.rule()
         self.ask("msg_1")
         self.rule(author="NONE")
-        self.rule("Ruling: msg_9 may proceed.")
-        self.rule("Ruling: continue.\nResets: FIX count")
-        self.rule("Proceed.")
+        self.rule("Ruling: keep the scope to the loop.")
+        self.rule("Ruling: msg_9 and msg_10 may proceed.")
+        self.rule("Proceed with msg_1.")
         self.park_idle()
         self.expect_wakes(0)
-        self.rule()
+        self.rule("Ruling: proceed.")
         self.expect_wakes(1)
 
-    def test_an_early_ruling_that_fits_two_questions_waits_for_one_that_names_its_question(self):
+    def test_an_unnamed_ruling_never_becomes_an_answer_after_the_other_question_settles(self):
         self.ask("msg_1")
         self.ask("msg_2")
-        self.rule()
+        self.rule("Ruling: proceed.")
         self.park_idle()
         self.expect_wakes(0)
         self.event("prompt")
         self.rule("Ruling: proceed with `msg_2`.")
         self.park_idle()
         self.expect_wakes(1)
+        self.event("prompt")
+        self.park_idle()
+        self.restart_loop()
+        self.expect_wakes(1)
 
-    def test_a_ruling_before_the_second_question_belongs_to_the_first(self):
-        self.ask("msg_1")
-        self.rule()
-        self.ask("msg_2")
+    def test_a_ruling_that_names_the_forwarded_message_answers_its_question(self):
+        decisions = DecisionsStore(self.accounts.path)
+        self.ask("msg_1", reply=False)
+        decisions.add(Decision("msg_1", "question", SEAT["dispatch"], "#1: Merge?", "Merge?", self.clock.now, "msg_fwd"))
+        self.check()
+        decisions.resolve("msg_1")
+        self.reply("msg_1")
+        self.rule("Ruling: proceed with msg_fwd.")
         self.park_idle()
         self.expect_wakes(1)
 
-    def test_a_replacement_does_not_match_its_wait_to_the_old_workers_question(self):
+    def test_a_ruling_in_the_same_second_as_the_reply_prompt_does_not_wake_again_on_a_repark(self):
+        self.clock.now = float(int(self.clock.now) + 1)
+        self.park()
+        self.ask("msg_1", reply=False)
+        self.event("stop")
+        self.rule(after=2.2)
+        self.reply("msg_1", after=0.3)
+        self.expect_wakes(1)
+        self.event("prompt")
+        self.park_idle()
+        self.expect_wakes(1)
+
+    def test_a_replacement_that_inherits_the_wait_does_not_inherit_the_early_ruling(self):
         self.ask("msg_1")
         self.rule()
+        self.park()
+        seat = self.replace_worker()
+        self.assertEqual(self.leases()[0].harness["step"]["text"], "Waiting on: operator")
+        self.event("stop", **seat)
+        self.expect_wakes(0)
+        self.rule("Ruling: proceed.")
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_2")])
+
+    def replace_worker(self):
         [lease] = self.leases()
         seat = {"dispatch": "ctx_new_1", "terminal": "term_old_2"}
         self.orcas["mac"].lease_terminals[seat["dispatch"]] = seat["terminal"]
         with self.store() as store:
             self.assertTrue(store.restart_session(lease, replace(lease.session, **seat)))
+        return seat
+
+    def test_a_replacement_does_not_match_its_wait_to_the_old_workers_question(self):
+        self.ask("msg_1")
+        self.rule()
+        seat = self.replace_worker()
         self.park(**seat)
         self.event("stop", **seat)
         self.expect_wakes(0)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_new_1")
-        self.rule()
-        self.check_repeatedly()
-        self.assertEqual(self.wakes(), [("send_text", "term_old_2")])

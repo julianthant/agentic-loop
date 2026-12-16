@@ -16,6 +16,7 @@ from fleet.store.answer_prompts import settled_waits
 class Questions:
     hold: dict = field(default_factory=dict)
     open: dict = field(default_factory=dict)
+    asked: list = field(default_factory=list)
     answered: set = field(default_factory=set)
     delivery: str | None = None
     unknown: bool = False
@@ -39,6 +40,8 @@ def question_sample(store, leases, decisions, now):
             item.answered.add(owner["question"])
     for lease in leases:
         item = by_issue[lease.issue]
+        if lease.role == "coder":
+            item.asked = [question["id"] for question in store.coder_questions(lease)]
         saved, asked = store.question_ids(lease)
         item.answered.update(saved)
         if saved:
@@ -99,7 +102,8 @@ def operator_decisions(row, item, reasons):
         redirected = (row.get("round") or {}).get("waits_on") and not row["leases"]
         for reason in (reasons[:1] if redirected else reasons):
             if PERSON_STEP.match(reason) and not re.match(r"Waiting on:\s*orchestrator\b", reason, re.I):
-                decisions.append({"id": f"wait:{reason}", "text": reason})
+                asked = f" (asked in {', '.join(item.asked)})" if item.asked else ""
+                decisions.append({"id": f"wait:{reason}", "text": reason + asked})
                 break
     return decisions
 

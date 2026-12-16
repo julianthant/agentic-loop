@@ -24,7 +24,7 @@ QUESTIONS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS retired_questions (id TEXT PRIMARY KEY)",
     """CREATE TABLE IF NOT EXISTS coder_questions (id TEXT PRIMARY KEY, issue INTEGER NOT NULL, dispatch TEXT NOT NULL,
-        terminal TEXT NOT NULL, asked_at REAL NOT NULL, ruling TEXT)""",
+        terminal TEXT NOT NULL, asked_at REAL NOT NULL, forward_id TEXT, ruling TEXT)""",
     """CREATE TRIGGER IF NOT EXISTS release_coder_questions AFTER DELETE ON leases WHEN OLD.role = 'coder'
     BEGIN DELETE FROM coder_questions WHERE issue = OLD.issue; END""",
     "CREATE TABLE IF NOT EXISTS question_deliveries (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)",

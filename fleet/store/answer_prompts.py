@@ -71,8 +71,6 @@ class AnswerPrompts:
         step = {"id": uuid4().hex, "text": text, "at": self._clock()}
         waiting = (text or "").replace("`", " ").strip().casefold().startswith("waiting on:")
         with self._transaction():
-            if role == "coder" and waiting and (asked := self.coder_questions(issue, dispatch, terminal)):
-                step["questions"] = asked
             written = self._connection.execute(
                 """UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.step', json(?))
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?""",
@@ -84,7 +82,7 @@ class AnswerPrompts:
                         AND id IN (SELECT id FROM closed_questions)""", (issue, dispatch, terminal))
 
     def track_question(self, question, issue, dispatch, terminal):
-        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL)",
+        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)",
                                  (question, issue, dispatch, terminal, self._clock()))
 
     def settle_sent_question(self, question, sent):
@@ -93,10 +91,19 @@ class AnswerPrompts:
         else:
             self._connection.execute("DELETE FROM coder_questions WHERE id = ?", (question,))
 
-    def coder_questions(self, issue, dispatch, terminal):
-        return [list(row) for row in self._connection.execute(
-            """SELECT id, asked_at FROM coder_questions WHERE issue = ? AND dispatch = ? AND terminal = ?
-               AND id NOT LIKE ? ORDER BY asked_at, id""", (issue, dispatch, terminal, PROVISIONAL))]
+    def coder_questions(self, lease):
+        return [dict(row) for row in self._connection.execute(
+            """SELECT id, forward_id, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
+                   WHERE w.issue = q.issue AND w.source = 'question:' || q.id), 0) AS prompted_at
+               FROM coder_questions q WHERE issue = ? AND dispatch = ? AND terminal = ? AND id NOT LIKE ?
+               ORDER BY asked_at, id""",
+            (lease.issue, lease.session.dispatch, lease.session.terminal, PROVISIONAL))]
+
+    def note_forwards(self, forwards):
+        known = {row["id"] for row in self._connection.execute("SELECT id FROM coder_questions WHERE forward_id IS NULL")}
+        if fresh := [(forwards[question], question) for question in known & forwards.keys()]:
+            with self._transaction():
+                self._connection.executemany("UPDATE coder_questions SET forward_id = ? WHERE id = ?", fresh)
 
     def note_answer(self, sender, question, *, wake=True):
         updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",
@@ -118,11 +125,6 @@ class AnswerPrompts:
             f"""SELECT source FROM answer_wakes w JOIN leases ON leases.role = 'coder' AND leases.issue = w.issue
                 WHERE leases.issue = ? AND source LIKE 'ruling:%' AND (w.park = {PARK} OR w.state = 'sent')""",
             (lease.issue,))}
-
-    def prompted_questions(self, lease):
-        return {row["source"].removeprefix("question:"): row["at"] for row in self._connection.execute(
-            """SELECT source, MAX(sent_at) AS at FROM answer_wakes WHERE issue = ? AND source LIKE 'question:%'
-               AND sent_at IS NOT NULL GROUP BY source""", (lease.issue,))}
 
     def queue_ruling(self, lease, ruling, questions=()):
         source = f"ruling:{json.dumps(ruling)}"

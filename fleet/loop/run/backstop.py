@@ -22,7 +22,7 @@ from fleet.store import Decision, DecisionsStore, StoreError, open_project
 STUCK_SECONDS = 3 * 3600
 SETTLED_WAIT_SECONDS = 7 * 24 * 3600
 FIX_LIMIT = 3
-QUESTION_ID = re.compile(r"\bmsg_\w+")
+WORDS = re.compile(r"[\w-]+")
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
@@ -71,7 +71,10 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
                     lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window,
                                     partial(_prompt_later, jobs, admit, tracking),
                                     partial(_wake_later, jobs, admit, tracking, fresh_blocker), snapshots))
+    forwards = {row.message_id: row.forward_id for row in DecisionsStore(accounts.path).list_decisions()
+                if row.kind == "question" and row.forward_id}
     with open_project(project.database) as store:
+        store.note_forwards(forwards)
         if orcas:
             _publish_waits(project, tracking, jobs, tickets, leases, orcas, store.ticket_rounds(project.repository),
                            snapshots, fresh_blocker, accounts)
@@ -180,9 +183,7 @@ def _wait_state(previous, issue, round_state, lease, now):
     if PERSON_STEP.match(reason):
         step = (lease.harness or {}).get("step") or {}
         since = round_state.updated_at if blocked else step.get("at", lease.tier_started_at or lease.started_at)
-        wait = {"reason": reason, "owner": owner, "park": lease.park_id, "since": since}
-        asked = None if blocked else step.get("questions")
-        return wait | {"questions": asked} if asked else wait
+        return {"reason": reason, "owner": owner, "park": lease.park_id, "since": since}
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
         return saved
     turn = (lease.harness or {}).get("turn") or {}
@@ -195,29 +196,22 @@ def _reason(text):
 
 
 def _seen_answers(store, lease):
-    return store.ruling_ids(lease), store.prompted_questions(lease)
+    return store.ruling_ids(lease), store.coder_questions(lease)
 
 
-def _answered_questions(body, at, questions):
-    asked = [question for question, asked_at in questions if floor(asked_at) <= at]
-    if named := QUESTION_ID.findall(body):
-        return [question for question in asked if question in named]
-    return asked if len(asked) == 1 else []
-
-
-def _early_answer(wait, body, at, prompted):
-    if body.splitlines()[1:2] and body.splitlines()[1].startswith("Resets:"):
-        return False
-    return any(floor(prompted.get(question, 0)) <= at
-               for question in _answered_questions(body, at, wait.get("questions", [])))
+def _named_questions(body, questions):
+    words = set(WORDS.findall(body))
+    return [question for question in questions if words & {question["id"], question["forward_id"]}]
 
 
 def _pending_rulings(wait, comments, seen):
     start = floor(wait["since"])
-    recorded, prompted = seen
+    recorded, questions = seen
     return sorted((at, row["id"], row["body"]) for row in comments
                   if row["body"].startswith("Ruling:") and row.get("id") is not None and row["id"] not in recorded
-                  and ((at := timestamp(row.get("created_at"))) >= start or _early_answer(wait, row["body"], at, prompted)))
+                  and ((at := timestamp(row.get("created_at"))) >= start
+                       or any(floor(at) > floor(question["prompted_at"])
+                              for question in _named_questions(row["body"], questions))))
 
 
 def _wake_candidate(wait, repo, snapshots, comments, lease, seen):
@@ -255,10 +249,9 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             step = (current.harness or {}).get("step")
             if step and _reason(step["text"]) != wait["reason"]:
                 return
-            asked = store.coder_questions(issue, lease.session.dispatch, lease.session.terminal)
-            for at, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []),
-                                                     _seen_answers(store, current)):
-                store.queue_ruling(current, ruling, _answered_questions(body, at, asked))
+            seen = _seen_answers(store, current)
+            for _, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []), seen):
+                store.queue_ruling(current, ruling, [question["id"] for question in _named_questions(body, seen[1])])
             return
     if not refs or ticket.open_blockers:
         return

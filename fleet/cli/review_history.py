@@ -21,10 +21,9 @@ from fleet.loop.run.board import IN_FLIGHT
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.log import failure_message
 from fleet.loop.run.settlement import fresh_head
-from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
 from fleet.store.authors import COMMIT, head_session, history_gap
-from fleet.store.review_history import Proof, Unproven, inspect_history, recover_bases
+from fleet.store.review_history import Proof, Unproven, inspect_history, recover_bases, unmigrated_project
 
 ZERO = "0" * 40
 
@@ -88,7 +87,7 @@ def run_inspect(args, controls):
 
 def run_repair(args, controls):
     project = controls.project
-    with open_project(project.database) as store:
+    with unmigrated_project(project.database) as store:
         require_operator(store)
         try:
             with (replacement_lock(project.database, args.issue, "coder", blocking=False),

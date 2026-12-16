@@ -1,13 +1,15 @@
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import time
 
 from .authors import NOW, record_session_base
 from .columns import known
 from .database import connect
 from .errors import StoreError
+from .leases import ProjectStore
 from .ticket_row import TicketRound
 
 LAUNCHES = """SELECT request, slot, dispatch, host, terminal, worktree, pane, execution_host, agent, account, route, reserved_at, settled_at, uncertain, exited_at,
@@ -137,6 +139,18 @@ def inspect_history(accounts_path, database, repo, issue):
             return read_history(accounts, project, database, repo, issue)
     except sqlite3.Error as error:
         raise StoreError(f"review history is unreadable: {error}") from error
+
+
+@contextmanager
+def unmigrated_project(path):
+    if not Path(path).is_file():
+        raise StoreError("the project has no saved Fleet records")
+    try:
+        with closing(connect(path)) as connection:
+            connection.row_factory = sqlite3.Row
+            yield ProjectStore(connection, time)
+    except sqlite3.Error as error:
+        raise StoreError(f"Project database error: {error}") from error
 
 
 def _recovered(connection, issue, commit, digest):

@@ -77,6 +77,7 @@ class HandoffBaseTest(ControlsCase):
     def test_cross_host_write_failure_replays_only_the_reserved_destination_commit(self):
         self.add_remote_host()
         remote = self.orca_at(environment="Paired PC")
+        remote.terminal_replies = [(0, "")]
         remote.workers.append({"state": "stopped", "dispatchId": "ctx_prior", "terminal": "term_prior"})
         self.assertEqual(self.fleet("start", "7", "--host", "pc")[0], 0)
         [old] = self.leases()
@@ -99,6 +100,8 @@ class HandoffBaseTest(ControlsCase):
             code, _, error = self.handoff(dispatch=old.session.dispatch)
         self.assertEqual((code, error), (0, ""))
         read.assert_called_once()
+        self.assertIn(("terminal_output", {"argv": ["fleet", "lease", "unbind", old.session.terminal,
+                                                   old.session.dispatch], "timeout": 15}), remote.calls)
         [worker] = self.orca.workers
         [lease] = self.leases()
         self.assertEqual((lease.session.host, lease.session.dispatch), ("mac", worker["dispatchId"]))

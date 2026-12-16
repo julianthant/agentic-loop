@@ -42,7 +42,8 @@ class RecoveryCommandsTest(ControlsCase):
         self.assertEqual(self.leases(), [])
         self.assertNotEqual(os.environ.get("FLEET_DISPATCH_ID"), "stale")
 
-    def test_inline_handoff_leaves_a_predecessor_claimed_after_transfer_running(self):
+    def test_handoff_leaves_a_terminal_reclaimed_after_transfer_running(self):
+        self.allow_successor()
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [old] = self.leases()
         other = self.root / "other.sqlite3"
@@ -50,13 +51,15 @@ class RecoveryCommandsTest(ControlsCase):
             self.accounts.reservations(seats.serve, [self.database, other])
 
         def claim(*args):
+            self.assertEqual(self.orca.workers[0]["state"], "stopped")
             self.assertNotEqual(self.leases()[0].session, old.session)
             with open_project(other) as store:
                 store.open_lease(8, "coder", repository="team/other", stage="Coding",
                                  session=replace(old.session, dispatch="other"))
+            self.orca.workers.append({"dispatchId": "other", "terminal": old.session.terminal, "state": "ready"})
+            self.orca.calls.clear()
 
-        with (patch.dict(os.environ, {"FLEET_DISPATCH_ID": old.session.dispatch}),
-              patch.object(self.tracking, "write_card", claim)):
+        with patch.object(self.tracking, "write_card", claim):
             self.assertEqual(self.handoff(dispatch=old.session.dispatch)[::2], (0, ""))
         self.assertEqual(len(self.live_workers()), 2)
         self.assertIsNotNone(self.accounts.read_worker_environment(old.session.terminal))

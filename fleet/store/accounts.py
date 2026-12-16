@@ -3,14 +3,18 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass, field, replace
 from math import inf
-from pathlib import Path
-from time import time
+from time import gmtime, strftime, time
 
 from fleet.store import seats
+from fleet.store.account_idle import confirm_idle
+from fleet.store.database import connect
 
 USAGE_MAX_AGE = 15 * 60
+READ_FAILING_AGE = 10 * 60
+HOST_TIMEOUT = "host probe timed out"
 SIGN_IN_REQUIRED = "sign-in required"
 UNREACHABLE = "unreachable"
+BLOCKED_AT_PROMPT = "blocked at startup prompt"
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,7 @@ class AccountUsage:
     confirmed_at: float | None = None
     failure: str | None = None
     unreachable_kind: str | None = None
+    standalone_routes: tuple[str, ...] = ()
 
     def fresh_at(self, now, windows=None):
         if self.confirmed_at is not None and self._open(now, windows):
@@ -80,7 +85,7 @@ class AccountUsage:
 
 _ADDED_COLUMNS = {
     "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL", "failure": "TEXT",
-    "unreachable_kind": "TEXT", "failure_at": "REAL", "evidence_at": "REAL",
+    "unreachable_kind": "TEXT", "failure_at": "REAL", "evidence_at": "REAL", "blocked_until": "REAL",
 }
 
 
@@ -95,7 +100,7 @@ class AccountsStore:
     @contextmanager
     def _connect(self):
         try:
-            with closing(sqlite3.connect(self.path)) as connection, connection:
+            with closing(connect(self.path)) as connection, connection:
                 connection.row_factory = sqlite3.Row
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS accounts (
@@ -103,22 +108,16 @@ class AccountsStore:
                         windows TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL, stale INTEGER NOT NULL DEFAULT 1,
                         quota_until REAL, quota_held_at REAL, sign_in_held_at REAL, unreachable_at REAL,
                         confirmed_at REAL, failure TEXT, unreachable_kind TEXT, failure_at REAL, evidence_at REAL,
-                        PRIMARY KEY (host, agent, account)
+                        blocked_until REAL, PRIMARY KEY (host, agent, account)
                     )
                 """)
-                columns = _columns(connection)
-                additions = _ADDED_COLUMNS.keys() - columns
-                if additions:
+                if additions := _ADDED_COLUMNS.keys() - _columns(connection):
                     connection.execute("BEGIN IMMEDIATE")
                     for column in sorted(additions - _columns(connection)):
                         connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} {_ADDED_COLUMNS[column]}")
                     connection.commit()
-                connection.execute("""
-                    CREATE TABLE IF NOT EXISTS account_check (
-                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                        checked_at REAL NOT NULL
-                    )
-                """)
+                connection.execute("""CREATE TABLE IF NOT EXISTS account_check (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), checked_at REAL NOT NULL)""")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the account store") from error
@@ -135,10 +134,13 @@ class AccountsStore:
         with self._check_state() as connection:
             return self._check_row(connection, kind)
 
+    def uncertain_launches(self, database):
+        with self._check_state() as connection:
+            return seats.uncertain_launches(connection, database)
+
     def read_worker_environment(self, terminal):
-        path = Path(self.path).absolute().as_uri() + "?mode=ro"
         try:
-            with closing(sqlite3.connect(path, uri=True)) as connection:
+            with closing(connect(self.path, read_only=True)) as connection:
                 key = f"worker_environment:{terminal}"
                 table = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'fleet_checks'").fetchone()
                 row = connection.execute("SELECT result FROM fleet_checks WHERE kind = ?", (key,)).fetchone() if table else None
@@ -181,7 +183,7 @@ class AccountsStore:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             current = (last := _last_checked_at(connection)) is None or now >= last
-            roster = set(readings) if roster is None else set(roster)
+            roster = set(readings if roster is None else roster)
             present = {AccountKey(*tuple(row)) for row in connection.execute("SELECT host, agent, account FROM accounts")}
             for key in present - roster if current else ():
                 connection.execute("DELETE FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key))
@@ -208,7 +210,9 @@ class AccountsStore:
             if (prior := self._check_row(connection, request)["result"]) is not None:
                 return prior, None
             row = connection.execute("SELECT * FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key)).fetchone()
-            reason = seats.admit(connection, request, key, route, row and _account_usage(row, now), now=now, **admission)
+            probe = self._check_row(connection, f"usage_probe:{key.host}")["result"]
+            usage = row and _account_usage(row, now, probe=probe)
+            reason = seats.admit(connection, request, key, route, usage, now=now, **admission)
             if not reason:
                 _write_check(connection, request, record)
             return None, reason
@@ -245,14 +249,24 @@ class AccountsStore:
 
     def list_accounts(self, *, now=None):
         now = time() if now is None else now
-        with self._connect() as connection:
+        with self._check_state() as connection:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
-        return [_account_usage(row, now) for row in rows]
+            hosts = {row["host"] for row in rows}
+            probes = {host: self._check_row(connection, f"usage_probe:{host}")["result"] for host in hosts}
+            standalone = seats.standalone_routes(connection)
+        return [_account_usage(row, now, standalone.get((row["agent"], row["account"]), ()), probes[row["host"]])
+                for row in rows]
 
     def record_sign_in_hold(self, key, *, at, until=None):
         held = at if until is None else until
         with self._connect() as connection:
             return _accept(connection, astuple(key), at, "sign_in_held_at = MAX(COALESCE(sign_in_held_at, ?), ?)", held, held)
+
+    def record_blocked_hold(self, key, *, at, until):
+        with self._connect() as connection:
+            return connection.execute(
+                "UPDATE accounts SET blocked_until = MAX(COALESCE(blocked_until, ?), ?) WHERE (host, agent, account) = (?, ?, ?)",
+                (until, until, *astuple(key))).rowcount == 1
 
     def record_unreachable(self, key, *, at, kind=UNREACHABLE, screen=None):
         with self._check_state(write=True) as connection:
@@ -268,15 +282,9 @@ class AccountsStore:
 
 
 def _create_checks(connection):
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS fleet_checks (
-            kind TEXT PRIMARY KEY,
-            requested INTEGER NOT NULL DEFAULT 0,
-            completed INTEGER NOT NULL DEFAULT 0,
-            checked_at REAL,
-            result TEXT
-        )
-    """)
+    connection.execute("""CREATE TABLE IF NOT EXISTS fleet_checks (
+        kind TEXT PRIMARY KEY, requested INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0,
+        checked_at REAL, result TEXT)""")
 
 
 def _write_check(connection, kind, result, request_id=0):
@@ -331,7 +339,7 @@ def _record_reading(connection, key, reading, now, current=True):
         at = now if reading.observed_at is None else reading.observed_at
         return _accept(connection, identity, at, "failure = ?, failure_at = ?, stale = 1", reading.kind, at)
     if reading.idle:
-        _confirm_idle(connection, key, reading, now)
+        confirm_idle(connection, key, reading, now)
         return False
     at = reading.observed_at
     if not _accept(connection, identity, at, "observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL, failure = NULL, "
@@ -348,22 +356,7 @@ def _record_reading(connection, key, reading, now, current=True):
     return True
 
 
-def _confirm_idle(connection, key, reading, now):
-    windows = json.dumps([astuple(window) for window in reading.windows])
-    connection.execute(
-        """
-        UPDATE accounts SET confirmed_at = ?, stale = 0,
-            failure = CASE WHEN failure_at > ? THEN failure END, failure_at = CASE WHEN failure_at > ? THEN failure_at END,
-            windows = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE windows END,
-            observed_at = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE observed_at END
-        WHERE (host, agent, account) = (?, ?, ?)
-            AND sign_in_held_at IS NULL AND (quota_until IS NULL OR quota_until <= ?)
-        """,
-        (now, now, now, reading.observed_at, windows, reading.observed_at, reading.observed_at, *astuple(key), now),
-    )
-
-
-def _account_usage(row, now):
+def _account_usage(row, now, standalone_routes=(), probe=None):
     windows = tuple(UsageWindow(*window) for window in json.loads(row["windows"]))
     quota_until = row["quota_until"]
     reason = None
@@ -371,6 +364,8 @@ def _account_usage(row, now):
         reason = SIGN_IN_REQUIRED
     elif row["unreachable_at"] is not None:
         reason = UNREACHABLE
+    elif row["blocked_until"] is not None and now < row["blocked_until"]:
+        reason = BLOCKED_AT_PROMPT
     elif quota_until is not None and now < quota_until:
         reason = "quota hold"
     elif row["failure"] is not None:
@@ -380,11 +375,17 @@ def _account_usage(row, now):
     usage = AccountUsage(
         AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
         row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
-        row["failure"], row["unreachable_kind"],
+        row["failure"], row["unreachable_kind"], standalone_routes,
     )
     stale = not usage.current(now)
-    if reason is None and stale:
-        reason = stale_reason(usage.fresh_at(now), now)
+    fresh = usage.fresh_at(now)
+    if reason is None and probe and probe["failure"] == "timeout" and (fresh is None or now - fresh > READ_FAILING_AGE):
+        previous = usage.checked_at if fresh is not None else None
+        last = probe["last_good_at"] if probe["last_good_at"] is not None else previous
+        stamp = "never" if last is None else strftime("%Y-%m-%d %H:%M:%S UTC", gmtime(last))
+        reason, stale = f"{HOST_TIMEOUT} (last good probe: {stamp})", True
+    elif reason is None and stale:
+        reason = stale_reason(fresh, now)
     return replace(usage, available=reason is None, reason=reason, stale=stale)
 
 

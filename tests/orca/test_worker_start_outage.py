@@ -6,11 +6,14 @@ from unittest.mock import patch
 
 from fleet.accounts.usage import launch_evidence, launch_outage
 from fleet.orca import Orca, OrcaError
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, served_project, target
 from tests.orca.test_worker_start import DISCOVERY_SCREEN, STOPPED, active, unobserved_start
 
 
 class WorkerStartOutageTest(unittest.TestCase):
+    def setUp(self):
+        served_project(self)
+
     def start(self, runner):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
@@ -26,8 +29,8 @@ class WorkerStartOutageTest(unittest.TestCase):
         self.assertIsNone(launch_outage(caught.exception))
 
     def test_a_second_confirmed_discovery_timeout_carries_its_diagnostic(self):
-        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
-                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
+                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN, target("second-pane"),
                         ok(STOPPED | {"dispatchId": "second-dispatch"}))
         with patch("time.sleep"), self.assertRaises(OrcaError) as caught:
             self.start(runner)
@@ -58,12 +61,15 @@ class AdvancingRunner(Runner):
         self.clock = clock
 
     def __call__(self, argv, timeout):
-        if "worker-stop" in argv:
+        if argv[1:3] == ["terminal", "close"]:
             self.clock.now += 40
         return super().__call__(argv, timeout)
 
 
 class DiscoveryEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        served_project(self)
+
     def start(self, *replies, account="active"):
         self.clock = Clock(100)
         home = self.enterContext(TemporaryDirectory())
@@ -82,17 +88,17 @@ class DiscoveryEvidenceTest(unittest.TestCase):
         self.assertEqual(launch_outage(error), "discovery timed out")
 
     def test_an_unconfirmed_stop_keeps_the_diagnostic_and_the_request_pending(self):
-        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED | {"state": "running"}))
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED | {"state": "running"}))
         self.assert_discovery_evidence(error)
         self.assertFalse(error.refused)
 
     def test_a_failing_stop_call_keeps_the_diagnostic_and_the_request_pending(self):
-        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, refusal("internal", "stop failed"))
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, target(), refusal("internal", "stop failed"))
         self.assert_discovery_evidence(error)
         self.assertFalse(error.refused)
 
     def test_an_unrelated_second_attempt_failure_keeps_the_first_diagnostic_and_its_time(self):
-        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
                            refusal("worktree_missing", "no worktree at /w"))
         self.assert_discovery_evidence(error)
 
@@ -115,17 +121,17 @@ class DiscoveryEvidenceTest(unittest.TestCase):
         self.assertIsNone(launch_outage(restoring))
 
     def test_a_request_conflict_on_the_stop_keeps_the_first_diagnostic(self):
-        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, refusal("request_mismatch", "stop key reused"))
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, target(), refusal("request_mismatch", "stop key reused"))
         self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
 
     def test_a_request_conflict_on_the_second_start_keeps_the_first_diagnostic(self):
-        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
                            refusal("retry_not_replayable", "prior attempt reported Refresh failed: RPC timeout"))
         self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
 
     def test_a_failing_restore_keeps_the_first_diagnostic(self):
         error = self.start(active(), ok({}), ok({"codex": {"activeAccountId": "other"}}), unobserved_start(),
-                           DISCOVERY_SCREEN, ok(STOPPED), refusal("worktree_missing", "no worktree at /w"),
+                           DISCOVERY_SCREEN, target(), ok(STOPPED), refusal("worktree_missing", "no worktree at /w"),
                            refusal("internal", "Refresh failed: RPC timeout"), account="other")
         self.assertIn("account select", str(error))
         self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
@@ -135,6 +141,17 @@ class DiscoveryEvidenceTest(unittest.TestCase):
             "state": "starting", "dispatchId": "d", "lastError": {"code": "internal", "message": "Refresh failed: token revoked"}}})),
             refusal("internal", "worker-stop timed out"))
         self.assertIn("could not close the failed launch shell", str(error))
+        self.assertIsNone(launch_evidence(error))
+
+    def test_cleanup_requires_a_terminal_and_preserves_the_provider_failure_on_timeout(self):
+        receipt = {"state": "starting", "dispatchId": "d", "lastError": "token revoked"}
+        missing = self.start(active(), (1, json.dumps({"ok": True, "result": receipt})))
+        self.assertIn("missing or ambiguous terminal", str(missing))
+        self.assertFalse(missing.refused)
+        receipt["effects"] = [{"kind": "terminal", "role": "agent", "action": "created", "id": "failed-pane"}]
+        error = self.start(active(), (1, json.dumps({"ok": True, "result": receipt})), target(), refusal("internal", "worker-stop timed out"))
+        self.assertIn("worker-stop timed out", str(error))
+        self.assertIn("token revoked", str(error))
         self.assertIsNone(launch_evidence(error))
 
     def test_the_tail_is_timestamped_when_it_is_read(self):
@@ -150,7 +167,7 @@ class DiscoveryEvidenceTest(unittest.TestCase):
             return Tail(json.loads(screen[0][1])["result"]["terminal"]["tail"])
 
         self.enterContext(patch.object(Orca, "read_tail", read_tail))
-        error = self.start(active(), unobserved_start(), ok(STOPPED | {"state": "running"}))
+        error = self.start(active(), unobserved_start(), target(), ok(STOPPED | {"state": "running"}))
         self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
 
 

@@ -15,7 +15,11 @@ class RestartResidueTest(ControlsCase):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [old] = self.leases()
         self.orca.stop_worker(old.session.dispatch, terminal=old.session.terminal)
-        self.orca.harness[old.session.dispatch] = {"projection": {"liveness": {"verdict": "exited"}}}
+        self.orca.harness[old.session.dispatch] = {
+            "terminalResource": {"terminalHandle": old.session.terminal},
+            "terminal": {"connected": False},
+            "projection": {"liveness": {"verdict": "exited"}},
+        }
         request = f"fleet:{REPO}#7:coder:handoff:{old.session.dispatch}"
         with open_project(self.database) as store:
             store.hold_answer("q7", old.session.dispatch, "Keep this answer.")

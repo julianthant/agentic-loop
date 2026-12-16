@@ -11,7 +11,8 @@ from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.runner_host import HOST_SCRIPT
 from fleet.orca import Orca, OrcaError
-from fleet.store.run_breaker import awaiting_admission
+from fleet.store import Decision, DecisionsStore
+from fleet.store.run_breaker import awaiting_admission, record_not_runs
 from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
@@ -19,6 +20,40 @@ CALL_TIMEOUT = 120
 RED_PAGE = 384 * 1024
 MANIFEST_PAGE = 8 * 1024
 MERGE_PAGE = 128
+
+NOT_RUN_LIMIT = 2
+NOT_RUN_KIND = "full suite not run"
+HELD = "held"
+TAIL_LINES = 5
+TAIL_BYTES = 64 * 1024
+TAIL_WIDTH = 200
+
+
+def publish_not_run(decisions, project, alert, now):
+    repository = project.repository
+    ident = f"{repository}:full-suite:not-run:{alert['id']}" if alert else None
+    for row in decisions.list_decisions():
+        if row.kind == NOT_RUN_KIND and row.sender == repository and row.message_id != ident:
+            decisions.resolve(row.message_id)
+    if alert is None:
+        return
+    logs = list(dict.fromkeys(str(project.database.parent / log) for log in (alert["first_log"], alert["log"]) if log))
+    tail = log_tail(project.database.parent / alert["log"]) if alert["log"] else []
+    headline = f"The full suite has not run {alert['count']} times in a row: {alert['reason']}"
+    body = "\n".join([headline, f"Runs: {alert['first']} at {alert['first_sha']}; {alert['latest']} at {alert['sha']}",
+                      f"Logs: {', '.join(logs) or 'none saved'}", "Last lines of the latest log:",
+                      *(tail or ["(no log lines)"])])
+    decisions.add(Decision(ident, NOT_RUN_KIND, repository, headline, body, now, forward_id=ident, answer=HELD))
+
+
+def log_tail(path):
+    try:
+        with path.open("rb") as log:
+            log.seek(max(0, log.seek(0, 2) - TAIL_BYTES))
+            text = log.read().decode(errors="replace")
+    except OSError:
+        return []
+    return [line.rstrip()[:TAIL_WIDTH] for line in text.splitlines() if line.strip()][-TAIL_LINES:]
 
 
 def outcome_of(done, result):
@@ -63,17 +98,25 @@ class FullSuite:
         try:
             config = load_project(project.root)
         except (ConfigError, OSError, UnicodeError) as error:
-            return [report | {"state": f"failed: {error}"}]
+            return [report | {"state": f"failed: {type(error).__name__}: {error}", "error_class": type(error).__name__}]
         if "full_suite" in config:
             self.loop.jobs.submit((project.repository, "full suite"), lambda: self._work(project, config),
                                   report=report)
             self.loop.jobs.submit((project.repository, "file bugs"), partial(file_bugs, self.loop, project, config),
                                   report=report | {"kind": "bug filing"}, retry=True)
+            self.loop.jobs.submit((project.repository, "not-run alert"),
+                                  partial(self._alert, project, config["full_suite"]),
+                                  report=report | {"kind": "not-run alert"}, retry=True)
             if orca := self.loop.orcas.get(self.loop.local_host):
                 self.loop.jobs.submit((project.repository, "runner wake"),
-                                      partial(wake_runner_trips, orca, project.repository, project.database),
+                                      partial(wake_runner_trips, orca, project.repository, project.database,
+                                              self.loop.accounts),
                                       report=report | {"kind": "runner wake"}, retry=True)
         return []
+
+    def _alert(self, project, suite):
+        alert = record_not_runs(project.database, suite.get("not_run_escalation", NOT_RUN_LIMIT))
+        publish_not_run(DecisionsStore(self.loop.accounts.path), project, alert, self.loop.clock())
 
     def _work(self, project, config):
         repo, suite = project.repository, config["full_suite"]

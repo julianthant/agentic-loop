@@ -3,7 +3,7 @@ from time import time
 from unittest.mock import patch
 
 from fleet.loop.run.actions import Seat, claim_text, worker_start_key
-from fleet.store import LeaseSession, open_project
+from fleet.store import DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.tracking.api import Project, Tracking
 from tests.cli import test_controls as controls
@@ -140,6 +140,7 @@ class StartAdmissionTest(unittest.TestCase):
         code, _, err = self.fleet("restart", "7")
         self.assertEqual(code, 75)
         self.assertIn("waiting: the chosen account is unreachable", err)
+        self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
         self.assertEqual(len(self.live_workers()), 1)
 
 

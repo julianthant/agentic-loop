@@ -1,8 +1,10 @@
 from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
-from fleet.cli.start import Controls
-from fleet.store import LeaseSession, open_project
+from fleet.cli.start import Controls, Refused
+from fleet.loop.run import reviews, rounds
+from fleet.orca import OrcaError
+from fleet.store import LeaseSession, open_project, seats
 
 from .support import REPO, ROUTE
 from .test_review_rounds import FINDING
@@ -23,7 +25,7 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertEqual((stored.verdict, bool(stored.routed)), (verdict, True))
         return len(self.reviewers())
 
-    def release(self):
+    def release(self, *, restored=False):
         controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
         orca = self.orcas["mac"]
 
@@ -37,9 +39,201 @@ class ReleasedVerdictTest(VerdictCase):
             result = release_ticket(controls, 1, "requeue the round", "released-1")
         with open_project(self.project.database) as store:
             record = store.release_receipt(result["operation"])
-            self.assertIsNone(store.ticket_round(REPO, 1))
+            if restored:
+                state = store.ticket_round(REPO, 1)
+                self.assertEqual((state.state, state.head_sha, state.branch), ("ci_green", SHA, BRANCH))
+                self.assertEqual((state.worktree, state.coder_route), (str(self.worktree), ROUTE))
+            else:
+                self.assertIsNone(store.ticket_round(REPO, 1))
         self.assertEqual((record["rule"], record["finished"]), ("adopt", True))
         return record
+
+    def test_release_retries_a_stale_reviewer_until_its_dispatch_is_absent(self):
+        self.green()
+        session = self.reviewer().session
+        orca = self.orcas["mac"]
+        identity = (session.dispatch, session.host, session.terminal)
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": [
+            {"handle": "moved", "dispatchId": session.dispatch}]}
+        stale = OrcaError("stale", "terminal_handle_stale")
+        with (patch.object(orca, "stop_worker", side_effect=stale),
+              patch.object(orca, "show_terminal", side_effect=stale),
+              patch.object(orca, "call", return_value=listing) as call):
+            with self.assertRaises(Refused):
+                self.release()
+            self.assertEqual(self.reviewer().session, session)
+            self.assertFalse(self.accounts.reservations(seats.verified_exit, *identity))
+            listing["terminals"] = []
+            self.release()
+            self.release()
+        call.assert_called_with("terminal", "list", "--worktree", f"path:{self.worktree}", "--limit", "1000")
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
+        self.assertEqual(self.leases(), [])
+
+    def test_local_listing_distinguishes_a_moved_reviewer_pane_from_an_unrelated_shell(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        with patch.object(orca, "start_worker", side_effect=lambda **kw: start(**kw) | {"pane": "tab:leaf"}):
+            self.green()
+        session = self.reviewer().session
+        row = {"handle": "different", "tabId": "tab", "leafId": "leaf", "executionHostId": "local"}
+        scope = {"hostIds": ["local"], "omittedHostIds": ["remote"], "omittedHostSelectors": ["paired"]}
+        listing = {"hostScope": scope, "terminals": [row], "truncated": False}
+        stale = OrcaError("stale", "terminal_handle_stale")
+        with (patch.object(orca, "stop_worker", side_effect=stale),
+              patch.object(orca, "show_terminal", side_effect=stale),
+              patch.object(orca, "call", return_value=listing)):
+            with self.assertRaises(Refused):
+                self.release()
+            self.assertEqual(self.reviewer().session, session)
+            row["leafId"] = "shell"
+            with patch.dict(self.loop.machine["accounts"], local_host="other"), self.assertRaises(Refused):
+                self.release()
+            self.release()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+
+    def test_starting_attempt_without_intent_replaces_a_stale_local_pane_once(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        with patch.object(orca, "start_worker", side_effect=lambda **kw: start(**kw) | {"pane": "tab:leaf"}):
+            self.green()
+        old = self.reviewer().session
+        state = self.ticket()
+        request = rounds.request_key(state, old.dispatch)
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.claim_loop_review(state, request, old))
+            self.assertTrue(store.admit_loop_review(state, request, old))
+            with store._transaction(immediate=True):
+                store._connection.execute("UPDATE leases SET updated_at = 0, harness = NULL WHERE role = 'reviewer'")
+        orca.workers[0]["state"] = "stopped"
+
+        def commands(*args, **kwargs):
+            if args[:2] == ("terminal", "close") and args[3] == old.terminal:
+                raise OrcaError("stale", "terminal_handle_stale")
+            self.assertEqual(args[:2], ("terminal", "list"))
+            return {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["paired"],
+                                  "omittedHostSelectors": ["remote"]}, "terminals": [], "truncated": False}
+
+        with patch.object(orca, "call", side_effect=commands):
+            self.ticks()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        self.assertNotEqual(self.reviewer().session.dispatch, old.dispatch)
+        self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 2))
+
+    def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.green()
+        old = self.reviewer().session
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("DELETE FROM tickets WHERE issue = 1")
+            self.assertEqual(store.review_attempt(1).phase, "bound")
+        orca = self.orcas[old.host]
+        listing = {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["paired"]}, "terminals": []}
+        with (patch.object(orca, "show_terminal", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.release(restored=True)
+            self.release(restored=True)
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.review_attempt(1))
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        self.assertNotIn((1, "status", "Todo"), self.tracking.cards)
+        self.assertEqual(self.coders(), [])
+        self.ticks()
+        new = self.reviewer()
+        self.assertNotEqual(new.session.dispatch, old.dispatch)
+        self.assertEqual(new.commit, SHA)
+        self.ticks()
+        self.assertEqual(self.reviewer().session, new.session)
+        self.assertEqual(len(self.reviewers()), 2)
+
+    def test_verdict_waits_for_covered_absence_after_terminal_not_found(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.green()
+        session = self.reviewer().session
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        orca = self.orcas["mac"]
+        identity = (session.dispatch, session.host, session.terminal)
+        listing = {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["remote"],
+                                 "omittedHostSelectors": ["paired"]}, "terminals": [], "truncated": True}
+        with (patch.object(orca, "show_terminal", side_effect=OrcaError("missing", "terminal_not_found")),
+              patch.object(orca, "call", return_value=listing)):
+            self.ticks()
+            self.assertEqual(self.reviewer().session, session)
+            self.assertFalse(self.accounts.reservations(seats.verified_exit, *identity))
+            listing["truncated"] = False
+            self.check()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
+        self.ticks()
+        self.assertEqual((self.ticket().fix_rounds, len(self.coders())), (1, 1))
+
+    def test_verdict_keeps_the_lease_on_host_or_listing_failure(self):
+        self.green()
+        self.verdict("FIX")
+        lease = self.reviewer()
+        session = lease.session
+        orca = self.orcas[session.host]
+        with patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")) as stop:
+            with patch.object(self.loop, "_down", return_value={session.host}):
+                self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: host down")
+                stop.assert_not_called()
+            with patch.object(orca, "call", side_effect=OrcaError("offline", "runtime_timeout")):
+                self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: reviewer exit unconfirmed")
+        self.assertEqual(self.reviewer().session, session)
+        self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+
+    def test_timed_out_stop_settles_from_the_matching_worker_exit(self):
+        self.green()
+        self.verdict("FIX")
+        lease = self.reviewer()
+        session = lease.session
+        orca = self.orcas[session.host]
+        orca.fail_next("stop_worker", code="runtime_timeout")
+        self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: reviewer exit unconfirmed")
+        stopped = {"worker": {"state": "stopped", "agentTerminalHandle": session.terminal}}
+        with patch.object(orca, "worker_state", return_value=stopped), patch.object(orca, "show_terminal") as show:
+            reviews.finish(self.loop, self.project, lease)
+            show.assert_not_called()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertEqual(self.leases(), [])
+
+    def test_release_retries_a_timed_out_stop_from_the_matching_worker_exit(self):
+        self.green()
+        session = self.reviewer().session
+        orca = self.orcas[session.host]
+        orca.fail_next("stop_worker", code="runtime_timeout")
+        with self.assertRaises(Refused):
+            self.release()
+        stopped = {"worker": {"state": "stopped", "agentTerminalHandle": session.terminal}}
+        with patch.object(orca, "worker_state", return_value=stopped), patch.object(orca, "show_terminal") as show:
+            self.release()
+            show.assert_not_called()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertEqual(self.leases(), [])
+
+    def test_a_stale_unbound_reviewer_retires_when_the_branch_moves(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def slow(**launch):
+            started = start(**launch)
+            self.remote_head.return_value = NEXT
+            return started
+
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        with (patch.object(orca, "start_worker", side_effect=slow),
+              patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.check()
+            self.check()
+        [worker] = orca.workers
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, worker["dispatchId"], "mac", worker["terminal"]))
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.review_attempt(1))
+        self.assertEqual(self.leases(), [])
 
     def handoff(self, sha):
         session = LeaseSession("ctx_released", "term_released", "mac", "acct-mac", ROUTE, "normal")

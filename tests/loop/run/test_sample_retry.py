@@ -1,5 +1,7 @@
 import json
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 from fleet.loop.run.inputs import TIMEOUT, TrackingClient, TrackingError
 
@@ -17,7 +19,10 @@ class Script:
 
     def __call__(self, request, timeout):
         self.calls.append((request.full_url, timeout))
-        return _Body(json.dumps(self.samples.pop(0)).encode())
+        sample = self.samples.pop(0)
+        if isinstance(sample, Exception):
+            raise sample
+        return _Body(json.dumps(sample).encode())
 
 
 class _Body:
@@ -41,6 +46,48 @@ def envelope(data, *, stale=False, error=None):
 class SampleRetryTest(unittest.TestCase):
     def assert_reads(self, script, count):
         self.assertEqual(script.calls, [(ISSUES, TIMEOUT)] * count)
+
+    def test_transient_reads_back_off_then_return_the_fresh_sample(self):
+        for failure in (HTTPError(ISSUES, 503, "unavailable", {}, None),
+                        TimeoutError("read timed out"), URLError(TimeoutError("connect timed out"))):
+            with self.subTest(failure=failure):
+                script = Script([failure, envelope(FRESH_ROWS)])
+                client = TrackingClient("http://tracking.example", opener=script)
+                with patch("fleet.loop.run.inputs.sleep") as wait:
+                    self.assertEqual(client.issues(REPO), FRESH_ROWS)
+                self.assert_reads(script, 2)
+                wait.assert_called_once_with(1)
+
+    def test_persistent_transport_error_reports_the_last_failure(self):
+        script = Script([TimeoutError("first timeout"), HTTPError(ISSUES, 502, "last failure", {}, None)])
+        client = TrackingClient("http://tracking.example", opener=script)
+        with patch("fleet.loop.run.inputs.sleep") as wait:
+            with self.assertRaisesRegex(TrackingError, "tracking GET issues: HTTP Error 502: last failure"):
+                client.issues(REPO)
+        self.assert_reads(script, 2)
+        wait.assert_called_once_with(1)
+
+    def test_non_transient_reads_do_not_retry(self):
+        for failure in (HTTPError(ISSUES, 429, "rate limited", {}, None), ValueError("invalid JSON")):
+            with self.subTest(failure=failure):
+                script = Script([failure])
+                client = TrackingClient("http://tracking.example", opener=script)
+                with patch("fleet.loop.run.inputs.sleep") as wait:
+                    with self.assertRaises(TrackingError):
+                        client.issues(REPO)
+                self.assert_reads(script, 1)
+                wait.assert_not_called()
+
+    def test_card_assignment_retries_but_operator_hold_does_not(self):
+        reply = {"stage": {"name": "Coding"}}
+        script = Script([TimeoutError("lost card reply"), reply, TimeoutError("lost hold reply")])
+        client = TrackingClient("http://tracking.example", opener=script)
+        with patch("fleet.loop.run.inputs.sleep") as wait:
+            self.assertEqual(client.write_card(REPO, 42, "stage", "Coding"), reply)
+            with self.assertRaisesRegex(TrackingError, "lost hold reply"):
+                client.write_card(REPO, 42, "stage", "needs you")
+        self.assertEqual(len(script.calls), 3)
+        wait.assert_called_once_with(1)
 
     def test_a_stale_sample_then_a_fresh_list_returns_that_list(self):
         script = Script([

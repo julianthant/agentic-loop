@@ -10,7 +10,8 @@ from fleet.store.tickets import RoundConflict
 from fleet.tracking.api import holds
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
 
-REQUEUED = [(7, "step", "Waiting for operator availability"), (7, "stage", "Queued"), (7, "status", "Todo")]
+REQUEUED = [(7, "step", "Waiting for operator availability"), (7, "stage", "Queued"), (7, "agent", None),
+            (7, "status", "Todo")]
 BASE = ("release", "7", "--reason", "Waiting for operator availability")
 ARGS = (*BASE, "--request", "orchestrator-7")
 
@@ -28,6 +29,14 @@ class ReleaseTest(ControlsCase):
             return True
         tracking.write_card(repo, number, field, value)
         return False
+
+    def test_release_keeps_operator_holds_and_open_blockers_visible(self):
+        ticket = self.tracking.rows[0]
+        ticket["blocked_by"] = [{"number": 8, "state": "OPEN"}]
+        for label, expected in (("held", "Held"), ("later", "Held"), (None, "Blocked")):
+            ticket["labels"] = [{"name": label}] if label else []
+            self.assertEqual(self.fleet(*BASE, "--request", f"release-{label}")[0], 0)
+            self.assertEqual(self.tracking.cards[-1], (7, "status", expected))
 
     def test_release_requeues_a_held_card_whose_sessions_already_ended(self):
         with patch("fleet.cli.release.GitHub", autospec=True) as github:
@@ -79,7 +88,7 @@ class ReleaseTest(ControlsCase):
             self.assertEqual(self.leases(), [])
             self.assertEqual(self.fleet(*ARGS)[0], 0)
             github.return_value.comment.assert_called_once()
-        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
     def test_manual_release_requeues_the_ticket_closes_both_roles_and_posts_the_reason(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         with open_project(self.database) as store:
@@ -97,7 +106,7 @@ class ReleaseTest(ControlsCase):
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.live_workers(), [])
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
-        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
 
     def test_release_removes_a_loop_review_attempt_left_in_starting(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
@@ -132,7 +141,7 @@ class ReleaseTest(ControlsCase):
         self.assertEqual(json.loads(out)["released"], ["coder"])
         self.assertEqual(comment.call_count, 1)
         self.assertEqual(self.leases(), [])
-        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
         with open_project(self.database) as store:
             self.assertIsNone(store.release_operation(7))
 
@@ -151,6 +160,14 @@ class ReleaseTest(ControlsCase):
         self.assertEqual(self.fleet(*ARGS)[0], 0)
         self.assertEqual(len(self.tracking.rows[0]["comments"]), 1)
         self.assertEqual(self.leases(), [])
+
+    def test_a_release_after_launch_clears_the_launched_route_from_the_card(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.assertFalse(self.tracking.rows[0]["card"]["agent"]["text"].startswith("claim "))
+        self.posting()
+        self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
+        self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
 
     def test_a_lost_todo_reply_then_a_fresh_claimant_keeps_the_new_lease_and_its_card(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
@@ -218,7 +235,7 @@ class ReleaseTest(ControlsCase):
         self.assertNotEqual(code, 0)
         self.assertIn("--request first", error)
         self.assertEqual(self.fleet(*BASE, "--request", "first")[0], 0)
-        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
 
     def test_the_original_coders_leftover_claim_is_cancelled_before_the_card_is_requeued(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
@@ -229,7 +246,7 @@ class ReleaseTest(ControlsCase):
         self.posting()
         self.assertEqual(self.fleet(*ARGS)[0], 0)
         self.assertEqual(self.leases(), [])
-        self.assertEqual(self.tracking.cards[-4:], [*REQUEUED[:2], (7, "agent", None), REQUEUED[2]])
+        self.assertEqual(self.tracking.cards[-4:], REQUEUED)
         self.assertEqual(self.fleet("start", "7")[0], 0)
         [_, second] = self.starts()
         self.assertNotEqual(second["request"], first["request"])

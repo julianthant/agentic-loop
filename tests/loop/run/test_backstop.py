@@ -17,7 +17,7 @@ class IdleRoundBackstopTest(RoundCase):
     def idle_review(self):
         self.push()
         with open_project(self.project.database, clock=self.clock) as store:
-            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "reviewing"))
+            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "coding"))
         self.clock.now += 900
 
     def test_idle_flag_appears_after_fifteen_minutes_and_repeats_as_one_decision(self):
@@ -26,7 +26,7 @@ class IdleRoundBackstopTest(RoundCase):
         self.assertEqual(self.check()["decisions"], [])
         self.clock.now += 1
         self.assertEqual([flag["reason"] for flag in self.check()["decisions"]],
-                         ["idle round: reviewing for 15 min"])
+                         ["idle round: coding for 15 min"])
         [decision] = decisions.list_decisions()
         self.clock.now += 60
         self.check()
@@ -78,6 +78,9 @@ class BackstopTest(LoopCase):
     def flags(self):
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(1, "coder", dispatch=self.session.dispatch, terminal=self.session.terminal)
+            [lease] = [current for current in store.list_leases() if (current.issue, current.role) == (1, "coder")]
+            store.record_harness(lease, {"observed_at": self.clock.now,
+                                         "turn": {"at": self.clock.now, "phase": "generating", "tools": {}}})
         self.check()
         return [flag["reason"] for flag in self.check()["decisions"]]
 
@@ -112,6 +115,25 @@ class BackstopTest(LoopCase):
         with open_project(self.project.database, clock=self.clock) as store:
             store.record_escalation(1, 1, "need advice")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+
+    def test_a_withdrawn_cached_ruling_cannot_extend_progress_or_clear_flags(self):
+        self.start()
+        for sha in "abc":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        with open_project(self.project.database) as store:
+            before = store.backstop(1, "normal")
+        issue = self.tracking.rows[0]
+        withdrawn = issue | {"comments": list(issue["comments"])}
+        self.clock.now += 10
+        self.comment("Ruling: continue\nResets: FIX count")
+        with patch.object(self.tracking, "fresh_issue", return_value=withdrawn) as fresh:
+            self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+            fresh.assert_called_with(REPO, 1)
+        with open_project(self.project.database) as store:
+            after = store.backstop(1, "normal")
+        self.assertEqual(after["progress_at"], before["progress_at"])
+        self.assertEqual(after["flags"], before["flags"])
 
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
         self.start()
@@ -331,6 +353,25 @@ class BackstopTest(LoopCase):
         requests = self.forwarded_requests()
         self.assertEqual(len(requests), 3)
         self.assertNotIn(requests[-1], first_requests)
+
+    def test_a_new_red_head_keeps_the_after_advice_warning_on_the_first_refresh(self):
+        self.start("hard")
+        self.comment("Escalation 1: tests keep failing")
+        self.comment("Diagnosis: round 1\nTier: top\n\nCause.")
+        self.fix("b", "hard")
+        self.fix("c", "hard")
+        self.assertEqual(self.flags(), ["stuck after advice: 2 rounds"])
+        head = "d" * 40
+        self.tracking.branch_heads["task/a"] = head
+        at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        self.tracking.workflow_runs = {1: {"path": ".github/workflows/ci.yml", "head_branch": "task/a",
+                                          "head_sha": head, "created_at": at, "status": "completed",
+                                          "conclusion": "failure"}}
+        self.check()
+        with open_project(self.project.database) as store:
+            state = store.backstop(1, "hard")
+        self.assertEqual(state["head"], head)
+        self.assertEqual(state["flags"]["after-advice"]["reason"], "stuck after advice: 3 rounds")
 
     def test_a_green_branch_head_clears_earlier_red_ci_for_the_hard_backstop(self):
         self.start("hard")

@@ -11,6 +11,7 @@ from tests.store.test_events import logged
 
 class ControlEventTest(unittest.TestCase):
     setUp = controls.ControlsTest.setUp
+    allow_successor = controls.ControlsTest.allow_successor
     orca_at = controls.ControlsTest.orca_at
     read_usage = controls.ControlsTest.read_usage
     fleet = controls.ControlsTest.fleet
@@ -36,6 +37,7 @@ class ControlEventTest(unittest.TestCase):
         self.assertEqual(logged(self.database), [])
 
     def test_a_restart_logs_restarted_once_and_the_stopped_worker_exit_once(self):
+        self.allow_successor()
         old = self.start()
         self.assertEqual(self.fleet("restart", "7")[0], 0)
         [new] = self.leases()
@@ -56,6 +58,7 @@ class ControlEventTest(unittest.TestCase):
         self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "by hand: to hard"))
 
     def test_the_same_route_still_logs_restarted_for_a_new_worker(self):
+        self.allow_successor()
         old = self.start()
         self.assertEqual(self.fleet("reroute", "7", "--route", controls.SOL)[0], 0)
         [new] = self.leases()
@@ -89,6 +92,7 @@ class ControlEventTest(unittest.TestCase):
                                  [("rerouted", new.session.dispatch, f"by hand: to {target[1]}")])
 
     def test_a_handoff_logs_handed_off_once(self):
+        self.allow_successor()
         old = self.start()
         path = self.root.parent / "handoff.md"
         path.write_text("next: push the fix\n", encoding="utf-8")

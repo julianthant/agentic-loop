@@ -31,3 +31,18 @@ export function healthOf(report: RunnerReport | undefined, now: number) {
     breaker: report.breaker?.reason ?? null,
   }
 }
+
+export type ChipState = 'pass' | 'red' | 'running' | 'breaker' | 'unavailable'
+const CHIP_WORD: Record<ChipState, string> = { pass: 'Pass', red: 'Red', running: 'Running', breaker: 'Breaker', unavailable: 'Unavailable' }
+
+export function chipOf(health: ReturnType<typeof healthOf>, error?: string) {
+  if (error && !health) return { state: 'unavailable' as const, word: CHIP_WORD.unavailable, sha: null, when: null, detail: `Could not load development health. ${error}`, red: null, tickets: [] as number[] }
+  if (!health) return null
+  const state: ChipState = health.breaker ? 'breaker' : health.state === 'running' ? 'running' : health.state === 'fail' ? 'red' : health.state === 'pass' ? 'pass' : 'unavailable'
+  const detail = health.breaker ? `Breaker: ${health.breaker}`
+    : state === 'unavailable' ? health.reason ?? 'The full suite has not run'
+    : state === 'red' ? `${health.red} red ${health.red === 1 ? 'file' : 'files'}`
+    : state === 'running' ? 'The full suite is running'
+    : 'The full suite passed'
+  return { state, word: CHIP_WORD[state], sha: health.sha, when: health.when, detail, red: health.red, tickets: health.tickets }
+}

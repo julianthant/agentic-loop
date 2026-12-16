@@ -4,15 +4,17 @@ from pathlib import Path
 
 from fleet.config import ConfigError, load_project
 from fleet.config.project import REQUIRED
+from tests.config import write_workflows
 
 EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml").read_text()
 
 
 class ProjectConfigTest(unittest.TestCase):
-    def load(self, text):
+    def load(self, text, workflows=("release.yml",)):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "fleet.toml").write_text(text)
+            write_workflows(root, *workflows)
             return load_project(root)
 
     def test_example_file_loads(self):
@@ -21,6 +23,38 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(config["board"], 1)
         self.assertEqual(config["hosts"]["laptop"]["checkout"], "Projects/example-app")
         self.assertEqual(config["size_ceilings"], "ceilings.json")
+
+    def test_batch_settings_are_optional_and_require_a_safe_prefix_and_workflow(self):
+        prefix = 'landing_batch_prefix = "landing/batch/"\n'
+        workflow = 'landing_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml")
+        self.assertNotIn("landing_batch_prefix", self.load(EXAMPLE))
+        config = self.load(prefix + workflow + EXAMPLE, files)
+        self.assertEqual(config["landing_batch_prefix"], "landing/batch/")
+        self.assertEqual(config["landing_batch_workflow"], "batch.yml")
+        for partial in (prefix, workflow, prefix + workflow.replace("batch.yml", "missing.yml"),
+                        prefix + workflow.replace("batch.yml", "../batch.yml"), prefix + "landing_batch_workflow = 2\n"):
+            with self.subTest(partial=partial), self.assertRaisesRegex(ConfigError, "landing_batch"):
+                self.load(partial + EXAMPLE, files)
+        for bad in ('""', 'true', '"/"', '"-bad/"', '"bad//ref/"', '"ref..x/"', '"bad.lock/"', '"bad ref/"'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_prefix"):
+                self.load(f"landing_batch_prefix = {bad}\n" + workflow + EXAMPLE, files)
+
+    def test_extra_batch_workflows_map_dispatchable_files_to_path_globs(self):
+        keys = 'landing_batch_prefix = "landing/batch/"\nlanding_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml", "package.yml")
+        good = 'landing_batch_extra_workflows = { "package.yml" = ["packages/**", "pyproject.toml"] }\n'
+        config = self.load(keys + good + EXAMPLE, files)
+        self.assertEqual(config["landing_batch_extra_workflows"], {"package.yml": ["packages/**", "pyproject.toml"]})
+        self.assertNotIn("landing_batch_extra_workflows", self.load(keys + EXAMPLE, files))
+        for bad in ('["package.yml"]', '{ "package.yml" = [] }', '{ "package.yml" = "packages/**" }',
+                    '{ "missing.yml" = ["packages/**"] }', '{ "../package.yml" = ["x"] }',
+                    '{ "batch.yml" = ["packages/**"] }', '{ "package.yml" = ["/abs/**"] }',
+                    '{ "package.yml" = ["../up/**"] }', '{ "package.yml" = [""] }', '{ "package.yml" = [3] }', '{}'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_extra_workflows"):
+                self.load(keys + f"landing_batch_extra_workflows = {bad}\n" + EXAMPLE, files)
+        with self.assertRaisesRegex(ConfigError, "landing_batch_extra_workflows"):
+            self.load(good + EXAMPLE, files)
 
     def test_repository_file_loads(self):
         load_project(Path(__file__).resolve().parents[2])
@@ -43,6 +77,10 @@ class ProjectConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "'board' must be a int"):
             self.load(EXAMPLE.replace("board = 1", 'board = "1"'))
 
+    def test_metadata_check_must_be_a_string(self):
+        with self.assertRaisesRegex(ConfigError, "metadata_check"):
+            self.load("metadata_check = true\n" + EXAMPLE)
+
     def test_work_dir_must_stay_inside_the_project(self):
         self.assertEqual(self.load(EXAMPLE)["work_dir"], ".work")
         for bad in ('"/abs"', '"../up"', "1", '""'):
@@ -56,6 +94,20 @@ class ProjectConfigTest(unittest.TestCase):
                     r"['dir\..\meta.json']"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_allow_paths"):
                 self.load(f"landing_allow_paths = {bad}\n" + EXAMPLE)
+
+    def test_tickets_always_allowed_accepts_only_repository_relative_pathspecs(self):
+        valid = self.load(EXAMPLE + '\n[tickets]\nalways_allowed = ["**/AGENTS.md", "docs/reference/"]\n')
+        self.assertEqual(valid["tickets"]["always_allowed"], ["**/AGENTS.md", "docs/reference/"])
+        for bad in ('"AGENTS.md"', '[1]', '[""]', '["/abs"]', '["docs/../x"]', '["a b"]', '[":(glob)x"]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.always_allowed"):
+                self.load(EXAMPLE + f"\n[tickets]\nalways_allowed = {bad}\n")
+
+    def test_tickets_name_in_pr_body_accepts_only_repository_relative_pathspecs(self):
+        valid = self.load(EXAMPLE + '\n[tickets]\nname_in_pr_body = ["helpers/*-baseline.json"]\n')
+        self.assertEqual(valid["tickets"]["name_in_pr_body"], ["helpers/*-baseline.json"])
+        for bad in ('"a.json"', '["/abs"]', '["a b"]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.name_in_pr_body"):
+                self.load(EXAMPLE + f"\n[tickets]\nname_in_pr_body = {bad}\n")
 
     def test_full_suite_needs_a_command_a_limit_and_the_runner_checkout(self):
         wsl = '\n[hosts.wsl]\ncheckout = "app"\n'
@@ -73,12 +125,39 @@ class ProjectConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "hosts.wsl.checkout"):
             self.load(EXAMPLE + table)
 
+    def test_quiet_start_accepts_only_booleans_and_release(self):
+        config = EXAMPLE + '\n[custody.window]\nhost = "laptop"\nquiet_start = '
+        for value in ("true", "false", '"release"'):
+            self.load(config + value)
+        for value in ("1", "0", '"true"', '"started"', "[]", "{}"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, r"custody\.window\.quiet_start"):
+                self.load(config + value)
+
     def test_custody_resource_needs_a_project_host(self):
         valid = self.load(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
         self.assertEqual(valid["custody"]["window"]["host"], "laptop")
         for bad in ("", 'host = "elsewhere"', "host = 1"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "custody.window.host"):
                 self.load(EXAMPLE + f"\n[custody.window]\n{bad}\n")
+
+    def test_release_workflow_may_name_several_workflow_files(self):
+        files = ("staging.yml", "production.yaml", "codeql.yml")
+        text = EXAMPLE.replace('release_workflow = "release.yml"',
+                               'release_workflow = ["staging.yml", "production.yaml", "codeql.yml"]')
+        self.assertEqual(self.load(text, files)["release_workflow"], list(files))
+        self.assertEqual(self.load(EXAMPLE)["release_workflow"], "release.yml")
+
+        single = EXAMPLE.replace('"release.yml"', '["release.yml"]')
+        self.assertEqual(self.load(single)["release_workflow"], ["release.yml"])
+
+    def test_release_workflow_refuses_partial_unknown_or_repeated_names(self):
+        files = ("staging.yml", "codeql.yml")
+        for bad in ('"staging"', '"missing.yml"', '""', '"workflows/staging.yml"', '[]',
+                    '["Staging"]', '["staging"]', '["workflows/staging.yml"]', '["missing.yml"]',
+                    '["staging.yml", "staging.yml"]', '["staging.yml", 1]', "1"):
+            text = EXAMPLE.replace('release_workflow = "release.yml"', f"release_workflow = {bad}")
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "'release_workflow'"):
+                self.load(text, files)
 
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):

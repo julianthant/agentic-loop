@@ -1,0 +1,98 @@
+import re
+from urllib.parse import urlsplit
+
+from fleet.github.checkout import git
+from fleet.loop.escalation import trusted
+from fleet.ticket_contract import acceptance_items
+
+EVIDENCE = re.compile(r"\(evidence:\s*([a-z0-9][a-z0-9-]*)\)")
+POSTED = re.compile(r"Evidence:\s*([a-z0-9][a-z0-9-]*)")
+COMMIT = re.compile(r"\b[0-9a-f]{10,40}\b")
+
+
+def evidence_names(issue):
+    names = EVIDENCE.findall(issue.get("body") or "")
+    for row in trusted(issue.get("comments") or []):
+        if row["body"].lstrip().startswith("Ruling:"):
+            names += EVIDENCE.findall(row["body"])
+    return list(dict.fromkeys(names))
+
+
+def evidence_problem(worktree, issue, sha):
+    names = evidence_names(issue)
+    if not names:
+        return None
+    tree = tree_of(worktree, sha)
+    if tree is None:
+        raise OSError(f"could not read the tree of {sha}")
+    posted = set()
+    for row in trusted(issue.get("comments") or []):
+        match = POSTED.match(row["body"].lstrip().lstrip("#").lstrip())
+        if match and match[1] in names and any(
+                sha.startswith(token) or tree_of(worktree, token) == tree for token in COMMIT.findall(row["body"])):
+            posted.add(match[1])
+    missing = [name for name in names if name not in posted]
+    if missing:
+        return (f"no evidence posted for {', '.join(missing)}: post one issue comment each, starting "
+                f"'Evidence: <name>' and naming {sha} or a commit with the same tree")
+    return None
+
+
+def tree_of(worktree, commit):
+    code, output = git(worktree, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    return None if code else output
+
+
+MAP_HEADING = re.compile(r"#+\s*ruling map\s*", re.IGNORECASE)
+MAP_ENTRY = re.compile(r"\s*[-*]?\s*(Acceptance|Ruling)\s+(\d+)\s*:(.*)", re.IGNORECASE)
+LINK = re.compile(r"https?://\S+")
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
+
+
+def rulings(issue):
+    return [row for row in trusted(issue.get("comments") or []) if row["body"].lstrip().startswith("Ruling:")]
+
+
+def ruling_map(progress):
+    entries, inside = {}, False
+    for line in progress.splitlines():
+        if line.startswith("#"):
+            inside = bool(MAP_HEADING.fullmatch(line.strip()))
+        elif inside and (match := MAP_ENTRY.fullmatch(line)):
+            entries[(match[1].capitalize(), int(match[2]))] = match[3]
+    return entries
+
+
+def mapping_problem(worktree, issue, sha, progress):
+    items = [("Acceptance", number, text) for number, text in enumerate(acceptance_items(issue.get("body")), 1)]
+    for number, row in enumerate(rulings(issue), 1):
+        text = row["body"].lstrip().removeprefix("Ruling:").strip().partition("\n")[0]
+        items.append(("Ruling", number, f"{row['html_url']}: {text}" if row.get("html_url") else text))
+    entries = ruling_map(progress)
+    missing = [f"{kind} {number} ({summary(text)})" for kind, number, text in items
+               if not mapped(worktree, entries.get((kind, number), ""), sha)]
+    if missing:
+        return ("progress.md must map each trusted Ruling: comment and acceptance item to a commit on the branch "
+                "or an evidence link, one '- Acceptance <n>: <sha or link>' or '- Ruling <n>: <sha or link>' line "
+                f"each under a '## Ruling map' heading; unmapped: {'; '.join(missing)}")
+    return None
+
+
+def summary(text, limit=160):
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def mapped(worktree, target, sha):
+    if any(usable_link(link) for link in LINK.findall(target)):
+        return True
+    return any(git(worktree, "merge-base", "--is-ancestor", token, sha)[0] == 0 for token in COMMIT.findall(target))
+
+
+def usable_link(link):
+    try:
+        parsed = urlsplit(link)
+        host = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return False
+    return bool(host and HOST.fullmatch(host))

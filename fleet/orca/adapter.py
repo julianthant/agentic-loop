@@ -8,11 +8,13 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.advisor import mail_message, service_environment
+from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
-from fleet.orca.launch import launch_agent, launched
+from fleet.orca.interrupt import interrupt_turn
+from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import prepared_checkout
+from fleet.orca.prune import checked_out, checkout_path, create_worktree, prepared_checkout, shown_worktree, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -72,7 +74,8 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False):
+    def call(self, *args, timeout=None, service=False, operation=None, run_host=False, envelope=False):
+        operation = operation or " ".join(args[:2])
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
         remote_account = remote and args[0] == "account"
@@ -81,7 +84,7 @@ class Orca:
             if remote and not service and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and not service and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
+            elif remote and not service and args[0] == "orchestration" and (run_host or args[1] in {"worker-stop", "worker-show", "request-show"}):
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -98,14 +101,13 @@ class Orca:
                 code, stdout, *rest = self.runner(argv, timeout, **options)
                 stderr = rest[0] if rest else ""
         except OSError as error:
-            raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
+            raise OrcaError(f"{operation}: {error}") from error
         if over_ssh and code == 255:
             raise OrcaError("SSH could not reach the Orca account host")
         try:
             data = json.loads(stdout)
         except ValueError as error:
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): invalid JSON; "
-                            f"{failure_text(None, stderr)}") from error
+            raise OrcaError(f"{operation} failed (exit {code}): invalid JSON; {failure_text(None, stderr)}") from error
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
             envelope = data if isinstance(data, dict) else {}
             payload = envelope.get("result")
@@ -114,17 +116,17 @@ class Orca:
             reason = error.get("code") if isinstance(error, dict) else None
             detail = error.get("data") if isinstance(error, dict) else None
             retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
-            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {failure_text(receipt, stderr)}",
-                                reason, retry)
+            failure = OrcaError(f"{operation} failed (exit {code}): {failure_text(receipt, stderr)}", reason, retry)
             failure.receipt = receipt
             if args[:2] == ("orchestration", "worker-start") and retry is None and reason != "request_mismatch":
                 status = receipt.get("status") or receipt.get("state")
                 failure.refused = status == "failed" or (
                     status is None and (envelope.get("ok") is False or receipt.get("failedStage"))
-                    and reason not in {"runtime_timeout", "start_outcome_unknown"}
+                    and reason not in TERMINAL_GONE | {"runtime_timeout", "start_outcome_unknown"}
                 )
             raise failure
-        return data.get("result") or {}
+        result = data.get("result") or {}
+        return (result, data.get("id")) if envelope else result
 
     def terminal_output(self, argv, timeout):
         deadline = monotonic() + timeout
@@ -158,7 +160,8 @@ class Orca:
                     return receipt
                 sleep(min(0.2, remaining()))
         finally:
-            self.call("terminal", "close", "--terminal", handle, timeout=min(timeout, 5))
+            from fleet.loop.run.ownership import guarded_close
+            guarded_close(self, handle, action="transport", timeout=min(timeout, 5))
 
     def create_run(self, terminal, *, request):
         receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,
@@ -189,27 +192,33 @@ class Orca:
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
+                     hold_replacement=None):
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
+        if agent == "codex" and self.environment in (None, "local") and not self.ssh_alias:
+            require_codex_wrapper()
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
         def start(path, prompt):
+            nonlocal worktree
+            worktree = path
             if goal_first:
                 return launch_agent(self, path, agent, model, effort, prompt, request, operation,
-                                    host=launch_host, note_host=note_host)
+                                    host=launch_host, note_host=note_host, hold_replacement=hold_replacement)
             command = ("orchestration", "worker-start", "--spec", prompt, "--worktree", f"path:{path}",
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,
                        *(("--from", self.coordinator) if self.coordinator else ()), "--full")
-            return worker_start_receipt(self, agent, command)
+            return worker_start_receipt(self, agent, command, before_retry=before_retry, hold_replacement=hold_replacement)
         started = self._start_on_account(lock_name, agent, account, reselect, before_start,
                                          lambda prepared: start(*(prepared or (worktree, brief))))
-        self.rename_tab(started["terminal"], title)
+        with worker_terminal(self, worktree, started) as terminal:
+            self.rename_tab(terminal, title)
         return started
 
     def _start_on_account(self, lock_name, agent, account, reselect, before_start, start):
@@ -233,7 +242,7 @@ class Orca:
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []
                              if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
                 if not receipt.get("dispatchId") or len(terminals) != 1:
-                    raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
+                    raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal", "pane_unconfirmed")
                 terminal = terminals[0]
                 try:
                     if system:
@@ -277,8 +286,8 @@ class Orca:
         if status != 0:
             raise OrcaError("the worker host did not bind the Fleet lease environment")
 
-    def interrupt(self, terminal):
-        return self.call("terminal", "send", "--terminal", terminal, "--text", "\x1b")
+    def interrupt(self, dispatch, terminal, body):
+        return interrupt_turn(self, dispatch, terminal, body)
 
     def list_workers(self, run):
         workers, cursor = [], None
@@ -290,14 +299,13 @@ class Orca:
             if not cursor:
                 return workers
 
+    def stop_target(self, dispatch, *, terminal):
+        return self.worker_state(dispatch, terminal=terminal)
+
     def stop_worker(self, dispatch, *, terminal=None):
-        if launched(dispatch):
-            self.close_terminal(terminal)
-            return {}
-        result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
-        if terminal and result.get("processAction") != "closed_agent_terminal":
-            self.close_terminal(terminal)
-        return result
+        if terminal:
+            return self.call("terminal", "close", "--terminal", terminal)
+        return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
 
     def close_terminal(self, terminal):
         try:
@@ -341,6 +349,9 @@ class Orca:
     def terminal_alive(self, terminal):
         return not worker_settled(self, None, terminal=terminal)
 
+    def show_terminal(self, terminal, *, timeout):
+        return self.call("terminal", "show", "--terminal", terminal, timeout=timeout)
+
     def ping(self, timeout=None):
         remote = self.environment not in (None, "local")
         if timeout is None:
@@ -350,43 +361,39 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
+    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
+        repo = checkout_path(self, repo)
         try:
-            return self._ticket_worktree(branch)
+            row = ticket_worktree(self, repo, branch, issue)
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
-        repo = prepared_checkout(self, repo)
-        create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                  "--base-branch", base, "--no-parent", "--setup", "skip")
-        try:
-            created = self.call(*create)
-        except OrcaError as error:
-            if error.request is None:
-                raise
+            repo = prepared_checkout(self, repo)
             try:
-                created = self.call(*create, "--retry-request", error.request)
-            except OrcaError as again:
-                if again.code != "retry_not_replayable":
-                    raise
-                return self._ticket_worktree(branch)
-        if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
-            on_create(path)
-            actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
-            if on_receipt:
-                on_receipt(path, actual or branch, worktree.get("head"))
-            if actual not in ("", branch):
-                error = OrcaError(f"Orca allocated a different branch for {branch}")
-                error.refused = True
-                raise error
-            return path
-        return self._ticket_worktree(branch)
+                path = create_worktree(self, repo, branch, base, issue, on_create, on_receipt)
+            except OrcaError as failure:
+                failure.args = (f"{branch} issue {issue}: {failure}",)
+                raise
+            if path:
+                return path
+            row = ticket_worktree(self, repo, branch, issue)
+        if row.get("linkedIssue") != issue:
+            self._set_link(row["path"], "issue", issue)
+        return row["path"]
+
+    def link_pr(self, worktree, number):
+        if shown_worktree(self, worktree, f"pr {number}").get("linkedPR") != number:
+            self._set_link(worktree, "pr", number)
+
+    def worktree_branch(self, path):
+        return checked_out(shown_worktree(self, path, "branch"))
+
+    def _set_link(self, path, kind, number):
+        try:
+            self.call("worktree", "set", "--worktree", f"path:{path}", f"--{kind}", str(number))
+        except OrcaError as error:
+            error.args = (f"{path} {kind} {number}: {error}",)
+            raise
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")
-
-    def _ticket_worktree(self, branch):
-        worktree = self.call("worktree", "show", "--worktree", f"branch:{branch}").get("worktree") or {}
-        if worktree.get("isMainWorktree") or not worktree.get("path"):
-            raise OrcaError(f"branch {branch} has no ticket worktree")
-        return worktree["path"]

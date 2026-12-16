@@ -34,6 +34,8 @@ class ThresholdMoveTests(LoopCase):
 
     def lease(self, issue, *, age, account="acct-plus"):
         session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", account, ROUTE, "normal")
+        orca = self.orcas["mac"]
+        orca.lease_terminals = getattr(orca, "lease_terminals", {}) | {session.dispatch: session.terminal}
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
 
@@ -168,7 +170,7 @@ class ThresholdMoveTests(LoopCase):
 
     def test_last_call_moves_an_idle_coder_to_another_seat_in_the_same_worktree(self):
         orca = self.orcas["mac"]
-        worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main")
+        worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main", issue=1)
         self.usage("acct-plus", session=98, spare=10)
         self.check()
         self.clock.now += 60

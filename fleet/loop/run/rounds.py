@@ -3,17 +3,21 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
-from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, landing, parking, settlement
-from fleet.loop.run._dependency_wait import blockers, stale_wait
+from fleet.loop.issue import decision_issue
+from fleet.loop.run import actions, gates, landing, landing_tracking, parking, settlement
+from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
 from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock,
                                     stop_confirmed, stop_reserved_worker, track_launch_hold, worker_request)
-from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.dependency_resume import (RESUME, RESUME_HOLD, fresh_blocker_state, hold_resume, resume_hold,
+                                             ticket_refusal)
+from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
+from fleet.store.ci_skips import ci_skip
 from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
@@ -22,35 +26,7 @@ ROUND_LIMIT = 3
 FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
-RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
-
-
-def blocker_states(loop, repository, states, snapshots):
-    refs = set().union(*(blockers(state) for state in states.values()))
-    evidence = {ref: snapshots[ref] for ref in refs & snapshots.keys()}
-    samples = loop._blocker_samples.get(repository, {})
-    if missing := refs - evidence.keys():
-        evidence.update({ref: samples[ref] for ref in missing & samples.keys()})
-        loop.jobs.submit(("round blockers", repository), partial(sample_blockers, loop, repository, missing))
-    else:
-        loop._blocker_samples.pop(repository, None)
-    return evidence
-
-def sample_blockers(loop, repository, refs):
-    samples = {}
-    for ref in sorted(refs):
-        try:
-            samples[ref] = fresh_blocker_state(loop, ref)
-        except TrackingError:
-            samples[ref] = None
-    loop._blocker_samples[repository] = samples
-
-
-def fresh_blocker_state(loop, ref):
-    repo, number = ref
-    registered = next((project.repository for project in loop.projects if project.repository.casefold() == repo), repo)
-    return loop.tracking.fresh_issue(registered, number).get("state")
 
 
 def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None):
@@ -84,37 +60,42 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                           if evidence[repo, number] not in ("open", "closed")]
             if unresolved:
                 reason += " (unresolved: " + ", ".join(unresolved) + ")"
-            elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
+            elif any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
                 flags.extend(stale_wait(state, evidence, ticket, issue in leased))
                 continue
+            elif others := other_blockers(state, ticket, evidence):
+                reason, condition = resume_hold(f"the ticket is still blocked by {ref_names(state.repository, others)}"), RESUME_HOLD
             elif state.resume_rounds >= ROUND_LIMIT:
                 reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"
             else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
-        gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        gate_hold = bool(reason and reason.startswith(gates.GATE_PENDING))
+        if gate_hold and gates.handed_back_at(state) is None:
+            reason = None
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
-        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
+        if base_red.waiting(state):
+            pending.append(state)
+            continue
+        approval_hold = state.state == "landing" and reason == approval.WAIT
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold or approval_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            if gate_hold:
-                condition = "landing-gate"
+            condition = "landing-gate" if gate_hold or approval_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
-            landing_retry = state.state == "landing_retry"
-            if state.ci_rounds >= ROUND_LIMIT:
-                count = "CI or landing" if landing_retry else "red CI"
-                reason = f"stuck: {state.ci_rounds} {count} rounds"
-                condition = "landing-round" if landing_retry else "ci-round"
+            reason, condition, watch = parking.retry_action(state)
+            if watch:
                 pending.append(state)
-            elif not ticket.open_blockers:
-                planned.append(Action(state.state if landing_retry else "ci_retry", issue, "coder", state.ci_rounds, state.tier))
-        elif state.state == "ci_green" and not reason:
+            elif reason is None and not ticket.open_blockers:
+                kind = state.state if state.state == "landing_retry" else "ci_retry"
+                planned.append(Action(kind, issue, "coder", state.ci_rounds, state.tier))
+        elif state.state in ("ci_green", "reviewing") and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
             elif not ticket.open_blockers:
@@ -152,27 +133,31 @@ def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
-        if state.state in ("ci_failed", "landing_retry"):
-            work = reset_ci_rounds
+        if base_red.waiting(state):
+            work = landing_tracking.resume
+        elif state.state in ("ci_failed", "landing_retry"):
+            work = parking.pending_round(state)
         elif state.state == "fix":
             work = reset_fix_rounds
         elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
             key, work = landing.job_key(state), landing.advance
         else:
             continue
-        loop.jobs.submit(key, partial(work, loop, project, state))
+        report = {"repository": state.repository, "kind": key[1], "issue": state.issue, "role": "loop"}
+        loop.jobs.submit(key, partial(work, loop, project, state), backoff=report, log=loop.log)
 
 
 def reset_ci_rounds(loop, project, state):
     repo, issue = state.key
-    if not has_ci_reset(loop.tracking.issue(repo, issue).get("comments") or [], state.updated_at):
+    row = decision_issue(loop.tracking, repo, issue, screen=partial(has_ci_reset, since=state.updated_at))
+    if not has_ci_reset(row.get("comments") or [], state.updated_at):
         return
     notes = state.notes
     if state.state == "ci_failed" and notes is None:
         workflow = loop.tracking.task_workflow(repo)
         run = latest_run(loop.tracking.commit_runs(repo, state.head_sha).values(), state, workflow)
         if run and run.get("status") == "completed" and run.get("conclusion") in RED:
-            notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
+            notes, _ = failed_jobs(loop.tracking, repo, state.head_sha, run)
     with open_project(project.database) as store:
         store.reset_round_ci_count(state, notes=notes)
 
@@ -181,7 +166,8 @@ def reset_fix_rounds(loop, project, state):
     with open_project(project.database) as store:
         verdict = store.canonical_verdict(*state.key, state.head_sha)
     since = verdict.recorded_at if verdict else state.updated_at
-    if has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+    row = decision_issue(loop.tracking, *state.key, screen=partial(has_fix_reset, since=since))
+    if has_fix_reset(row.get("comments") or [], since):
         with open_project(project.database) as store:
             store.reset_round_fix_count(state)
 
@@ -228,8 +214,11 @@ def check_ci(loop, project, state):
         if not store.match_unleased_round(state):
             return
         if not parking.owns_round(store, state) and not stop_confirmed(
-                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal,
+                host=state.host, handoff=(project.database, state)):
             raise OrcaError("waiting for the coder that handed off CI to stop")
+    if skipped := ci_skipped(loop, project, state):
+        return skipped
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
@@ -238,23 +227,36 @@ def check_ci(loop, project, state):
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
-    notes = blocked = failure = None
+    notes = blocked = failure = errors = None
     if conclusion != "success" and conclusion not in RED:
         reference = run.get("html_url") or f"Actions run {run['id']}"
         blocked = f"Task CI ended with {conclusion or 'no conclusion'} ({reference}). Resolve CI and requeue the ticket."
     elif conclusion in RED and state.ci_rounds + 1 < ROUND_LIMIT:
-        notes = failed_jobs(loop.tracking, repo, sha, run)
+        notes, errors = failed_jobs(loop.tracking, repo, sha, run)
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return state
     if conclusion in RED:
         pulls = [pull["number"] for pull in run.get("pull_requests") or []
                  if (pull.get("base") or {}).get("ref") == project.base_branch]
-        failure = failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")])
+        blocked, parked = landing_tracking.park(loop.tracking, state, project, run=run, errors=errors)
+        notes, failure = notes or blocked, failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")], **parked)
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
                                  notes=notes, blocked=blocked, failure=failure):
             return store.ticket_round(*state.key)
+
+
+def ci_skipped(loop, project, state):
+    with open_project(project.database) as store:
+        if state.state != "ci_pending" or not ci_skip(store, *state.key, state.head_sha):
+            return None
+    _, info = read_ticket(decision_issue(loop.tracking, *state.key), loop.machine["tiers"])
+    if info.kind.casefold() == "ui":
+        return None
+    with open_project(project.database) as store:
+        store.settle_round_ci(state, "ci_green")
+        return store.ticket_round(*state.key)
 
 
 def reconcile_round(loop, project, state, watch_ci):
@@ -267,11 +269,7 @@ def reconcile_round(loop, project, state, watch_ci):
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
                 return "conflict" if state and conflicted(state) else None
-            fresh = loop.tracking.fresh_issue(*state.key)
-            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
-            if ticket.open and not held_or_nonwork(ticket):
-                return settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
-                                            comments=fresh.get("comments") or [])
+            return settlement.reconcile_unleased(loop, project, state)
     except BlockingIOError:
         return
     except (GitHubError, StoreError, TrackingError) as error:
@@ -280,20 +278,12 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen, cursor = {None}, None
-    while True:
-        report = tracking.ci_errors(repo, sha, cursor)
-        for job in report["jobs"]:
-            if job["run_id"] == run["id"]:
-                if job.get("error") and not job["errors"]:
-                    raise TrackingError(f"CI errors unavailable for {job['name']}")
-                lines.extend((f"{job['name']}:", *job["errors"]))
-        cursor = report.get("next")
-        if cursor is None:
-            return "\n".join(lines)
-        if cursor in seen:
-            raise TrackingError("CI errors pagination did not advance")
-        seen.add(cursor)
+    errors = list(failed_run_jobs(tracking, repo, sha, run["id"]))
+    for job in errors:
+        if job.get("error") and not job["errors"]:
+            raise TrackingError(f"CI errors unavailable for {job['name']}")
+        lines.extend((f"{job['name']}:", *job["errors"]))
+    return "\n".join(lines), errors
 
 
 def request_key(state, replacing=None):
@@ -310,20 +300,26 @@ def request_key(state, replacing=None):
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
-def start(loop, project, info, seat, action, state, parked=None):
+def start(loop, project, seat, action, state, parked=None):
+    resume = action.kind == RESUME
+    held = partial(hold_resume, loop, state) if resume else lambda reason: None
     repo, issue = state.key
-    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
-    if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
-        return
+    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume else None
+    ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
+    if reason := ticket_refusal(ticket, current_info, state, evidence):
+        return held(reason)
     with open_project(project.database) as store:
-        if not store.match_unleased_round(state) or not current_head(store, state):
-            return
-        if action.kind == RESUME:
-            refs = blockers(state)
-            if not refs or not all(fresh_blocker_state(loop, ref) == "closed" for ref in sorted(refs)):
-                return
-            if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
-                raise OrcaError("waiting for the coder that parked on a dependency to stop")
+        if not store.match_unleased_round(state):
+            return held("the round changed or gained a lease before the resume")
+        if not current_head(store, state):
+            return held("the task branch head moved")
+        if (state := parking.prepare_dispatch(loop, store, state, current_info.gate, row)) is None:
+            return held("the gate round is not ready to dispatch")
+        if resume:
+            loop.resume_holds.pop(state.key, None)
+            with replacement_lock(project.database, issue, "coder"):
+                if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal, host=state.host, owner=None):
+                    raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
     if conflicted(state):
         kind, found = conflict_launch(loop, project, state, request)
@@ -349,18 +345,18 @@ def start(loop, project, info, seat, action, state, parked=None):
             return outcome
     if isinstance(seat, str):
         return seat
-    orca = loop.orcas[seat.host]
-    session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
-                                         machine=loop.machine, round_state=state,
-                                         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
+    session, base = actions.start_worker(
+        loop.orcas[seat.host], loop.accounts, project, current_info, seat, action, request, run=loop.run_id,
+        machine=loop.machine, round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
+        tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            owned = current_head(store, state) and store.open_round_lease(
-                state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            owned = current_head(store, state) and parking.bind_round(store, state, partial(
+                store.open_round_lease, state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
             if owned and parked is not None:
                 store.forget_parked_coder(parked)
     if not owned:
-        stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
+        stop_reserved_worker(loop.orcas[seat.host], loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
@@ -378,15 +374,14 @@ def current_head(store, state):
 
 
 def card_updates(ticket, info, lease):
-    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route),
-              ("status", info.status, "In Progress"))
+    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route))
     return [(field, expected) for field, current, expected in fields if current != expected]
 
 
 def reconcile_card(tracking, project, issue, session):
     repo = project.repository
     with advisor_lock(repo, issue):
-        ticket, info = read_ticket(tracking.fresh_issue(repo, issue))
+        ticket, info = read_ticket(decision_issue(tracking, repo, issue))
         if not ticket.open or held_or_nonwork(ticket):
             return
         with open_project(project.database) as store:

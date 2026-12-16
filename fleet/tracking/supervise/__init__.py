@@ -1,9 +1,12 @@
 import sys
+from functools import partial
 from time import time
 
+from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.store.run_breaker import mark_woken, pending_wakes
+from fleet.store.run_breaker import mark_escalated, mark_woken, pending_escalations, pending_wakes
+from fleet.tracking.release import matching_pulls, release_heads
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -51,6 +54,31 @@ def red_runs(runs, branches):
             yield branch, newest
 
 
+def red_pull_runs(runs, heads, workflows):
+    newest = {}
+    for run in runs:
+        workflow = str(run.get("path") or "").split("@")[0].rsplit("/", 1)[-1]
+        if (run.get("event") != "pull_request" or workflow not in workflows or run.get("status") != "completed"
+                or run.get("conclusion") in ("cancelled", "skipped")):
+            continue
+        for number, base in matching_pulls(run, heads):
+            key = number, base, workflow
+            if key not in newest or (run.get("created_at") or "") > (newest[key].get("created_at") or ""):
+                newest[key] = run
+    alerts = {}
+    for (number, base, _), run in sorted(newest.items(), key=lambda item: item[1].get("created_at") or ""):
+        if run.get("conclusion") in RED:
+            alerts.setdefault((number, base, run.get("head_sha"), run.get("run_attempt")), run)
+    for (number, base, sha, attempt), run in alerts.items():
+        yield number, base, f"{number}@{sha}/{attempt}", run
+
+
+def pull_list(red, woken):
+    return [{"repository": repo, "pull": number, "branch": base, "key": key, "run": run["id"],
+             "conclusion": run.get("conclusion"), "url": run.get("html_url"), "woken": f"{repo}#{key}" in woken}
+            for repo, number, base, key, run in red]
+
+
 def release_list(red, woken):
     return [{"repository": repo, "branch": branch, "run": run["id"], "conclusion": run.get("conclusion"),
              "url": run.get("html_url"), "woken": run["id"] in woken} for repo, branch, run in red]
@@ -70,28 +98,54 @@ def _terminals(orca):
     return orca.call("terminal", "list", timeout=10).get("terminals") or []
 
 
-def orchestrator(orca):
+def orchestrator(orca, accounts=None):
+    if accounts is not None and (terminal := registration(accounts).get("terminal")):
+        return terminal
     try:
         return tab(orca, ORCHESTRATOR_TITLE)
     except OrcaError:
         return None
 
 
-def wake_runner_trips(orca, repository, database):
-    pending = pending_wakes(database)
-    terminal = orchestrator(orca) if pending else None
-    failure = None
-    for row in pending:
-        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}")
+class RunnerWakeError(Exception):
+    pass
+
+
+def not_run_alert(repository, row):
+    return (f"Red full-suite run in {repository}: it has not run {row['count']} times in a row: {row['reason']}. "
+            f"Runs {row['first']} at {row['first_sha']} and {row['latest']} at {row['sha']}. "
+            "See Needs a decision.")
+
+
+def backlog_count(rows, noun):
+    older = len(rows) - 1
+    return f" Covers {older} older {noun}{'s' if older != 1 else ''}." if older else ""
+
+
+def wake_runner_trips(orca, repository, database, accounts):
+    wakes = []
+    if trips := pending_wakes(database):
+        row = trips[-1]
+        message = f"Full-suite circuit breaker in {repository}: {row['reason']}. Run {row['id']} at {row['sha']}."
+        wakes.append((f"fleet-runner-wake:{repository}:{row['id']}", message + backlog_count(trips, "trip"),
+                      partial(mark_woken, database, trips)))
+    if alerts := pending_escalations(database):
+        row = alerts[-1]
+        message = not_run_alert(repository, row) + backlog_count(alerts, "escalation")
+        wakes.append((f"fleet-runner-escalation:{repository}:{row['id']}", message,
+                      partial(mark_escalated, database, alerts)))
+    terminal = registration(accounts).get("terminal") if wakes else None
+    failure, undelivered = None, 0
+    for request_key, message, settle in wakes:
+        request = retry_id(request_key)
         try:
             status = orca.call("orchestration", "request-show", "--request", request, "--full")
             receipt = (status.get("receipt") or {}) if (
                 status.get("state") == "completed" and status.get("method") == "terminal.send") else {}
             if (receipt.get("send") or {}).get("accepted") is not True:
                 if not terminal:
+                    undelivered += 1
                     continue
-                message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
-                           f"Run {row['id']} at {row['sha']}.")
                 receipt = orca.call("terminal", "send", "--terminal", terminal, "--text", message, "--enter",
                                     "--retry-request", request)
                 if (receipt.get("send") or {}).get("accepted") is not True:
@@ -99,9 +153,11 @@ def wake_runner_trips(orca, repository, database):
         except (OrcaError, TimeoutError) as error:
             failure = failure or error
         else:
-            mark_woken(database, row["id"])
+            settle()
     if failure:
         raise failure
+    if undelivered:
+        raise RunnerWakeError(f"{NO_ORCHESTRATOR}; {undelivered} wake{'s' if undelivered != 1 else ''} pending")
 
 
 class Supervisor:
@@ -191,7 +247,8 @@ class Supervisor:
         if not previous or previous == terminal:
             return
         try:
-            self.orca.close_terminal(previous)
+            from fleet.loop.run.ownership import guarded_close
+            guarded_close(self.orca, previous, accounts=self.checks)
         except Exception as error:
             print(f"fleet serve: watch_loop: {error}", file=sys.stderr)
 
@@ -210,7 +267,7 @@ class Supervisor:
             remember_start_wake(self.checks, code["head"])
 
     def _wake_start_failure(self, failure):
-        terminal = orchestrator(self.orca)
+        terminal = orchestrator(self.orca, self.checks)
         if not terminal:
             return False
         try:
@@ -222,26 +279,49 @@ class Supervisor:
 
     def watch_release(self):
         now = self.clock()
-        red = []
+        red, pulls = [], []
+        unavailable = set()
         for project in self.projects:
-            sample = self.poller.snapshot(project["repository"])["runs"]
+            snapshot = self.poller.snapshot(project["repository"])
+            sample = snapshot["runs"]
             if sample.get("stale") or sample.get("data") is None:
                 return
             branches = dict.fromkeys(project[key] for key in ("staging_branch", "production_branch"))
             red += [(project["repository"], branch, run)
                     for branch, run in red_runs(sample["data"].values(), branches)]
+            workflows = project.get("release_workflow")
+            if isinstance(workflows, list) and len(workflows) > 1:
+                current = snapshot["pulls"]
+                if current.get("stale") or current.get("error") or current.get("data") is None:
+                    unavailable.add(project["repository"])
+                    continue
+                heads = release_heads(current["data"], branches)
+                pulls += [(project["repository"], *row)
+                          for row in red_pull_runs(sample["data"].values(), heads, workflows)]
         record = self.checks.check_state("release_ci")["result"] or {}
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
+        pull_woken = list(record.get("pull_woken", []))
         listed = release_list(red, woken)
-        pending = [row for row in listed if not row["woken"]]
-        terminal = orchestrator(self.orca) if pending else None
+        pull_listed = pull_list(pulls, set(pull_woken))
+        pending = [row for row in listed + pull_listed if not row["woken"]]
+        pull_listed.extend(row for row in record.get("pulls", []) if row["repository"] in unavailable)
+        terminal = orchestrator(self.orca, self.checks) if pending else None
         try:
             for row in pending if terminal else ():
-                self.orca.send_text(terminal, f"Red {row['branch']} CI in {row['repository']}: run {row['run']} "
+                where = f"pull request #{row['pull']} into {row['branch']}" if "pull" in row else row["branch"]
+                self.orca.send_text(terminal, f"Red {where} CI in {row['repository']}: run {row['run']} "
                                               f"{row['conclusion']} {row['url']}. Decide whether to dispatch planners.")
                 row["woken"] = True
-                woken.add(row["run"])
+                if "pull" in row:
+                    pull_woken.append(f"{row['repository']}#{row['key']}")
+                else:
+                    woken.add(row["run"])
         finally:
             kept = sorted(woken)[-KEEP_WOKEN:]
-            if listed != record.get("red") or kept != record.get("woken", []):
-                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept})
+            active = {f"{row['repository']}#{row['key']}" for row in pull_listed}
+            history = [key for key in pull_woken if key not in active][-KEEP_WOKEN:]
+            pull_kept = history + [key for key in pull_woken if key in active]
+            if (listed != record.get("red") or kept != record.get("woken", [])
+                    or pull_listed != record.get("pulls", []) or pull_kept != record.get("pull_woken", [])):
+                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept,
+                                                        "pulls": pull_listed, "pull_woken": pull_kept})

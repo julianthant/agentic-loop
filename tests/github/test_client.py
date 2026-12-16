@@ -8,6 +8,7 @@ from unittest.mock import patch
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from tests.github.fake import FakeGh
+from tests.config import write_workflows
 
 
 class GitHubClientTest(TestCase):
@@ -53,6 +54,7 @@ class GitHubClientTest(TestCase):
 
 
 def project(root):
+    write_workflows(Path(root), "release.yml")
     Path(root, "fleet.toml").write_text(
         'repository = "team/project"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
         'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "prod"\n'

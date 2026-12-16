@@ -1,5 +1,4 @@
 import tempfile
-import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,9 +35,11 @@ def record_verdicts(tracking, *, legacy=False):
     write, canonical = tracking.write, {}
 
     def recorded(body):
-        if body["action"] != "verdict":
+        owner = (body.get("dispatch"), body.get("terminal"))
+        if body["action"] not in ("verdict", "verdict_receipt"):
+            if "verdict_url" in body:
+                canonical[owner] = {"url": body["verdict_url"]}
             return write(body)
-        owner = (body["dispatch"], body["terminal"])
         if owner in canonical:
             return canonical[owner]
         row = tracking.lease("reviewer")
@@ -64,8 +65,8 @@ class VerdictCommandTest(CommandCase):
         findings = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
         findings.write("1. Rename the helper.\n")
         findings.close()
-        self.addCleanup(Path(findings.name).unlink)
         self.findings = findings.name
+        self.addCleanup(Path(self.findings).unlink)
 
     def deliver(self, kind="FIX", *, round_no=None, **session):
         session = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer"} | session
@@ -77,14 +78,12 @@ class VerdictCommandTest(CommandCase):
 
     def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):
         self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
-        self.assertEqual(self.github.posted, [
-            ("team/project", 14, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."),
-        ])
+        expected = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."
+        self.assertEqual(self.github.posted, [("team/project", 14, expected)])
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
-        code, output = self.deliver()
-        self.assertEqual(code, 0, output)
-        self.assertIn("already delivered", output)
+        self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
+        self.assertEqual(self.deliver(terminal="wrong")[0], 1)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
     @property
@@ -102,7 +101,7 @@ class VerdictCommandTest(CommandCase):
 
     def replace_coder(self, **session):
         with open_project(self.database) as store:
-            [coder] = store.list_leases()
+            [coder] = [row for row in store.list_leases() if row.role == "coder"]
             store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next", **session))
 
     def relay(self, orcas):
@@ -123,7 +122,10 @@ class VerdictCommandTest(CommandCase):
         return output
 
     def advisor(self):
-        self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": "Advising"})
+        advisor = REVIEWER | {"tier": "top"}
+        self.tracking.leases.append(lease_row("advisor", advisor, commit=SHA) | {"stage": "Advising"})
+        with open_project(self.database) as store:
+            store.open_lease(14, "advisor", repository=REPO, stage="Advising", session=LeaseSession(**advisor))
 
     def ask(self, *reasons):
         self.tracking.comments += [comment(f"Escalation {i}: {reason}") for i, reason in enumerate(reasons, 1)]
@@ -337,7 +339,7 @@ class VerdictCommandTest(CommandCase):
             [before] = store.list_leases()
         self.diagnose(RecordingOrca())
         with open_project(self.database) as store:
-            [after] = store.list_leases()
+            [after] = [row for row in store.list_leases() if row.role == "coder"]
         self.assertEqual((after.updated_at, after.prompted_at), (before.updated_at, before.prompted_at))
 
     def test_two_outstanding_requests_keep_their_rounds_even_if_the_older_answer_retries(self):
@@ -360,6 +362,7 @@ class VerdictCommandTest(CommandCase):
 
     def test_a_diagnosis_needs_an_advisor_lease_and_an_escalation(self):
         code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 1, output)
         self.assertIn("no advisor lease", output)
         self.advisor()
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 1)
@@ -394,7 +397,3 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("reviewer lease", output)
         self.assertEqual((self.github.posted, self.orca.sent), ([], []))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
-
-
-if __name__ == "__main__":
-    unittest.main()

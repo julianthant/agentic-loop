@@ -1,0 +1,110 @@
+import type { Row } from './model.ts'
+
+export type Explanation = { title: string; bullets: string[] }
+type Context = { parent?: string | null; stale?: string | null }
+
+const MOST = 3
+const LONGEST = 220
+const AREA = /^[a-z0-9][\w.-]*(?:\s*\/\s*[\w.-]+)*:\s+(?=\S)/
+const LANE = /^[a-z0-9][\w.-]*\s*\/\s*([\w.-]+)$/
+const FIELD = /^(?:[-*]\s+)?[*_]{0,2}(summary|plain summary|in plain language|tl;?dr|outcome|work|tasks|expected|acceptance|done when|stop when|owned paths|always allowed[^:]*|branch|checks|skills|milestone|parent|blocked by|do not touch|tier|kind|gate|now|notes|merged|rules|evidence|full list|spec|design and ruling|planner decisions|planning notes|constraints|coder|reviewer|public repository rule)[*_]{0,2}\s*:[*_]{0,2}\s*(.*)$/i
+const SUMMARY = ['summary', 'plain summary', 'in plain language', 'tldr']
+const PURPOSE = ['outcome', 'goal', 'purpose', 'problem', 'symptom', 'intro']
+const WORK = ['work', 'tasks', 'expected', 'what to build', 'solution', 'output']
+const ACCEPTANCE = ['acceptance', 'acceptance criteria', 'done when']
+const BACKGROUND = /^(?:today|currently|found|seen|note|notes|this follows|follows|screenshots?|evidence|plan and evidence|plan|see|reported|source|the sub-issues)\b|\bsub-issues of this feature\b/i
+const CHECK_ONLY = /^(?:an? |the |add |update )?(?:focused |failing |regression |existing |unit )*(?:tests?|checks?|readme|changelog|docs|documentation|pr body)\b|^(?:post|every sub-issue|status may)\b|\bposted on #/i
+const FILE_PATH = /(?:^|[\s(])(?:~|\.{1,2})?\/?[\w.@*-]+(?:\/[\w.@*-]+)*\/(?:[\w.@*-]+\.[a-z]{1,5}\b|(?=[\s,.;)]|$))|\.[a-z]{1,4}:\d+/i
+const LOG = /\b\d{4}-\d\d-\d\dT\d\d:|\b[0-9a-f]{12,}\b|^\s*at \S+ \(|^(?:\w*Error|Traceback|npm ERR!)\b/
+const SENTENCE_END = /(?<=[.!?][)"'”]*)(?<!\b(?:e\.g|i\.e|vs|cf|no|approx)\.)\s+(?=[^\sa-z])/
+const CLAUSE_END = /[;:—]\s|,\s(?:so|because|which|while|and|but)\s|,\s/g
+const SMALL = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was', 'its', 'has', 'have', 'each', 'when', 'than', 'then', 'not', 'one', 'can'])
+
+const capital = (text: string) => (/^[a-z][a-z'’-]*(?=[\s,.:;!?]|$)/.test(text) ? text[0].toUpperCase() + text.slice(1) : text)
+
+export function readableTitle(title: string) {
+  const plain = title.replaceAll('`', '').trim()
+  const lane = LANE.exec(plain)
+  return capital(lane ? lane[1].replace(/[-_]+/g, ' ') : plain.replace(AREA, ''))
+}
+
+function sectionsOf(body: string) {
+  const text = body.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<details\b[\s\S]*?(?:<\/details>|$)/gi, '')
+    .replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\s*\1[^\n]*|$(?![\s\S]))/gm, '\n')
+  const sections = new Map<string, string[]>()
+  let name = 'intro'
+  const add = (line: string) => sections.set(name, [...(sections.get(name) ?? []), line])
+  for (const line of text.split('\n')) {
+    const heading = /^\s*#{1,6}\s+(.*?)[\s#:]*$/.exec(line)
+    const field = heading ? null : FIELD.exec(line)
+    if (heading) name = heading[1].toLowerCase()
+    else if (field) {
+      name = field[1].toLowerCase().replace(';', '')
+      add(field[2])
+    } else if (!/^\s*(?:>|\||!\[)/.test(line)) add(line)
+  }
+  return sections
+}
+
+const unitsOf = (lines: string[] = []) => lines.join('\n').split(/\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)])\s)/)
+  .map((block) => block.replace(/^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/, '')).map(clean).filter(Boolean)
+
+function clean(text: string) {
+  return text.replaceAll('`', '').replace(/~{2}[\s\S]*?~{2}/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\((?:seam|evidence)\s*:[^()]*(?:\([^()]*\)[^()]*)*\)/gi, '').replace(/\((?:check|test|tests|evidence)\)/gi, '')
+    .replace(/\([^()]*\)/g, (part) => (FILE_PATH.test(part.slice(1, -1)) || /https?:/.test(part) ? '' : part))
+    .replace(/https?:\/\/\S+/g, '').replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').replace(/^[.,;:\s]+(?=\s)/, '').trim()
+}
+
+const wordsOf = (text: string) => new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  .filter((word) => word.length > 2 && !SMALL.has(word)).map((word) => word.replace(/(?:ing|ed|es|s)$/, '')))
+
+function repeats(text: string, other: string) {
+  const [a, b] = [wordsOf(text), wordsOf(other)]
+  const shared = [...a].filter((word) => b.has(word)).length
+  return shared > 0 && (shared / a.size >= 0.75 || (shared / b.size >= 0.8 && (b.size > 3 || a.size < 2 * b.size)))
+}
+
+function shorten(text: string) {
+  if (text.length <= LONGEST) return text
+  const cuts = [...text.matchAll(CLAUSE_END)].map((found) => found.index).filter((at) => at > LONGEST / 3 && at < LONGEST)
+  const at = cuts.at(-1) ?? text.lastIndexOf(' ', LONGEST - 1)
+  return `${text.slice(0, at > 0 ? at : LONGEST)}…`
+}
+
+const usable = (text: string) => text.length > 8 && /\s/.test(text) && !text.endsWith(':') && !FILE_PATH.test(text) && !LOG.test(text) && !BACKGROUND.test(text)
+const sentencesOf = (unit: string) => unit.split(SENTENCE_END).map((text) => text.trim())
+const ended = (text: string) => (/[\p{L}\p{N})]$/u.test(text) ? `${text}.` : text)
+const firstOf = (unit: string) => sentencesOf(unit).slice(0, 1)
+
+function missingText(body: string | null | undefined, parent: string | null | undefined) {
+  const why = body?.trim() ? 'The issue does not describe the work beyond its title.' : 'The issue has no description yet.'
+  return parent ? [why, `It is part of the Feature “${readableTitle(parent)}”.`] : [why]
+}
+
+export function explain(row: Pick<Row, 'title' | 'body'>, { parent, stale }: Context = {}): Explanation {
+  const title = readableTitle(row.title)
+  const room = stale ? MOST - 1 : MOST
+  const sections = sectionsOf(row.body ?? '')
+  const units = (names: string[]) => names.flatMap((name) => unitsOf(sections.get(name)))
+  const bullets: string[] = []
+  const take = (candidates: string[], limit: number) => {
+    for (const text of candidates.sort((a, b) => +(a.length > LONGEST) - +(b.length > LONGEST))) {
+      if (bullets.length >= Math.min(limit, room)) return
+      if (usable(text) && ![title, ...bullets].some((said) => repeats(text, said))) bullets.push(ended(capital(shorten(text))))
+    }
+  }
+  take(units(SUMMARY).flatMap(sentencesOf), MOST)
+  if (!bullets.length) {
+    const work = [...units(WORK), ...units(ACCEPTANCE)].flatMap(firstOf)
+    const purpose = units(PURPOSE)
+    take(purpose.flatMap(firstOf).slice(0, 1), 1)
+    take(work.filter((text) => !CHECK_ONLY.test(text)), MOST)
+    if (bullets.length < 2) take(purpose.flatMap(firstOf), MOST)
+    if (!bullets.length) take([...purpose.flatMap(sentencesOf), ...work], MOST)
+  }
+  if (!bullets.length) bullets.push(...missingText(row.body, parent).slice(0, room))
+  if (stale) bullets.push(`This may be out of date. The issue was last read at ${stale}.`)
+  return { title, bullets }
+}

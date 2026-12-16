@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import HEAD, REPO, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
+from tests.config import write_workflows
 
 
 class CleanupCommandTest(unittest.TestCase):
@@ -88,6 +89,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         remote = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.database.parent.mkdir()
+        write_workflows(self.root, "ci.yml")
         (self.root / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\n'
             'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'
@@ -229,3 +231,22 @@ class OwnedCleanupCommandTest(unittest.TestCase):
             store.own_worktree(16, "mac", self.path, self.branch, self.sha)
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
         self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_not_planned_lists_the_unlanded_count_and_preserves_even_a_published_head(self):
+        self.abandon()
+        self.command("switch", self.branch)
+        for _ in range(2):
+            self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                         "commit", "--allow-empty", "-m", "Unlanded")
+        head = self.command("rev-parse", "HEAD")
+        self.command("switch", "main")
+        self.tracking.heads[self.branch] = head
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        with patch("fleet.cli.cleanup.decision_issue", return_value={"state": "closed", "state_reason": "not_planned"}):
+            for args in ((), ("--act",)):
+                code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"#15 {self.branch}: unlanded (2 commits)", out)
+                self.assertNotIn("would remove", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), head)

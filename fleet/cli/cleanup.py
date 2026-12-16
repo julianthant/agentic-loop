@@ -5,12 +5,14 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
+from fleet.cli import track
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
-from fleet.finish.owned import clean_abandoned, clean_owned
+from fleet.finish.owned import clean_abandoned, clean_owned, not_planned
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import TERMINAL_GONE
@@ -99,7 +101,7 @@ def finish_ledger(args, orca, pulls, heads):
 
 def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     owned = {(row.issue, row.detail if row.kind == "worktree" else row.identity)
-             for row in ledger if row.kind in ("worktree", "local_branch")}
+             for row in ledger if row.kind in ("worktree", "local_branch", "remote_branch")}
     in_use = {(pull.get("head") or {}).get("ref") for pull in pulls.values()
               if merged(pull) or (pull.get("state") or "").lower() != "closed"}
     results, states = [], {}
@@ -110,11 +112,12 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
         try:
             for number in sorted({number for number, branch in owned if branch in branches}):
                 if number not in states:
-                    states[number] = sample("issues", args.repo, number=number).get("state")
-                if states[number] != "closed":
+                    states[number] = decision_issue(track, args.repo, number)
+                if states[number].get("state") != "closed":
                     break
             else:
-                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act)
+                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act,
+                                check_unlanded=not_planned(states[issue]))
                 results.extend(unleased(project, issue, clean))
         except TrackingError as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))

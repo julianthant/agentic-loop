@@ -12,6 +12,7 @@ from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project, Tracking
 from tests.loop.run.support import FakeTracking, row
+from tests.config import write_workflows
 
 REPO = "example-org/example-app"
 SOL = "codex/gpt-sol/medium"
@@ -51,9 +52,24 @@ class ProvableOrca(FakeOrca):
     def start_worker(self, **fields):
         return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
 
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        for worker in self.workers:
+            if worker["dispatchId"] == dispatch and worker["state"] == "ready" and dispatch not in self.harness:
+                return {"worker": {"agentTerminalHandle": worker["terminal"], "state": "ready"}}
+        return super().worker_state(dispatch, timeout, terminal=terminal)
+
     def call(self, *args, **_):
+        if args[:2] == ("orchestration", "request-show"):
+            return super().call(*args, **_)
+        if args[:2] == ("terminal", "list"):
+            return {"terminals": [{"handle": worker["terminal"], "recordedPaneKey": "pane-1", "executionHostId": "host-a"}
+                                  for worker in self.workers if worker["state"] == "ready"],
+                    "hostScope": {"hostIds": ["host-a"]}}
         if args[:2] != ("terminal", "close"):
             raise AttributeError("call")
+        for worker in self.workers:
+            if worker["terminal"] == args[3]:
+                return self.stop_worker(worker["dispatchId"], terminal=args[3])
         self.close_terminal(args[3])
         return {}
 
@@ -64,6 +80,7 @@ class ControlsCase(unittest.TestCase):
         self.root = directory / "app"
         self.root.mkdir()
         (self.root / ".gitignore").write_text("roadmap/\n", encoding="utf-8")
+        write_workflows(self.root, "release.yml")
         (self.root / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
@@ -101,6 +118,10 @@ class ControlsCase(unittest.TestCase):
         orca = self.orcas.setdefault(target["environment"], ProvableOrca())
         orca.coordinator = target.get("coordinator")
         return orca
+
+    def allow_successor(self):
+        config = self.config / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace("sessions = 1", "sessions = 2"), encoding="utf-8")
 
     def add_remote_host(self):
         with (self.config / "config.toml").open("a", encoding="utf-8") as config:

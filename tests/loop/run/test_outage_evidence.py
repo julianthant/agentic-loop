@@ -11,7 +11,7 @@ from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, UsageReading
 
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, target
 from tests.orca.test_worker_start import unobserved_start
 
 from .support import MACHINE, ROUTE, LoopCase, row
@@ -232,7 +232,7 @@ class AdapterLaunch(FakeOrca):
         self.runner = Runner(*replies)
 
     def answer(self, argv, timeout):
-        if "worker-stop" in argv:
+        if argv[1:3] == ["terminal", "close"]:
             self.clock.now += 40
             if self.during_stop:
                 self.during_stop()
@@ -275,8 +275,8 @@ class AdapterEvidenceTest(LaunchCase):
         self.accounts.record_pass({MAC: UsageReading(at, ())}, now=at)
 
     def discovery_twice(self):
-        return (accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL, ok(STOPPED),
-                unobserved_start("second-dispatch", "second-pane"), DISCOVERY_TAIL,
+        return (accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL, target(), ok(STOPPED),
+                unobserved_start("second-dispatch", "second-pane"), DISCOVERY_TAIL, target("second-pane"),
                 ok(STOPPED | {"dispatchId": "second-dispatch"}))
 
     def test_a_good_reading_committed_during_the_stop_outranks_the_older_tail(self):
@@ -301,7 +301,7 @@ class AdapterEvidenceTest(LaunchCase):
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_an_unconfirmed_stop_holds_the_account_and_keeps_the_reservation(self):
-        error = self.launch_failing(accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL,
+        error = self.launch_failing(accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL, target(),
                           ok(STOPPED | {"state": "running"}))
         self.assertFalse(error.refused)
         self.assertEqual((self.usage().reason, self.usage().unreachable_kind), (UNREACHABLE, "discovery timed out"))

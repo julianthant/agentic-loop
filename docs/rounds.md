@@ -6,6 +6,22 @@ After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
 it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+
+When the ticket's `Owned paths:` line is a comma-separated list of pathspecs (each may sit in
+backticks; `none` owns nothing), `fleet done --pushed` fetches the base branch and lists the paths
+the pushed commit changes since its merge base with it, renames as both paths. A path outside the
+owned list and the project's `tickets.always_allowed` must be named in `pr-body.md`, with the reason it
+had to change; otherwise the command refuses and names each path. Pathspecs use git's glob form: a
+directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
+in prose skips the check with a notice. A changed path that matches the project's
+`tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
+exception edits are listed for review; this check runs for every ticket.
+
+An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a trusted `Ruling:`
+comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
+name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
+or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
+Landing-gate proof is not an evidence item; the landing round clears it. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 
@@ -41,31 +57,45 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Run `fleet done --blocked <reason>` to end the session and put the reason on
-the decision list. A coder whose session disappears before `fleet done` can
-be restarted in the same round. The loop restarts a coder at the next check once
-Orca confirms its session exited. An open operator question holds that restart until
-the answer arrives, and the answer restarts it. A coder that
-ends its turn is prompted once. If it then stays idle for 15 minutes after that
-prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
-whose overdue tool call was interrupted is restarted 15 minutes after the interrupt
-if nothing else happens. A live coder queued for custody or waiting on an open
-question is still left alone. Tickets using the existing workflow keep
-their coder lease until the coder explicitly hands off the round.
+Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
+when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
+links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
+Once the blockers close, a coder resumes from the saved progress in the same worktree.
+The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
-An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
-without progress if it has no lease, flag, open blocker, pending CI or landing
-wait, or planned action. The idle flag clears when the round moves or gets a
-lease. A round parked for an operator decision keeps its existing reason.
+After resolving an operator wait, link the open blocker in the same repository. From the project checkout
+in a [private operator shell](#resource-custody), supply the exact saved `round.blocked` text and blocker number.
+For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to choose a window" --dependency 57`.
+The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
+`changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
+A changed hold, lease, claim, pending start, release or open question prevents the redirect.
+The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
+
+Other `fleet done --blocked` reasons can put the round on the decision list. A coder that disappears before
+`fleet done` restarts in the same round at the next check once Orca confirms exit. An open operator question
+defers restart until the answer arrives. The loop prompts a coder once when its turn ends and restarts it
+after 15 idle minutes since the prompt, last turn event and last lease renewal. An overdue tool triggers
+a restart after 15 quiet minutes from the single interrupt attempt, even if Orca refuses it or the worker
+has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
+Tickets using the existing workflow keep their coder lease until explicit handoff.
+
+After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
+pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.
 
 ## Resource custody
 
-A project names each resource that one coder may use at a time in `fleet.toml`:
+In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
-```toml
-[custody.timing-window]
-host = "mac"
-```
+Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
+only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
+SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
+Without this digest tracking refuses operator writes. Keep the usual API token and use an encrypted connection off host.
+
+From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
+outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
+Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time.
+`GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
+At the budget, Fleet raises a decision and keeps the hold. Run `fleet custody release <resource> --operator` to grant the next waiter.
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
 Otherwise the coder joins the queue in arrival order, the command prints the holder
@@ -78,6 +108,15 @@ that reports it granted. `take` refuses while the loop is paused or the ticket i
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
+
+Both quiet modes hold fresh automatic coder and reviewer starts across projects on the resource's host.
+Other hosts, running sessions, prompts, wakes and replacements for existing leases continue.
+Each promotion gets a new hold and budget, both timed from the grant.
+
+- `quiet_start = "release"` holds starts until release or budget expiry (`max_minutes`, default 60), whichever comes first.
+  `fleet custody started` leaves the hold intact. Budget expiry allows starts while the holder keeps custody.
+- `quiet_start = true` holds starts until the first of measurement start, release or 20 minutes.
+  Mark measurement start with `fleet custody started <resource>` (add `--operator` for operator grants). Repeating it is safe.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff
@@ -93,8 +132,19 @@ named waiters first in that order, keeps the others in their order behind them a
 the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
 for a holder that cannot release it. If supplied, `--repo` must match the selected project.
 
-A hold older than the resource's `max_minutes` (default 60) raises one decision
-flag that names the holder. Fleet leaves the resource held.
+The grant names the hold's budget in minutes, and so does the mail that tells the
+next coder to take the resource before using it. The budget is
+`custody.<name>.max_minutes` when that value is a finite number greater than zero,
+and 60 minutes otherwise. A repeated `fleet custody take` by the holder prints the
+minutes elapsed and the minutes left, or the minutes over once the budget has passed,
+and stays safe to repeat. The loop mails that holder once before the budget ends,
+telling it to release with `fleet custody release` or to ask for more time with
+`fleet ask`. A minute check warns a hold it sees while time remains, including about
+a minute before a longer budget. The warning and the overdue decision can arrive up
+to one check late. A reminder that runs at or after the budget is
+not sent. A later hold can be mailed again. At the budget, the loop raises one decision whose reason names the elapsed
+time and the budget, including when the holder releases before that check. A later check does not raise it again.
+Fleet leaves the resource held. A promotion's mail tells the coder to take the resource before any warning for that hold.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while
@@ -138,57 +188,61 @@ handoff. Conflicting comments hold that round for a decision.
 ### Settlement
 
 The loop retires a reviewer only after Orca confirms it stopped and no saved
-answer to its questions is waiting for delivery. A live reviewer gets the answer
-first. A dead reviewer with such an answer, or a dead reviewer before its verdict,
-is replaced in place on the same head, so the answer reaches the replacement; a
-`Needs you` hold linked to that reviewer's answered question allows this, while
-operator holds and unanswered links do not. Retirement routes the canonical
+answer to its questions is waiting for delivery. The loop reuses the saved exit
+confirmation across restarts and when the reviewer's host is unavailable.
+Settlement failures appear in the loop's actions and are retried with backoff.
+The loop log includes the exception class and any allowlisted error message on the failed action line.
+A live reviewer gets the answer first. The loop replaces a dead reviewer with
+such an answer, or a dead reviewer before its verdict, in place on the same head
+so the replacement can receive the answer. A `Needs you` hold linked to the
+reviewer's answered question allows this. Operator holds and unanswered links
+block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.
 
-Every routing step reads the task branch head from GitHub first: reviewer
-admission and replacement, binding a reviewer after a slow start, UI clearance,
-consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
-round. An unavailable head defers the step. A moved head holds the round with one
-decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
-After PUSH, the loop verifies the reviewed remote head and merges the current
-base in the ticket worktree. A clean merge carries the verdict. A conflict starts
-one landing coder with the pinned base, conflicting paths and saved progress.
-The coder fixes and pushes the branch, then hands it back with `fleet done`.
-The loop compares the two ranges and the resulting tree outside the project's
-`landing_allow_paths` list. Other changes need task CI and a fresh review.
+After PUSH, the loop verifies the reviewed remote head. It takes the project's only landing slot in one transaction before merging the current base in the ticket worktree.
+The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait in `push` without an idle flag and take the slot in the order they became ready.
+Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
+If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict. In this repository, Git’s union driver keeps parallel additions to `CHANGELOG.md`, though entries can interleave.
 
-The loop opens or reuses a draft PR for landing CI. Red landing CI starts a
-landing coder with the failed checks. Once the landing head is green, the loop
-adds the saved PR body and closing keyword, marks the PR ready and requests
-auto-merge for that exact head.
+A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
+
+The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged
+base [parks as `Waiting on: base`](base-red.md) without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
+The loop requests auto-merge for the exact head and GitHub enforces required checks.
+
+### Operator approval before auto-merge
+
+Set `operator_approval_paths = [".github/", "scripts/ci/", "scripts/test/ci-files.ts"]` at the top level of `fleet.toml`. Paths are literal and repository-relative. Omit the setting or use an empty list to leave landing unchanged.
+If the PR changes a listed file or directory, Fleet keeps it in draft, shows `waiting: operator approval` on the round and raises one decision. Fleet rechecks automatically.
+An owner, member or collaborator records approval on the issue with `Ruling: operator approved <sha>.` on the first line. Use the landing SHA or a unique prefix of at least seven hex digits.
+Approval of an earlier head carries only for a byte-identical protected diff. Fleet compares each head against its merge base with the landing base using paths, modes and full old and new Git object IDs. Changes elsewhere do not invalidate approval.
 
 ### Same-head PR metadata recheck
 
-A coder can hand back the same head when the failure that opened the CI or
-landing round consists only of `PR metadata` failures with completion times, and
-the body of the same PR, against the same base and head, was edited afterwards.
-Fleet also refuses the handback while another required check is red. A merge
-conflict, a cancelled check or any other failed job needs a new head.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red. Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
-Fleet ignores the acknowledged result while GitHub still reports it and waits for
-a fresh one. It dispatches no rerun, so the repository's metadata workflow must
-run on the PR `edited` event. Landing keeps the PR body from GitHub instead of
-`pr-body.md`. It adds a missing closing keyword first and requests auto-merge only
-after `PR metadata` passes later than the last body edit.
+### Failed metadata during landing
 
-When the PR already has the intended title and body, Fleet records that
-revision without rewriting the PR. A passing metadata run for the same PR and
-landing head can count if it was created at or after that revision. A real
-write still uses GitHub's write timestamp as the earliest eligible run time.
+A failed required `PR metadata` check on the landing head opens a counted landing round with the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress. GitHub decides whether the check passes, including after partial reruns.
+
+Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
+Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.
+Retry after a readback failure to confirm an existing write. After confirmation, push one empty commit, record its SHA in
+`progress.md` and run `fleet done --pushed <new sha>`. Handback requires successful preparation for this round. The workflow
+must run on PR synchronization. Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
+A changed tree needs fresh task CI and review. A tree fix such as a test-only commit needs no preparation: push it on top of
+the failed head and run `fleet done --pushed <new sha>`; Fleet accepts a remote head that descends from it with a changed tree, drops the metadata round and queues fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+See [closed ticket retries](closed-cleanup.md) for ownership records left after a batch merge.
 
 ## Full-suite runner
 
@@ -260,7 +314,7 @@ Add `log=confirmation` to the runner API request to read the rerun log when avai
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
 
-The roadmap page shows a Development health panel for a project once it has a
+The roadmap page shows a full-suite health chip in its header for a project once it has a
 run, a running reservation or a tripped breaker. It reads two optional fields of
 `/api/runner?repo=…&state=1`: `tickets`, the numbers of the open auto-filed
 tickets, and `breaker`, `{"reason": "..."}` while tripped. Tracking does not send
@@ -332,9 +386,9 @@ Each issue POST charges the UTC day at the time of the write. A create with an
 uncertain reply keeps its charge for that day and is checked for an existing Bug
 before retrying.
 
-A run rejected at admission writes no Bug or comment. Fleet wakes the
-orchestrator through the same terminal lookup used for red staging CI and
-includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. On each pass the supervisor sends one wake for the newest pending trip and one for the newest pending not-run escalation, if present. Each wake counts any older pending entries of its kind. Once Orca accepts a wake, Fleet marks all entries it covers as delivered. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
+
+When the newest `[full_suite].not_run_escalation` runs (default 2) are all `not run`, Fleet sends the registered orchestrator one red-run alert and publishes one `full suite not run` item on the Needs a decision list (`/api/decisions`) with the first and latest SHAs, the reason, both log paths and the latest log's last lines. Another `not run` with the same reason adds nothing; a different reason sends a new alert and replaces the item. A pass or fail removes the item and restarts the count. Fleet reads each recorded verdict once, in order, and keeps the count and reason across run pruning, so a wake retry never skips a verdict. The item stays on the list without being forwarded as mail.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
 healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 

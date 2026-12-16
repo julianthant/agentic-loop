@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launch_dispatch, launch_operation, launched
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, served_project, target
 
 
 def active():
@@ -15,7 +15,6 @@ def active():
 
 def fail(code, **data):
     return 1, json.dumps({"ok": False, "error": {"code": code, "data": data}})
-
 
 def unobserved_start(dispatch="failed-dispatch", terminal="failed-pane"):
     return 1, json.dumps({"ok": True, "result": {
@@ -32,6 +31,7 @@ STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction":
 
 
 class WorkerStartRefusalTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, **target):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
@@ -88,15 +88,16 @@ class WorkerStartRefusalTest(unittest.TestCase):
             self.start(runner)
 
     def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
-        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
                         ok(READY | {"accountId": "active"}), ok({}))
         with patch("time.sleep") as backoff:
             self.assertEqual(self.start(runner)["terminal"], "worker-pane")
         self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "worker-start", "read", "worker-stop", "worker-start", "rename"])
+                         ["list", "worker-start", "read", "worker-show", "close", "worker-start", "rename"])
         self.assertEqual(runner.calls[2][4], "failed-pane")
         self.assertEqual(runner.calls[3][4], "failed-dispatch")
-        first, second = runner.calls[1], runner.calls[4]
+        self.assertEqual(runner.calls[4][4], "failed-pane")
+        first, second = runner.calls[1], runner.calls[5]
         request_index = first.index("--retry-request") + 1
         self.assertNotEqual(first[request_index], second[request_index])
         self.assertEqual(first[:request_index] + first[request_index + 1:],
@@ -105,7 +106,7 @@ class WorkerStartRefusalTest(unittest.TestCase):
 
     def test_other_unobserved_turns_and_unconfirmed_stops_fail_without_retry(self):
         other_error = ok({"terminal": {"tail": ["Error: account/read failed: unauthorized (code -32603)"]}})
-        for replies in [(other_error,), (DISCOVERY_SCREEN, ok(STOPPED | {"state": "stopping"}))]:
+        for replies in [(other_error,), (DISCOVERY_SCREEN, target(), ok(STOPPED | {"state": "stopping"}))]:
             with self.subTest(replies=replies):
                 runner = Runner(active(), unobserved_start(), *replies)
                 with self.assertRaisesRegex(OrcaError, "turn start was not observed") as caught:
@@ -114,13 +115,14 @@ class WorkerStartRefusalTest(unittest.TestCase):
                 self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 1)
 
     def test_a_second_discovery_timeout_is_stopped_without_a_third_start(self):
-        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
-                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
+                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN, target("second-pane"),
                         ok(STOPPED | {"dispatchId": "second-dispatch"}))
         with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed"):
             self.start(runner)
-        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-stop"],
+        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-show"],
                          ["failed-dispatch", "second-dispatch"])
+        self.assertEqual([a[4] for a in runner.calls if a[2] == "close"], ["failed-pane", "second-pane"])
         self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
 
     def test_a_paired_start_replays_the_retry_using_the_run_hosts_stop_receipt(self):
@@ -147,6 +149,7 @@ READY = {"dispatchId": "dispatch", "effects": [{"kind": "terminal", "role": "age
 
 
 class WorkerAccountTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, agent, *, reselect=False, account="active"):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
@@ -177,7 +180,7 @@ class WorkerAccountTest(unittest.TestCase):
         receipt = READY | {"state": "starting", "stage": "agent_not_ready",
                            "effects": [READY["effects"][0] | {"action": "created"}]}
         runner = Runner(active(), ok({}), borrowed, (1, json.dumps({"ok": True, "result": receipt})),
-                        ok({"processAction": "closed_agent_terminal"}), ok({}), active())
+                        target("worker-pane"), ok({"processAction": "closed_agent_terminal"}), ok({}), active())
 
         def check_deadline(argv, timeout):
             if argv[2] == "worker-start":
@@ -189,7 +192,7 @@ class WorkerAccountTest(unittest.TestCase):
             self.start(check_deadline, "codex", account="borrowed")
         self.assertTrue(caught.exception.refused)
         self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "select", "list", "worker-start", "worker-stop", "select", "list"])
+                         ["list", "select", "list", "worker-start", "worker-show", "close", "select", "list"])
 
 
 def antigravity(selected, signed_in=None):
@@ -251,17 +254,18 @@ OPERATION = launch_operation("k", 1765000000000)
 
 
 class GoalFirstLaunchTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, *, account="active", **launch_options):
         return Orca(runner).start_worker(
             worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",
             request="k", run="run_1", account=account, goal_first=True, operation=OPERATION, **launch_options)
 
     def test_system_account_without_a_listing_launches_without_selection(self):
-        runner = Runner(active(), launch(), ok({}))
+        runner = Runner(active(), launch(), ok({"terminals": []}), ok({}))
         self.assertEqual(self.start(runner, account="system", reselect=True),
                          {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "system", "pane": "p1", "execution_host": None})
         self.assertEqual([argv[1:3] for argv in runner.calls],
-                         [["account", "list"], ["agent", "launch"], ["terminal", "rename"]])
+                         [["account", "list"], ["agent", "launch"], ["terminal", "list"], ["terminal", "rename"]])
 
     def test_managed_agent_with_no_selection_refuses_a_system_account_start(self):
         runner = Runner(ok({"grok": {"activeAccountId": None}}))
@@ -275,7 +279,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
         self.assertNotEqual(OPERATION[14:], launch_operation("k2", 1765000000000)[14:])
 
     def test_the_brief_is_the_launch_prompt_and_the_dispatch_comes_from_the_request(self):
-        runner = Runner(grok(), launch(), grok(), ok({}))
+        runner = Runner(grok(), launch(), ok({"terminals": []}), grok(), ok({}))
         started = self.start(runner)
         argv = runner.calls[1]
         self.assertEqual(argv[1:3], ["agent", "launch"])
@@ -297,7 +301,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
             self.assertFalse(caught.exception.refused)
 
     def test_goal_first_reports_the_account_observed_after_launch(self):
-        runner = Runner(grok(), launch(), grok("other"), ok({}))
+        runner = Runner(grok(), launch(), ok({"terminals": []}), grok("other"), ok({}))
         self.assertEqual(self.start(runner)["account"], "other")
 
     def test_a_prompt_not_handed_to_the_terminal_frees_a_new_launch_only_once_its_process_is_stopped(self):
@@ -327,8 +331,6 @@ class GoalFirstLaunchTest(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
                 self.start(Runner(grok(), launch("unconfirmed", host="local"), stale, *replies))
             self.assertFalse(caught.exception.refused)
-        # Orca's launch receipt may name no execution host; when its terminal row names none either, a list covering
-        # local alone proves nothing.
         absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
         hostless = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
@@ -338,25 +340,25 @@ class GoalFirstLaunchTest(unittest.TestCase):
         runner = Runner(grok(), unknown_pane, absent, stale)
         with self.assertRaisesRegex(OrcaError, "not confirmed"):
             self.start(runner)
-        self.assertEqual(len(runner.calls), 4)  # with no pane to look for, it lists only for the host
+        self.assertEqual(len(runner.calls), 4)
 
-    def test_a_stop_is_proved_by_a_covered_absence_or_a_close_through_the_new_handle(self):
+    def test_a_stop_requires_covered_absence_and_never_follows_a_new_handle(self):
         covered = {"hostIds": ["local"], "omittedHostIds": []}
         absent = ok({"terminals": [{"handle": "t2", "recordedPaneKey": "other"}], "truncated": False,
                      "hostScope": covered})
         moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         for name, receipt, replies in (("verified absence", launch("unconfirmed", host="local"), (absent,)),
-                                       ("closed under its new handle", launch("unconfirmed", host="local"),
+                                       ("moved handle", launch("unconfirmed", host="local"),
                                         (moved, ok({})))):
-            # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
             runner = Runner(grok(), receipt, fail("terminal_handle_stale"), *replies)
-            with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
+            gone = name == "verified absence"
+            with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped" if gone else "not confirmed") as caught:
                 self.start(runner)
-            self.assertTrue(caught.exception.refused)
+            self.assertEqual(caught.exception.refused, gone)
+            self.assertEqual(len(runner.calls), 4)
             self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
 
     def test_a_hostless_launch_saves_its_host_before_the_close_so_a_replay_can_prove_the_stop(self):
-        # Orca 1.4.291's launch receipt names no execution host; the live terminal's row does.
         covered = {"hostIds": ["local"], "omittedHostIds": []}
         live = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1", "executionHostId": "local"}],
                    "truncated": False, "hostScope": covered})
@@ -367,14 +369,12 @@ class GoalFirstLaunchTest(unittest.TestCase):
         self.assertFalse(caught.exception.refused)
         self.assertEqual(saved, ["local"])
         self.assertEqual([argv[1:3] for argv in runner.calls[2:]], [["terminal", "list"], ["terminal", "close"]])
-        # The replay gets the same hostless receipt and a gone handle: absence on the saved host proves the stop.
         absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
         runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), absent)
         with self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
             self.start(runner, launch_host="local")
         self.assertTrue(caught.exception.refused)
         self.assertEqual(len(runner.calls), 4)
-        # Without the saved host the same replay keeps the operation.
         runner = Runner(grok(), launch("unconfirmed"), absent, fail("terminal_handle_stale"), absent)
         with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
             self.start(runner)

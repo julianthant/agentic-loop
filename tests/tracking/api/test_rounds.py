@@ -24,7 +24,7 @@ class SameHeadHTTPTest(TestCase):
         self.tracking.projects[self.repo] = project
         snapshot = self.poller.snapshot(self.repo)
         issue = snapshot["issues"]["data"][7] | {"state": "open", "body": "Branch: `task/x`"}
-        self.poller.issue = lambda repo, number: (issue, snapshot["issue_details"]["data"][number])
+        self.poller.issue = lambda repo, number, *, caller: (issue, snapshot["issue_details"]["data"][number])
         first = LeaseSession("first", "pane-first", "local", "", "codex/model/high", "normal")
         second = replace(first, dispatch="second", terminal="pane-second", route="claude/model/high")
         first_head = self.sha if fix else "b" * 40

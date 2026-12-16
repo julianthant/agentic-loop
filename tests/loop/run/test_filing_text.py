@@ -16,6 +16,7 @@ class FilingLimitTest(FilingFixture):
         body = self.gh.created[0]["body"]
         self.assertLessEqual(len(body), 65536)
         self.assertEqual(ticket_lines(body)["Owned paths"], ", ".join(paths))
+        self.assertEqual(ticket_lines(body)["Skills"], "diagnose")
         for number, path in enumerate(paths):
             outcome = "first run: fail, rerun: fail" if number else "flaky, first run: fail, rerun: pass"
             self.assertIn(f"`{path}`: {outcome}", body)

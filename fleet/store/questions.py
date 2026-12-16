@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from os import getpid, kill
 
 from .errors import StoreError
+from .lease_rows import LeaseNotFound
 from .releases import Releases
 
 QUESTIONS_SCHEMA = (
@@ -10,9 +11,7 @@ QUESTIONS_SCHEMA = (
     "DROP TABLE IF EXISTS answers",
     """CREATE TABLE IF NOT EXISTS questions (
         id TEXT PRIMARY KEY,
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL,
         answer TEXT,
         launch TEXT,
         asked_at REAL NOT NULL
@@ -30,26 +29,27 @@ QUESTIONS_SCHEMA = (
         request TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS question_replacements (dispatch TEXT PRIMARY KEY, request TEXT NOT NULL)",
+    """DELETE FROM question_launches WHERE launch IN
+        (SELECT request FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases))""",
+    "DELETE FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases)",
+    """CREATE TRIGGER IF NOT EXISTS release_question_replacement AFTER DELETE ON leases
+    BEGIN
+        DELETE FROM question_launches WHERE launch IN (SELECT request FROM question_replacements WHERE dispatch = OLD.dispatch);
+        DELETE FROM question_replacements WHERE dispatch = OLD.dispatch;
+    END""",
     """CREATE TABLE IF NOT EXISTS question_seats (
         issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
-        PRIMARY KEY (issue, role, dispatch)
-    )""",
+        PRIMARY KEY (issue, role, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS remember_question_seat AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal); END""",
     """CREATE TABLE IF NOT EXISTS release_fences (
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
-        terminal TEXT NOT NULL,
-        pid INTEGER NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL, pid INTEGER NOT NULL,
         PRIMARY KEY (issue, role)
     )""",
     """CREATE TABLE IF NOT EXISTS question_receipts (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)""",
     """CREATE TRIGGER IF NOT EXISTS cancel_release_fences AFTER DELETE ON leases
-    BEGIN
-        DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role;
-    END""",
+    BEGIN DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role; END""",
     "DROP TRIGGER IF EXISTS cancel_question_holds",
     "DROP TRIGGER IF EXISTS cancel_lease_questions",
     """CREATE TRIGGER IF NOT EXISTS retire_lease_questions AFTER DELETE ON leases BEGIN
@@ -172,13 +172,13 @@ class QuestionLeases(Releases):
                                          "VALUES (?, ?, ?, ?, ?, ?)", (question, *tuple(owner)[:3], answer, self._clock()))
             return owner is not None
 
-    def question_delivered(self, question, sender):
+    def question_delivered(self, question, sender, *, wake=True):
         with self._connection:
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
-            self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
-            return self._connection.execute(
-                f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}", (self._clock(), sender),
-            ).rowcount
+            fresh = self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
+            if not fresh.rowcount:
+                return 0
+            return self.note_answer(sender, question, wake=wake)
 
     def waiting_dispatches(self):
         return frozenset(row["dispatch"] for row in self._connection.execute(
@@ -234,8 +234,7 @@ class QuestionLeases(Releases):
                 return False
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
             self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
-            self._connection.execute("UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE dispatch = ?",
-                                     (self._clock(), dispatch))
+            self.note_answer(dispatch, question)
             return True
 
     def reject_late(self, question, dispatch):
@@ -276,11 +275,15 @@ class QuestionLeases(Releases):
         if self.replacement_request(dispatch) != request:
             raise StoreError("a different worker replacement still holds question custody")
 
-    def reserve_replacement(self, issue, role, request):
+    def reserve_replacement(self, issue, role, request, *, frozen_dispatch=None):
         with self.question_admission():
-            if current := self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
-                                                   (issue, role)).fetchone():
-                self._reserve_replacement(issue, role, current["dispatch"], request)
+            current = self._session(issue, role)
+            if frozen_dispatch is not None and (not current or current.dispatch != frozen_dispatch
+                                                or self.replacement_request(frozen_dispatch) != request):
+                raise StoreError("the frozen brief lost question custody before reservation")
+            if current:
+                self._reserve_replacement(issue, role, current.dispatch, request)
+                return current.dispatch
 
     def replacement_request(self, dispatch):
         row = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,)).fetchone()
@@ -294,10 +297,8 @@ class QuestionLeases(Releases):
 
     def freeze_brief(self, lease, launch):
         with self.question_admission():
-            current = self._connection.execute(
-                "SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = ?", (lease.issue, lease.role)
-            ).fetchone()
-            if current is None or tuple(current) != (lease.session.dispatch, lease.session.terminal):
+            current = self._session(lease.issue, lease.role)
+            if not current or (current.dispatch, current.terminal) != (lease.session.dispatch, lease.session.terminal):
                 raise StoreError("the lease changed before the launch could claim question custody")
             self._reserve_replacement(lease.issue, lease.role, lease.session.dispatch, launch)
             if self._connection.execute("INSERT OR IGNORE INTO question_launches (launch) VALUES (?)",
@@ -342,9 +343,11 @@ class QuestionLeases(Releases):
 
     def open_owned_question(self, question, issue, role, *, dispatch, terminal):
         with self.question_admission():
-            if not self._connection.execute(
-                    "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
-                    (issue, role, dispatch, terminal)).fetchone():
+            owner = self._connection.execute("SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = ?",
+                                             (issue, role)).fetchone()
+            if owner is None:
+                raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
+            if tuple(owner) != (dispatch, terminal):
                 return False
             existing = self._receipt(question)
             if existing is not None:
@@ -360,7 +363,9 @@ class QuestionLeases(Releases):
 
     def finish_owned_question(self, question, issue, role, dispatch, terminal, sent):
         with self.question_admission():
-            if self._receipt(question) != (issue, role, dispatch, terminal):
+            if self._receipt(question) != (issue, role, dispatch, terminal) or not self._connection.execute(
+                    "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
+                    (issue, role, dispatch, terminal)).fetchone():
                 return False
             if sent:
                 self._rename(question, sent)
@@ -375,6 +380,8 @@ class QuestionLeases(Releases):
                JOIN question_receipts AS receipt ON receipt.id = questions.id
                WHERE questions.id = ? AND questions.answer IS NULL""", (question,)).fetchone()
         return None if row is None else tuple(row)
+
+
 def _alive(pid):
     try:
         kill(pid, 0)
@@ -383,17 +390,3 @@ def _alive(pid):
     except PermissionError:
         pass
     return True
-
-
-@contextmanager
-def release_fence(database, lease, reason):
-    from . import open_project
-
-    with open_project(database) as store:
-        admitted = store.fence_release(lease, reason)
-    try:
-        yield admitted
-    finally:
-        if admitted:
-            with open_project(database) as store:
-                store.unfence_release(lease)

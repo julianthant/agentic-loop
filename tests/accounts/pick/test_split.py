@@ -36,11 +36,12 @@ def choose(leases=(), tier="normal", tiers=TIERS, accounts=ACCOUNTS, limits=LIMI
 class WeightedSplitTests(unittest.TestCase):
     def test_one_hard_coder_weighs_two_normal_ones_and_route_order_breaks_the_tie(self):
         leases = [live(1, "l", CLAUDE, "hard"), live(2, "c", CODEX), live(3, "c", CODEX)]
-        for routes in ([CODEX, CLAUDE], [CLAUDE, CODEX]):
-            with self.subTest(routes=routes):
-                pick = choose(leases, tiers={"normal": routes})
-                self.assertEqual(pick.route, routes[0])
-                self.assertEqual(dict(pick.split), {"codex": 2, "claude": 2})
+        for tier in ("normal", "hard"):
+            for routes in ([CODEX, CLAUDE], [CLAUDE, CODEX]):
+                with self.subTest(tier=tier, routes=routes):
+                    pick = choose(leases, tier, tiers={tier: routes})
+                    self.assertEqual(pick.route, routes[0])
+                    self.assertEqual(dict(pick.split), {"codex": 2, "claude": 2})
 
     def test_the_orchestrator_counts_against_claude_until_codex_reaches_four(self):
         leases = [live(1, "l", CLAUDE, "hard")]
@@ -60,10 +61,17 @@ class WeightedSplitTests(unittest.TestCase):
         self.assertEqual(choose(leases, split={"hard": 3}).route, CODEX)
         self.assertEqual(choose(leases, split={"hard": 1}).route, CLAUDE)
 
-    def test_a_hard_ticket_takes_claude_while_a_claude_seat_is_free(self):
-        leases = [live(issue, "l", CLAUDE, "hard") for issue in (1, 2, 3)]
-        self.assertEqual(choose(leases, "hard", split=ORCHESTRATOR).route, CLAUDE)
-        self.assertEqual(choose([*leases, live(4, "l", CLAUDE)], "hard").route, CODEX)
+    def test_a_hard_ticket_takes_the_agent_with_lower_weighted_load(self):
+        leases = [live(1, "l", CLAUDE, "hard"), live(2, "c", CODEX)]
+        pick = choose(leases, "hard", tiers={"hard": [CLAUDE, CODEX]})
+        self.assertEqual(pick.route, CODEX)
+        self.assertEqual(dict(pick.split), {"claude": 2, "codex": 1})
+
+    def test_a_hard_ticket_skips_a_full_claude_account(self):
+        limits = {**LIMITS, "l": {"sessions": 1}}
+        leases = [live(1, "c", CODEX, "hard")]
+        self.assertEqual(choose(leases, "hard", limits=limits).route, CLAUDE)
+        self.assertEqual(choose([*leases, live(2, "l", CLAUDE)], "hard", limits=limits).route, CODEX)
 
 
 class FillTargetTests(unittest.TestCase):

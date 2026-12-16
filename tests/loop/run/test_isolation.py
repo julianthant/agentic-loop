@@ -39,6 +39,11 @@ class AskerCustodyTest(AskerCase):
     def replied(self):
         return [call["message_id"] for call in self.calls("reply")]
 
+    def reply_settled(self, message_id):
+        return self.replied() == [message_id] and all(
+            row.message_id != message_id for row in self.decisions.list_decisions()
+        )
+
     def forget_process(self):
         getattr(mail, "_HELD", {}).clear()
 
@@ -49,7 +54,7 @@ class AskerCustodyTest(AskerCase):
         with ThreadPoolExecutor(2) as executor:
             executor.submit(self.poll)
             self.assertTrue(parked.wait(5))
-            self.assertTrue(until(lambda: self.replied() == ["msg_b"]))
+            self.assertTrue(until(lambda: self.reply_settled("msg_b")))
             _, second = self.leases()
             self.assertEqual(executor.submit(self.admit, second).result(timeout=5), ("ran", ["ctx_old_2"]))
             release.set()
@@ -66,7 +71,7 @@ class AskerCustodyTest(AskerCase):
         with ThreadPoolExecutor(2) as executor:
             executor.submit(mail_job(self.orca, self.accounts.path, self.logs.append, projects))
             self.assertTrue(parked.wait(5))
-            self.assertTrue(until(lambda: self.replied() == ["msg_o"]))
+            self.assertTrue(until(lambda: self.reply_settled("msg_o")))
             with open_project(other.database) as store:
                 [lease] = store.list_leases()
             wake = executor.submit(admit, self.orca, self.accounts.path, self.logs.append, projects, other, lease,

@@ -13,6 +13,15 @@ OWNED_SCHEMA = (
         head TEXT,
         PRIMARY KEY (issue, kind, host, identity)
     )""",
+    """CREATE TABLE IF NOT EXISTS cleanup_retries (
+        issue INTEGER PRIMARY KEY, tier TEXT NOT NULL, started REAL NOT NULL,
+        attempted REAL NOT NULL, attempts INTEGER NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS cleanup_finished AFTER DELETE ON owned
+    WHEN NOT EXISTS (SELECT 1 FROM owned WHERE issue = OLD.issue)
+    BEGIN DELETE FROM cleanup_retries WHERE issue = OLD.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS cleanup_released AFTER INSERT ON leases
+    BEGIN DELETE FROM cleanup_retries WHERE issue = NEW.issue; END""",
     """CREATE TRIGGER IF NOT EXISTS owned_lease_terminal AFTER INSERT ON leases
     BEGIN INSERT OR IGNORE INTO owned VALUES (NEW.issue, 'terminal', NEW.host, NEW.terminal, NEW.dispatch, NULL); END""",
     """CREATE TRIGGER IF NOT EXISTS owned_replacement_terminal AFTER UPDATE OF terminal, host, dispatch ON leases
@@ -41,6 +50,22 @@ class Owned:
 
 
 class OwnedResources:
+    def cleanup_retries(self):
+        return {row["issue"]: dict(row) for row in self._connection.execute("SELECT * FROM cleanup_retries")}
+
+    def attempt_cleanup(self, issue, tier, now):
+        with self._transaction(immediate=True):
+            self._connection.execute(
+                """INSERT INTO cleanup_retries SELECT ?, ?, ?, ?, 1
+                   WHERE EXISTS (SELECT 1 FROM owned WHERE issue = ?)
+                   AND NOT EXISTS (SELECT 1 FROM leases WHERE issue = ?)
+                   ON CONFLICT(issue) DO UPDATE SET attempted = excluded.attempted, attempts = attempts + 1""",
+                (issue, tier, now, now, issue, issue))
+
+    def clear_cleanup(self, issue):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM cleanup_retries WHERE issue = ?", (issue,))
+
     def record_owned(self, issue, kind, host, identity, detail=None, head=None):
         with self._transaction(immediate=True):
             self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, ?, ?, ?, ?, ?)",
@@ -60,6 +85,12 @@ class OwnedResources:
 
     def owned_issues(self):
         return {row["issue"] for row in self._connection.execute("SELECT DISTINCT issue FROM owned")}
+
+    def retain_merged_pull(self, issue, number):
+        with self._transaction(immediate=True):
+            self.record_owned(issue, "pr", "", str(number))
+            self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = 'pr' AND identity != ?",
+                                     (issue, str(number)))
 
     def forget_owned(self, resource):
         with self._transaction(immediate=True):

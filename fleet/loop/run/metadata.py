@@ -1,13 +1,10 @@
-import hashlib
 import json
 import re
 
 from fleet.config.project import load_project
-from fleet.loop.escalation import timestamp
-
-EDIT_RUN_DEADLINE_SECONDS = 600
-EVENTS = ("pull_request", "pull_request_target")
-MISSING_EDIT_RUN = "no PR metadata run for the edited title and body appeared on the landing head within 10 minutes"
+from fleet.loop.escalation import RED
+from fleet.loop.run import rounds
+from fleet.loop.run.inputs import TrackingError, failed_run_jobs
 
 
 def configuration(project):
@@ -15,71 +12,81 @@ def configuration(project):
 
 
 def run_id(row):
-    found = re.search(r"/actions/runs/([0-9]+)/", row.get("link") or "")
+    found = re.search(r"/actions/runs/([0-9]+)(?:/|$)", row.get("link") or "")
     return int(found[1]) if found else None
 
 
-def revision(title, body):
-    return hashlib.sha256(json.dumps([title, body]).encode()).hexdigest()
+def parse_body(issue, contents):
+    contents = contents.replace("\r\n", "\n").replace("\r", "\n")
+    first, _, rest = contents.strip().partition("\n")
+    title = first.removeprefix("Title: ").strip()
+    if first.startswith("Title: ") and title:
+        return with_closing(issue, title, rest.strip())
 
 
-def receipt(number, written_at, head, title, body):
-    return json.dumps({"number": number, "at": written_at, "write_head": head,
-                       "revision": revision(title, body)})
+def with_closing(issue, title, body):
+    closing = f"Closes #{issue}"
+    if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
+        body = f"{closing}\n\n{body}".rstrip()
+    return title, body
 
 
-def recorded(saved, pull):
-    saved = json.loads(saved) if saved else {}
-    return saved if saved.get("number") == pull["number"] else {}
+def pending(head, runs, rows):
+    ids = {run_id(row) for row in rows}
+    if any(run["id"] in ids and run.get("head_sha") != head for run in runs):
+        return True
+    workflows = {row["workflow"] for row in rows if row.get("workflow")}
+    workflows.add(rounds.METADATA_CHECK)
+    paths = {run["path"] for run in runs if run["id"] in ids and run.get("path")}
+    return any(run.get("head_sha") == head and run.get("status") in ("queued", "in_progress")
+               and (run["id"] in ids or run.get("name") in workflows or run.get("path") in paths)
+               for run in runs)
 
 
-def revision_at(pull):
-    title_edit = next(iter((pull.get("titleEdits") or {}).get("nodes") or []), None)
-    return max(timestamp(pull.get("createdAt")), timestamp(pull.get("lastEditedAt")),
-               timestamp((title_edit or {}).get("createdAt")))
+def correction(state):
+    failure = json.loads(state.failure or "{}")
+    return failure if failure.get("prepared") else {}
 
 
-def written_at(saved, pull):
-    saved = recorded(saved, pull)
-    edited = revision_at(pull)
-    if saved.get("revision") == revision(pull["title"], pull["body"]):
-        return max(saved["at"], edited)
-    return edited if edited > saved.get("at", 0) else 0
+def check_correction(store, state, git):
+    saved = correction(state)
+    if not saved:
+        return False
+    head, parent = state.head_sha, saved["head"]
+    if (git.worktree_head() != head or git.checked("show", "-s", "--format=%P", head) != parent
+            or git.checked("rev-parse", f"{head}^{{tree}}") != git.checked("rev-parse", f"{parent}^{{tree}}")):
+        store.settle_landing(state, "ci_pending")
+    else:
+        store.settle_landing(state, "landing", failure=json.dumps(saved | {"empty_head": head}))
+    return True
 
 
-def edit_run(run, number, head, edited):
-    return (run.get("event") in EVENTS and run.get("head_sha") == head
-            and any(item.get("number") == number for item in run.get("pull_requests") or [])
-            and timestamp(run.get("created_at")) >= edited)
+def carried_ci(state):
+    saved = correction(state)
+    return saved.get("empty_head") == state.head_sha and saved.get("green_ci", False)
 
 
-def gate(loop, state, pull, runs, checks, name):
-    edited = written_at(state.landing_write, pull)
-    if not edited:
-        return "the PR metadata changed after Fleet recorded it"
-    rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
-    waiting = False
-    for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
-        if not edit_run(run, pull["number"], state.head_sha, edited):
-            continue
-        if bucket := rows.get(run["id"]):
-            if bucket == "pass":
-                return None
-            if bucket in ("fail", "cancel"):
-                return "PR metadata ended unsuccessfully on the landing head after the PR edit"
-            return ""
-        if run.get("status") != "completed":
-            waiting = True
-            continue
-        jobs = loop.tracking.jobs(state.repository, run["id"])
-        matching = [job for job in jobs if job.get("name") == name]
-        if matching:
-            if any(job.get("status") != "completed" for job in matching):
-                return ""
-            if all(job.get("conclusion") == "success" for job in matching):
-                return None
-            return "PR metadata ended unsuccessfully on the landing head after the PR edit"
-        waiting |= not jobs
-    if not waiting and loop.clock() - max(edited, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:
-        return MISSING_EDIT_RUN
-    return ""
+def only_metadata_failed(jobs):
+    failed = [job for job in jobs if job.get("conclusion") not in ("success", "neutral", "skipped")]
+    return bool(failed) and all(job.get("name") == rounds.METADATA_CHECK
+                                and job.get("conclusion") in RED | {"cancelled"} for job in failed)
+
+
+def failure_details(tracking, state, row, runs):
+    name = rounds.METADATA_CHECK
+    identifier = run_id(row)
+    if not identifier:
+        return f"{row.get('link') or name}\n{name} error lines unavailable or incomplete."
+    run = next((run for run in runs if run["id"] == identifier), {})
+    lines = [run.get("html_url") or f"https://github.com/{state.repository}/actions/runs/{identifier}"]
+    incomplete = False
+    try:
+        for job in failed_run_jobs(tracking, state.repository, state.head_sha, identifier):
+            if job["name"] == name:
+                lines.extend(job["errors"])
+                incomplete |= bool(job.get("error")) or not job["errors"]
+    except TrackingError:
+        incomplete = True
+    if incomplete or len(lines) == 1:
+        lines.append(f"{name} error lines unavailable or incomplete.")
+    return "\n".join(lines)

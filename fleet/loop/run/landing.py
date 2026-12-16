@@ -1,44 +1,28 @@
-import re
+from functools import partial
 from pathlib import Path
 
-from fleet.finish import merged
-from fleet.github.landing import LandingGit, LandingPulls
-from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, timestamp, trusted
-from fleet.loop.run import metadata, parking, rounds
+from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
+from fleet.loop.decide import approval, held_or_nonwork
+from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run import conflicts, landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run.closed import finish_closed
-from fleet.loop.run.custody import stop_confirmed
+from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
+from fleet.loop.run.closed import clean_settled
+from fleet.loop.run.custody import exited, stop_confirmed
+from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
+                                  landing_ci_allowed, update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
-from fleet.loop.run.landing_tracking import retry_tracking
 from fleet.loop.run.settlement import fresh_head
+from fleet.orca.failure import TERMINAL_GONE, OrcaError
+from fleet.orca.prune import checkout_path
 from fleet.store import open_project
 from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
-GATE_PENDING = "gate pending: "
+METADATA_TIMEOUT = 600
 NO_BASE = "no fresh base branch head for landing"
-SAFE_GITHUB_REASONS = frozenset({
-    "landing requires the ticket's configured task branch",
-    "landing worktree does not match the ticket branch",
-    "landing worktree has local changes",
-    "landing base moved during fetch",
-    "landing worktree moved before conflict routing",
-    "landing worktree changed during merge preparation",
-    "landing merge does not match the previewed tree or ancestry",
-    "landing worktree contains an unexpected commit",
-    "landing push no longer matches the prepared worktree",
-    "incomplete pull request search for the ticket branch",
-    "ticket branch has a pull request targeting a different base or more than one pull request",
-    "the ticket pull request already has auto-merge enabled",
-    "GitHub did not confirm the ticket draft",
-    "pull request head changed before enabling landing",
-})
-SAFE_FAILURE_PREFIX = re.compile(
-    r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
-)
 
 
 class LandingWait(TrackingError):
@@ -58,14 +42,7 @@ def decision_reason(error, state):
     if kind == "LandingWait" or detail == NO_BASE:
         return detail
     if kind == "GitHubError":
-        if detail in SAFE_GITHUB_REASONS:
-            return detail
-        if failure := SAFE_FAILURE_PREFIX.match(detail):
-            return failure[1]
-        if command := re.match(r"git ([a-z-]+) failed:", detail):
-            verb = "merge" if command[1] == "-c" else command[1]
-            return f"git {verb} failed during landing"
-        return "GitHub did not complete a landing request"
+        return failure_reason(detail)
     if kind == "TrackingError":
         return f"tracking did not supply fresh landing information: {detail}"
     if kind == "OrcaError":
@@ -73,68 +50,49 @@ def decision_reason(error, state):
     return f"landing could not advance from {state} ({kind})"
 
 
-def flags(loop, project, pending):
+def flags(loop, project, pending, tickets):
     down, now = loop._down(), loop.clock()
-    found = []
+    times, alerts = landing_slot.snapshot(loop, project, tickets, now - rounds.IDLE_ROUND_SECONDS)
+    found = {alert["issue"]: alert for alert in alerts}
     for state in pending:
-        if state.state not in LANDING_STATES or state.blocked:
+        if state.state not in LANDING_STATES or not landing_ci_allowed(state) or (state.issue in found and times[state.issue] is not None):
             continue
+        at = state.updated_at
         if host_unavailable(loop, project, state, down):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
             reason = decision_reason(error, state.state)
-        elif state.state == "push" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS:
-            reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
+        elif state.state == "landing" and now - at > rounds.IDLE_ROUND_SECONDS and loop.missing_landing_ci.get(state.key) == state.head_sha:
+            reason = f"no CI run on landing head {state.head_sha[:10]} after {int((now - at) // 60)} min"
+        elif state.state == "push" and (taken := times.get(state.issue, at)) is not None:
+            at = max(at, taken)
+            if now - at < rounds.IDLE_ROUND_SECONDS:
+                continue
+            reason = f"push has not advanced for {int((now - at) // 60)} min"
         else:
             continue
-        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": state.updated_at, "reason": reason})
-    return found
-
-
-def gate_pending(gate, comments, head):
-    if not gate:
-        return None
-    name = re.escape(gate).replace(r"\ ", "[ -]")
-    gate_label = rf"(?:{name} )?gate"
-    target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
-    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
-    clear = re.compile(rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?{ending}", re.IGNORECASE)
-    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
-    saw_clearance = False
-    for comment in trusted(comments):
-        if not comment["body"].startswith("Ruling:"):
-            continue
-        lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
-        for line in lines:
-            line = line.strip()
-            match = clear.match(line)
-            if match:
-                saw_clearance = True
-            elif saw_clearance:
-                match = carry.match(line)
-            if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
-                return None
-    return f"{GATE_PENDING}{gate} (head {head[:10]})"
-
-
-def update_gate(store, state, row, gate):
-    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
-    if reason == state.blocked:
-        return state
-    store.hold_round(state, reason, replace=state.blocked)
-    return store.ticket_round(*state.key)
+        found[state.issue] = {"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": at, "reason": reason}
+    return list(found.values())
 
 
 def advance(loop, project, state):
-    retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
+    landing_tracking.retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
+
+
+def gone_coder(orca, dispatch, terminal) -> bool | None:
+    try:
+        orca.show_terminal(terminal, timeout=10)
+    except OrcaError as error:
+        return error.code in TERMINAL_GONE and exited(orca, dispatch, terminal, terminal_gone=True)
+    return None
 
 
 def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if not store.match_unleased_round(state):
+        if not store.match_unleased_round(state) or store.landing_batch():
             return
-        row = loop.tracking.fresh_issue(repo, issue)
+        row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
             return
         ticket, info = read_ticket(row, loop.machine["tiers"])
@@ -142,9 +100,11 @@ def advance_landing(loop, project, state):
             return
         if info.branch != state.branch:
             raise LandingWait("the ticket branch no longer matches the reviewed round")
+        if host_unavailable(loop, project, state, loop._down()):
+            raise LandingWait("the landing worktree host is unavailable")
         orca = loop.orcas[state.host]
         if not parking.owns_round(store, state) and not stop_confirmed(
-                orca, loop.accounts, state.dispatch, state.terminal):
+                orca, loop.accounts, state.dispatch, state.terminal, host=state.host, handoff=(project.database, state), gone_coder=gone_coder):
             raise LandingWait("waiting for the outgoing worker to stop before landing")
         observed = fresh_head(repo, state.branch)
         if observed is None:
@@ -152,14 +112,18 @@ def advance_landing(loop, project, state):
         if observed != state.head_sha and not (state.state == "landing" and observed == state.reviewed_sha):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
+        if state.state == "push" and not store.take_landing_slot(state):
+            return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
+        if git.missing():
+            if observed != state.head_sha:
+                raise LandingWait("the landing worktree is gone and the task branch is not at the recorded head")
+            git.restore(checkout_path(orca, project.hosts[state.host]), state.head_sha)
+            loop.log(f"fleet loop: {repo}#{issue} recreated the landing worktree {state.worktree} at {state.head_sha}")
         if state.state != "push":
             remove_finder_files(git)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
         if state.state == "push":
-            state = update_gate(store, state, row, info.gate)
-            if state.blocked:
-                return
             base = state.landing_base if state.reviewed_sha == state.head_sha else None
             if base is None or git.checked("rev-parse", "HEAD") == state.head_sha:
                 current_base = base_head(project)
@@ -174,32 +138,24 @@ def advance_landing(loop, project, state):
             else:
                 store.enter_landing(state, "landing", head=head, base=base)
         elif state.state == "landing_check":
+            if metadata.check_correction(store, state, git):
+                return
             allowed = configuration(project).get("landing_allow_paths", [])
-            carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed)
+            carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed, pathless=store.batch_returned(state))
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
 
-def ticket_checkout(git):
-    code, root = git.run("rev-parse", "--show-toplevel")
-    if code:
-        return False
-    root = root.strip()
-    same_root = Path(root).resolve() == Path(git.path).resolve() if git.local else root == git.path
-    code, ref = git.run("symbolic-ref", "HEAD")
-    return same_root and not code and ref.strip() == f"refs/heads/{git.branch}"
-
-
 def remove_finder_files(git):
-    if ticket_checkout(git):
+    if git.ticket_checkout():
         git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
 
 
 def prepare_push(git, reviewed, base):
     if not git.checked("status", "--porcelain", "--ignore-submodules=none"):
         return git.prepare(reviewed, base)
-    if not ticket_checkout(git):
+    if not git.ticket_checkout():
         raise LandingWait("landing worktree does not match the ticket branch")
     if git.checked("rev-parse", "HEAD") == reviewed:
         git.fetch_base(base)
@@ -215,26 +171,15 @@ def prepare_push(git, reviewed, base):
 def finish_merged(loop, project, state, store, row):
     repo, issue = state.key
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
-    if not numbers:
+    pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
+    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True, root=project.root)
+    if action in ("none", "open"):
         return False
-    for number, pull in loop.tracking.pulls(repo).items():
-        if str(number) not in numbers or not merged(pull):
-            continue
-        head, base = pull.get("head") or {}, pull.get("base") or {}
-        if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
-                or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
-            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
-                             replace=state.blocked)
-        else:
-            finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
-                          owned=True, owned_worktrees=True)
-            if parked := store.parked_coder(issue):
-                if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
-                           for resource in store.owned(issue)):
-                    store.forget_parked_coder(parked)
-            store.forget_ticket_round(repo, issue)
-        return True
-    return False
+    if action == "mismatch":
+        store.hold_round(state, MISMATCH, replace=state.blocked)
+    elif settle_merged(store, state, pull):
+        clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
+    return True
 
 
 def base_head(project):
@@ -247,142 +192,197 @@ def base_head(project):
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
     pull = pulls.find()
+    if pull and pull["autoMergeRequest"]:
+        loop.missing_landing_ci.pop(state.key, None)
+    if prepared := metadata.correction(state):
+        if (not pull or pull["number"] not in prepared["pulls"] or pull["baseRefName"] != prepared["base"]
+                or pull["headRefName"] != state.branch):
+            raise LandingWait("The prepared landing PR is unavailable.")
+        if observed != state.head_sha and state.head_sha == prepared.get("empty_head"):
+            raise LandingWait("The prepared metadata head is no longer on the task branch.")
+        changed = False
+    else:
+        title, body = landing_metadata(loop, project, state, pull)
+        changed = pull is None or (pull["title"], pull["body"]) != (title, body)
     if pull:
         store.record_owned(issue, "pr", "", str(pull["number"]))
-        if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
+        loop.orcas[state.host].link_pr(state.worktree, pull["number"])
+        if pull["headRefOid"] != observed:
             return
-    state = update_gate(store, state, row, info.gate)
-    title, body = landing_metadata(loop, project, state, pull)
-    changed = pull is None or (pull["title"], pull["body"]) != (title, body)
-    needs_receipt = changed or not metadata.recorded(state.landing_write, pull)
-    if pull and (needs_receipt or state.blocked or observed != state.head_sha):
+        if pull["autoMergeRequest"]:
+            if observed == state.head_sha and not state.blocked and conflicting(pull):
+                base = base_head(project)
+                if pulls.disarm_conflict(pull):
+                    notes = f"Merge origin/{project.base_branch} ({base}) and resolve the conflicts in PR #{pull['number']}."
+                    store.enter_landing(state, "landing_retry", base=base, notes=notes)
+                return
+            enabled = timestamp(pull["autoMergeRequest"].get("enabledAt")) or state.updated_at
+            age = loop.clock() - enabled
+            if age > rounds.IDLE_ROUND_SECONDS:
+                status = pull.get("mergeStateStatus") or "UNKNOWN"
+                mergeable = pull.get("mergeable") or "UNKNOWN"
+                raise LandingWait(f"PR #{pull['number']} auto-merge armed for {int(age // 60)} min "
+                                  f"(mergeable: {mergeable}, mergeStateStatus: {status})")
+            return
+    if state.blocked != approval.WAIT or gate_pending(info.gate, row.get("comments") or [], state.head_sha):
+        state = update_gate(store, state, row, info.gate)
+    if pull and (changed or state.blocked or observed != state.head_sha):
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
-    if needs_receipt:
-        if changed:
-            response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
-            number, at = response["number"], timestamp(response.get("updated_at"))
-            store.record_owned(issue, "pr", "", str(number))
-        else:
-            number, at = pull["number"], metadata.revision_at(pull)
-        if not store.record_landing_write(state, metadata.receipt(number, at, observed, title, body)):
-            return
+    if changed:
+        response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
+        store.record_owned(issue, "pr", "", str(response["number"]))
+        if not pull:
+            loop.orcas[state.host].link_pr(state.worktree, response["number"])
     if observed != state.head_sha:
         git.push(observed, state.head_sha)
         store.record_landing_push(state)
-    if needs_receipt or observed != state.head_sha:
+    if changed or observed != state.head_sha:
         return
     number = pull["number"]
-    workflow = loop.tracking.task_workflow(repo)
-    runs = loop.tracking.commit_runs(repo, state.head_sha).values()
-    sample = rounds.latest_run(runs, state, workflow)
-    if not sample or sample.get("status") != "completed":
-        if not metadata_pending(loop, state, pulls, pull, runs):
-            pulls.draft(pull)
+    workflow, runs, sample = landing_tracking.landing_runs(loop, state)
+    if (landing_ci_allowed(state) and conflicting(pull) and (not sample or sample.get("status") == "completed")
+            and conflicts.retry_landing(loop, project, state, store, git, pulls, pull, sample)):
         return
-    conclusion = sample.get("conclusion")
+    if not metadata.carried_ci(state) and (not sample or sample.get("status") != "completed"):
+        pulls.draft(pull)
+        if loop.clock() - state.updated_at >= METADATA_TIMEOUT and pulls.requires_check(rounds.METADATA_CHECK, pull):
+            _, checks = pulls.required_checks(pull)
+            missing_metadata(loop, state, checks)
+        return
+    conclusion = sample.get("conclusion") if sample and sample.get("status") == "completed" else "success"
+    metadata_only = False
     if conclusion in RED or conclusion == "cancelled":
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
         jobs = loop.tracking.jobs(repo, sample["id"])
         if any(job.get("status") != "completed" for job in jobs):
             return
-        failed = [job for job in jobs if job.get("conclusion") not in ("success", "neutral", "skipped")]
-        if failed and all(job.get("name") == rounds.METADATA_CHECK
-                          and job.get("conclusion") in RED | {"cancelled"} for job in failed):
-            _, checks = pulls.required_checks(pull)
-            if sample != latest_landing_run(loop.tracking, state, workflow):
+        metadata_only = metadata.only_metadata_failed(jobs)
+        if metadata_only:
+            if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow):
                 return
-            other = [row for row in checks if row["bucket"] in ("fail", "cancel")
-                     and row["name"] != rounds.METADATA_CHECK]
-            if other:
-                retry_required_checks(store, state, project.base_branch, number, other)
-                return
-            if metadata_pending(loop, state, pulls, pull, runs, checks, required=True):
-                return
-            conclusion = "success"
         elif conclusion == "cancelled":
             store.settle_landing(state, "landing", blocked="Landing CI ended with cancelled.")
             return
         elif rounds.stale_run(state, sample):
             return
         else:
-            notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
-            if sample == latest_landing_run(loop.tracking, state, workflow):
-                failure = rounds.failure_record(state, project.base_branch, [number],
-                                                run=[sample["id"], sample.get("run_attempt")])
-                store.settle_landing(state, "landing_retry", failure=failure,
-                                     notes=f"Landing CI failed on {state.head_sha}.\n{notes}")
+            notes, errors = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
+            if sample == landing_tracking.latest_landing_run(loop.tracking, state, workflow):
+                stale = partial(rounds.stale_check, rounds.admitted_failure(state))
+                retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
+                              {"run": sample, "jobs": jobs, "errors": errors, "required": (pulls, pull, stale)},
+                              run=[sample["id"], sample.get("run_attempt")])
             return
-    if conclusion != "success":
+    elif conclusion != "success":
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
         return
-    if base_head(project) != state.landing_base:
+    if base_head(project) != state.landing_base and not gate_held(loop, state):
         pulls.draft(pull)
         store.settle_landing(state, "push")
         return
     pending, checks = pulls.required_checks(pull)
     current = pulls.find()
-    if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
-            or (current["title"], current["body"], metadata.revision_at(current))
-            != (title, body, metadata.revision_at(pull))):
+    if not current or (current["number"], current["headRefOid"]) != (number, state.head_sha):
         return
     red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
     if any(row["name"] != rounds.METADATA_CHECK for row in red):
         pulls.draft(current)
         admitted = rounds.admitted_failure(state)
-        retry_required_checks(store, state, project.base_branch, number,
+        retry_required_checks(loop, project, store, state, number,
                               [row for row in red if not rounds.stale_check(admitted, row)])
         return
-    if metadata_pending(loop, state, pulls, current, runs, checks) or pending or state.blocked:
+    gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
+    if metadata_pending(loop, store, state, pulls, current, runs, checks, sample, metadata_only) or pending or (
+            state.blocked and state.blocked != approval.WAIT and not gate_wait):
         return
-    if sample != latest_landing_run(loop.tracking, state, workflow):
+    if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow):
         return
-    fresh = loop.tracking.fresh_issue(repo, issue)
+    if gate_wait and handed_back_at(state) is not None:
+        return
+    fresh = landing_tracking.fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
-    if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
-            and not update_gate(store, state, fresh, info.gate).blocked):
+    if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
+        return
+    comments = fresh.get("comments") or []
+    if gate_wait:
+        if gate_pending(info.gate, comments, state.head_sha):
+            store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
+                                 failure=gate_record(info.gate, sample, metadata.correction(state)))
+        return
+    paths = configuration(project).get("operator_approval_paths", [])
+    if not git.approved(state.landing_base, state.head_sha, paths, approval.approvals(comments)):
+        pulls.draft(current)
+        if state.blocked != approval.WAIT:
+            store.hold_round(state, approval.WAIT)
+    elif not update_gate(store, state, fresh, info.gate).blocked and not store.landing_batch():
         pulls.enable(current, state.head_sha)
 
 
-def metadata_pending(loop, state, pulls, pull, runs, checks=(), *, required=False):
+def missing_metadata(loop, state, checks):
+    if loop.clock() - state.updated_at >= METADATA_TIMEOUT and not any(row["name"] == rounds.METADATA_CHECK for row in checks):
+        raise LandingWait("no required PR metadata check appeared on the landing head within 10 minutes")
+
+
+def metadata_pending(loop, store, state, pulls, pull, runs, checks, sample, metadata_only):
     name = rounds.METADATA_CHECK
-    if not (required or any(row["name"] == name for row in checks) or pulls.requires_check(name, pull)):
-        return False
-    wait = metadata.gate(loop, state, pull, runs, checks, name)
-    if wait is not None:
+    rows = [row for row in checks if row["name"] == name]
+    if not rows:
+        if not (metadata_only or metadata.correction(state) or pulls.requires_check(name, pull)):
+            return False
         pulls.draft(pull)
-        if wait:
-            raise LandingWait(wait)
-    return wait is not None
+        missing_metadata(loop, state, checks)
+        return True
+    if metadata.pending(state.head_sha, runs, rows) or any(row["bucket"] in ("pending", "cancel") for row in rows):
+        pulls.draft(pull)
+        return True
+    failed = next((row for row in rows if row["bucket"] == "fail"), None)
+    if not failed:
+        return False
+    pulls.draft(pull)
+    if any(row["bucket"] == "pending" for row in checks):
+        return True
+    errors = metadata.failure_details(loop.tracking, state, failed, runs)
+    fresh = loop.tracking.commit_runs(state.repository, state.head_sha).values()
+    pending, checks = pulls.required_checks(pull)
+    current = pulls.find()
+    if (pending or failed not in checks or metadata.pending(state.head_sha, fresh, rows)
+            or any(row["bucket"] == "cancel" or row["bucket"] == "fail" and row["name"] != name for row in checks)
+            or rounds.latest_run(fresh, state, loop.tracking.task_workflow(state.repository)) != sample
+            or not current or current["autoMergeRequest"]
+            or (current["number"], current["headRefOid"]) != (pull["number"], state.head_sha)):
+        return True
+    failure = rounds.failure_record(state, pulls.base, [pull["number"]], green_ci=not metadata_only,
+                                    metadata=True, failed_title=pull["title"], failed_body=pull["body"])
+    notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "
+             f"roadmap/tickets/{state.issue}/pr-body.md before preparing the empty commit.\n{errors}")
+    store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
+    return True
 
 
-def retry_required_checks(store, state, base, number, failed):
+def retry_required_checks(loop, project, store, state, number, failed):
     notes = "\n".join((f"Required checks failed on {state.head_sha}.",
                        *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
     evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
-    failure = rounds.failure_record(state, base, [number], checks=evidence)
-    store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
+    retry_landing(loop, project, store, state, number, notes, {"rows": failed}, checks=evidence)
 
 
-def latest_landing_run(tracking, state, workflow):
-    return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
+def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
+    blocked, parked = landing_tracking.park(loop.tracking, state, project, **compared)
+    failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
+    store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 
 
 def landing_metadata(loop, project, state, pull):
     if pull and rounds.admitted_failure(state):
-        title, body = pull["title"], pull["body"].strip()
-    else:
-        path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        first, _, rest = pull_body(loop, project, state, path).strip().partition("\n")
-        title, body = first.removeprefix("Title: ").strip(), rest.strip()
-        if not first.startswith("Title: ") or not title:
-            raise LandingWait("the landing pr-body.md has no Title: first line")
-    closing = f"Closes #{state.issue}"
-    if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
-        body = f"{closing}\n\n{body}".rstrip()
-    return title, body
+        return metadata.with_closing(state.issue, pull["title"], pull["body"].strip())
+    path = progress_path(project.root, state.issue).with_name("pr-body.md")
+    parsed = metadata.parse_body(state.issue, pull_body(loop, project, state, path))
+    if not parsed:
+        raise LandingWait("the landing pr-body.md has no Title: first line")
+    return parsed
 
 
 def pull_body(loop, project, state, path):

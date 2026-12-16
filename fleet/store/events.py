@@ -2,6 +2,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .database import connect
 from .errors import StoreError
 
 KINDS = ("started", "ended", "restarted", "rerouted", "handed_off", "switched_account", "moved", "released",
@@ -92,7 +93,7 @@ def _project(database):
     if not Path(database).is_file():
         raise StoreError("Event log database is unavailable")
     try:
-        with closing(sqlite3.connect(database)) as connection, connection:
+        with closing(connect(database)) as connection, connection:
             yield connection
     except sqlite3.Error as error:
         raise StoreError(f"Event log error: {error}") from error
@@ -109,7 +110,7 @@ def watched(database):
             ) ORDER BY rowid""")]
 
 
-def confirm_exit(database, dispatch, at, *, terminal=None, host=None):
+def confirm_exit(database, dispatch, at, *, terminal=None, host=None, text=""):
     with _project(database) as connection:
         row = connection.execute(
             "UPDATE worker_exits SET exited_at = ? WHERE dispatch = ? AND exited_at IS NULL "
@@ -117,7 +118,7 @@ def confirm_exit(database, dispatch, at, *, terminal=None, host=None):
             "RETURNING issue, role, route, account", (at, dispatch, terminal, host)).fetchone()
         if row is not None:
             issue, role, route, account = row
-            connection.execute(INSERT, (at, issue, role, "worker_exited", route, account, dispatch, ""))
+            connection.execute(INSERT, (at, issue, role, "worker_exited", route, account, dispatch, text))
     return row is not None
 
 
@@ -137,7 +138,7 @@ class ProjectEvents:
         if not Path(self.database).is_file():
             return []
         try:
-            with closing(sqlite3.connect(self.database)) as connection:
+            with closing(connect(self.database)) as connection:
                 connection.row_factory = sqlite3.Row
                 if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone():
                     return []
@@ -163,7 +164,7 @@ class ProjectEvents:
         if not Path(self.database).is_file():
             return
         try:
-            with closing(sqlite3.connect(self.database)) as connection, connection:
+            with closing(connect(self.database)) as connection, connection:
                 if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone():
                     connection.execute("DELETE FROM events WHERE at < ?", (now - RETENTION,))
         except sqlite3.Error as error:

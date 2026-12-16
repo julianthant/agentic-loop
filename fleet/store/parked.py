@@ -42,6 +42,14 @@ class ParkedCoder:
 
 
 class ParkedCoders:
+    def require_environment(self, issue, role, *, dispatch, terminal):
+        with self._transaction(immediate=True):
+            parked = self.parked_coder(issue) if role == "coder" else None
+            if parked and not parked.closed and (parked.session.dispatch, parked.session.terminal) == (dispatch, terminal):
+                return
+            with self.owned_lease(issue, role, dispatch=dispatch, terminal=terminal):
+                return
+
     def update_lifecycle(self, issue, role, dispatch, terminal, event):
         with self._transaction(immediate=True):
             parked = self.parked_coder(issue) if role == "coder" else None
@@ -102,7 +110,7 @@ class ParkedCoders:
                     return
                 self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake cancelled"))
                 self._connection.execute(
-                    "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' "
+                    "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' WHEN 'gate' THEN 'landing_retry' "
                     "ELSE 'ci_failed' END, source = NULL, "
                     "blocked = CASE WHEN source = 'ci' AND blocked IS NULL AND notes LIKE 'Merge base %' THEN ? "
                     "ELSE blocked END WHERE issue = ? AND state = 'coding' AND source IS NOT NULL",

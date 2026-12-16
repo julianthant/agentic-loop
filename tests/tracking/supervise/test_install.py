@@ -11,6 +11,7 @@ from unittest import mock
 
 from fleet.cli import install
 from fleet.github.checkout import git
+from tests.config import write_workflows
 
 PROJECT = """repository = "example-org/example-app"
 board = 1
@@ -33,6 +34,7 @@ class InstallTest(unittest.TestCase):
         self.home = self.dir / "home"
         self.root = self.dir / "app"
         self.root.mkdir()
+        write_workflows(self.root, "release.yml")
         (self.root / "fleet.toml").write_text(PROJECT)
         self.environ = {"PATH": "/opt/tools/bin:/usr/bin", "FLEET_CONFIG_DIR": str(self.dir / "config")}
 
@@ -49,6 +51,12 @@ class InstallTest(unittest.TestCase):
         self.assertNotIn(str(Path.home()), text)
         self.assertEqual(plist["ProgramArguments"][3:], ["@FLEET@", "@SERVE_ARGUMENTS@"])
         self.assertEqual({plist["EnvironmentVariables"]["PATH"], plist["StandardErrorPath"]}, {"@PATH@", "@LOG@"})
+
+    def test_operator_secret_stays_out_of_the_service_environment(self):
+        env = self.environ | {"FLEET_OPERATOR_TOKEN_SHA256": "a" * 64, "FLEET_OPERATOR_TOKEN": "private"}
+        plist = install.render([], environ=env, log=self.dir / "log")
+        self.assertEqual(plist["EnvironmentVariables"]["FLEET_OPERATOR_TOKEN_SHA256"], "a" * 64)
+        self.assertNotIn("FLEET_OPERATOR_TOKEN", plist["EnvironmentVariables"])
 
     def test_writes_the_entry_once_and_prints_the_load_command(self):
         code, out = self.install(port=8800)

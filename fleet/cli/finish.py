@@ -3,6 +3,8 @@ import shlex
 import sys
 from pathlib import Path
 
+from fleet.loop.run.ownership import guarded_close
+from fleet.cli import track
 from fleet.cli.advise import release
 from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.close_spawned import close_spawned
@@ -11,6 +13,7 @@ from fleet.cli.watch import FLEET
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import finish_card, merged, remove_material
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, advisor_paths
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -30,7 +33,7 @@ def run(args):
     where = {"repo": args.repo, "number": args.issue}
     orca = Orca(timeout=60)
     try:
-        issue = api("issues", **where)["data"]
+        issue = decision_issue(track, args.repo, args.issue)
         pull = issue.get("pull_request") or {}
         if not merged(pull):
             return fail(f"#{args.issue} has no merged pull request; nothing changed")
@@ -45,7 +48,6 @@ def run(args):
             _, pending = advisor_paths(db, args.issue)
             close_spawned(orca, leases, owner, include_live=True, allow_missing=advisor is None and not pending.exists())
             release(orca, advisor, db, where)
-            # The lease delete proves this session owns the ticket before its card changes.
             api("leases", {"action": "delete", "role": "coder", **owner, "log": {"kind": "ended", "text": "finished"}},
                 **where)
         finish_card(lambda field, value: api("cards", {"field": field, "value": value}, **where))
@@ -67,7 +69,7 @@ def run(args):
         if worktrees and not kept:
             remover(orca, args.repo, branch, owner["terminal"])
         print(body, flush=True)
-        orca.close_terminal(owner["terminal"])
+        guarded_close(orca, **owner)
     except OrcaError as error:
         return fail(str(error))
     return 1 if kept else 0
@@ -77,7 +79,7 @@ def remove_work(repo, number):
     root = Path(os.environ.get("FLEET_PROJECT") or ".")
     work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
     if work_dir:
-        title = api("issues", repo=repo, number=number)["data"].get("title") or ""
+        title = decision_issue(track, repo, number).get("title") or ""
         sample = api("issues", repo=repo)
         if sample.get("stale") or not isinstance(sample.get("data"), list):
             raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")

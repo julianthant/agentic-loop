@@ -1,8 +1,10 @@
-import { ArrowUpRight, Check, X } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { isMerged, isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
+import { ArrowUpRight, Check, ChevronDown, X } from 'lucide-react'
+import { createContext, useContext, type ReactNode } from 'react'
+import { headlineOf, type Note } from '../lib/attention.ts'
+import { explain, readableTitle } from '../lib/explain.ts'
+import { isOpen, type Row } from '../lib/model.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { Mark, Pop, Section, StatusBadge, cn } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
 const nowSeconds = () => Date.now() / 1000
@@ -14,136 +16,208 @@ export function IssueLink({ row, children, className }: { row: Row; children?: R
 
 const pullUrl = (row: Row) => row.pull_request?.html_url ?? row.pull_request?.url
 
-export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
+export const StaleSince = createContext<string | null>(null)
+
+export function StageTrack({ row }: { row: Row }) {
   const track = trackOf(row)
-  if (!track) return null
+  if (!track) return <span className="text-muted-foreground">Not started</span>
   const pr = row.pull_request
   return (
-    <ol className="inline-flex items-start" aria-label="Stage">
-      {STAGES.map((label, i) => {
-        const state = track[i]
-        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped' : state}`
-        return (
-          <li key={label} className="flex items-start">
-            {i > 0 && <span aria-hidden className={cn('mt-[7px] h-px', compact ? 'w-2' : 'w-3', track[i - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
-            <div className={cn('grid justify-items-center gap-1', compact ? 'w-12' : 'w-14')}>
-              <span role="img" aria-label={name} className={cn('grid size-3.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
-                state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run ring-3 ring-run-bg',
-                state === 'failed' && 'border-blk bg-blk ring-3 ring-blk-bg')}>
-                {state === 'done' && <Check aria-hidden className="size-2.5" strokeWidth={3} />}
-                {state === 'failed' && <X aria-hidden className="size-2.5" strokeWidth={3} />}
-              </span>
-              {i === 3 && pr && pullUrl(row)
-                ? <a href={pullUrl(row)} {...ext} aria-label={`Merge, PR #${pr.number}`} className="text-xs whitespace-nowrap underline">PR #{pr.number}</a>
-                : <span aria-hidden className={cn('text-xs whitespace-nowrap', state === 'pending' ? 'text-muted-foreground' : 'font-semibold')}>{label}</span>}
-            </div>
-          </li>
-        )
-      })}
-    </ol>
+    <div className="grid justify-items-start gap-2">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+        <ol className="flex h-5 items-center" aria-label="Stage">
+          {STAGES.map((label, i) => {
+            const state = track[i]
+            const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped' : state === 'waiting' ? 'waiting for an answer' : state}`
+            return (
+              <li key={label} className="flex items-center">
+                {i > 0 && <span aria-hidden className={cn('h-px w-2', track[i - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
+                <span role="img" aria-label={name} title={name} className={cn('grid size-3.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
+                  state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run',
+                  state === 'waiting' && 'border-you bg-you-bg', state === 'failed' && 'border-blk bg-blk')}>
+                  {state === 'done' && <Check aria-hidden className="size-2.5" strokeWidth={3} />}
+                  {state === 'failed' && <X aria-hidden className="size-2.5" strokeWidth={3} />}
+                </span>
+              </li>
+            )
+          })}
+        </ol>
+        <span aria-hidden className="font-medium whitespace-nowrap">{trackLabel(track)}</span>
+      </div>
+      {pr && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="whitespace-nowrap text-muted-foreground underline decoration-faint hover:text-foreground hover:decoration-foreground">PR #{pr.number}</a>}
+    </div>
   )
 }
 
-export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) {
-  const { counters, blocked, step } = status
+const TONE: Record<Note['tone'], string> = { you: 'text-foreground', blk: 'text-blk', muted: 'text-muted-foreground' }
+
+export function Notes({ notes, compact }: { notes: Note[]; compact?: boolean }) {
+  return notes.map((note, i) => (
+    <div key={i} className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+      <p className={cn(compact ? 'line-clamp-3' : 'text-sm leading-snug', TONE[note.tone], !compact && i === 0 && 'font-medium')}>
+        {note.label && <span className="font-medium">{note.label}: </span>}{note.lead}
+      </p>
+      {!compact && note.full && (
+        <details className="min-w-0 text-xs">
+          <summary className="w-fit cursor-pointer rounded-md py-1 font-medium text-muted-foreground hover:text-foreground">Full message</summary>
+          <p className="mt-1 rounded-md bg-muted p-3 leading-relaxed whitespace-pre-wrap select-text">{note.full}</p>
+        </details>
+      )}
+    </div>
+  ))
+}
+
+const moreWarnings = (warnings: string[]) => (warnings.length > 1 ? ` · ${warnings.length - 1} more in status` : '')
+
+export function Warnings({ warnings, compact }: { warnings: string[]; compact?: boolean }) {
+  if (!warnings.length) return null
+  if (compact) return (
+    <p className="line-clamp-2 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+      <span className="font-medium text-you">Fleet warning: </span>{warnings[0]}{moreWarnings(warnings)}
+    </p>
+  )
   return (
-    <>
-      {counters && <p className="text-xs whitespace-nowrap text-muted-foreground">{counters}</p>}
-      {blocked && <p className="text-xs text-blk [overflow-wrap:anywhere]">{blocked}</p>}
-      {step && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step}</p>}
-    </>
+    <Section title="Fleet warnings">
+      <ul aria-label="Fleet warnings" className="grid min-w-0 gap-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        {warnings.map((warning, i) => <li key={i} className="whitespace-pre-wrap">{warning}</li>)}
+      </ul>
+    </Section>
   )
 }
 
 export function Who({ row }: { row: Row }) {
-  const lease = newestLease(row)
-  if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
-  const w = whoParts(lease, nowSeconds(), row.leases.find((l) => l.role === 'coder'), row.parked)
+  if (!row.leases.length) return <span className="text-muted-foreground">{(kindOf(row) !== 'wait' && waitOf(row)) || 'No lease'}</span>
   return (
-    <span className="block min-w-44 text-xs leading-snug" title={w.route}>
-      <span className="block whitespace-nowrap text-foreground">{w.top}</span>
-      <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
-        {w.items.map((item, i) => (
-          <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
-        ))}
-      </span>
-    </span>
+    <ul className="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
+      {whoOf(row, nowSeconds()).map((w, k) => (
+        <li key={k} title={w.route} className="grid gap-2">
+          <span className="font-medium">{w.top}</span>
+          <span className="flex flex-wrap gap-x-3 text-muted-foreground">
+            {w.items.map((item, i) => <span key={i} className={cn(item.warn && 'font-medium text-you')}>{item.text}</span>)}
+          </span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
-function MiniRow({ row }: { row: Row }) {
+function MiniRow({ row, status }: { row: Row; status?: boolean }) {
   return (
-    <li className="flex items-start gap-2 py-0.5">
+    <li className="flex flex-wrap items-start gap-x-2 py-0.5">
       <Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="mt-0.5" />
-      <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
+      <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere]"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
+      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{statusOf(row).label}</span>}
     </li>
   )
 }
 
-function List({ rows, max = 6 }: { rows: Row[]; max?: number }) {
+function List({ rows, max = 6, status }: { rows: Row[]; max?: number; status?: boolean }) {
   if (!rows.length) return null
-  return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.number} row={r} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
+  return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.html_url ?? r.number} row={r} status={status} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
 }
 
 export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
   const fs = isFeature(row) ? slice ?? m.featureState(row) : null
-  const kind = fs ? fs.kind : isOpen(row) ? kindOf(row) : 'done'
   const parent = m.find(row.parent)
   const waits = fs ? fs.waits : m.blockers(row)
   const frees = fs ? fs.frees : m.unblocks.get(row.number) ?? []
-  const status = statusOf(row)
+  const head = fs ? null : headlineOf(row, m.haltOf(row))
   const tickets = fs ? [...fs.tickets].sort((a, b) => +isOpen(b) - +isOpen(a) || a.number - b.number) : []
   return (
     <>
       <div className="grid gap-1">
-        <IssueLink row={row} className="font-semibold leading-snug">{row.title}</IssueLink>
+        <IssueLink row={row} className="font-semibold leading-snug [overflow-wrap:anywhere]">{row.title}</IssueLink>
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge kind={kind} />
+        {fs ? <StatusBadge kind={fs.kind} /> : head && <StatusBadge kind={head.kind} label={head.label} />}
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && (row.round || row.card?.stage?.name || isMerged(row)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
+        {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
-      {!fs && <RoundNotes status={status} />}
+      {head && <Notes notes={head.notes} />}
+      {head && <Warnings warnings={head.warnings} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
-      {!fs && row.leases.length > 0 && <Who row={row} />}
-      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} /></Section>
-      <Section title={frees.length ? `Unblocks ${frees.length}` : 'Unblocks nothing directly'}><List rows={frees} /></Section>
+      {!fs && (row.leases.length > 0 || trackOf(row)) && <Who row={row} />}
+      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} status /></Section>
+      <Section title={frees.length ? `Blocks ${frees.length}` : 'Blocks nothing directly'}><List rows={frees} status /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
       <div className="flex flex-wrap gap-4">
-        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
         {row.pull_request && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">PR #{row.pull_request.number}<ArrowUpRight aria-hidden className="size-3.5" /></a>}
       </div>
     </>
   )
 }
 
+export function Explanation({ m, row }: { m: Model; row: Row }) {
+  const stale = useContext(StaleSince)
+  const { title, bullets } = explain(row, { parent: m.find(row.parent)?.title, stale })
+  return (
+    <>
+      <h3 className="leading-5 font-semibold [overflow-wrap:anywhere]"><IssueLink row={row} className="underline decoration-faint hover:decoration-foreground">{title}</IssueLink></h3>
+      <ul className="grid list-disc gap-2 pl-4 leading-5 marker:text-faint">
+        {bullets.map((text) => <li key={text} className="[overflow-wrap:anywhere]">{text}</li>)}
+      </ul>
+    </>
+  )
+}
+
+export function TicketName({ m, row, className, children }: { m: Model; row: Row; className?: string; children?: ReactNode }) {
+  const name = readableTitle(row.title)
+  return (
+    <Pop narrow label={`About #${row.number}`} trigger={
+      <button type="button" aria-label={`#${row.number} ${name}, what this ticket is about`}
+        className={cn('rounded-sm text-left decoration-faint underline-offset-3 [overflow-wrap:anywhere] hover:underline data-[state=open]:underline', className)}>
+        {children ?? name}
+      </button>
+    }><Explanation m={m} row={row} /></Pop>
+  )
+}
+
 export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   const kind = kindOf(row)
   return (
-    <Pop trigger={
-      <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, wave ${wave}`}
-        className="inline-grid size-7 place-items-center rounded-md hover:bg-accent data-[state=open]:bg-accent">
-        <Mark kind={kind} />
+    <Pop narrow label={`About #${row.number}`} trigger={
+      <button type="button" aria-label={`#${row.number} ${readableTitle(row.title)}, ${KIND_LABEL[kind]}, wave ${wave}`}
+        className="inline-flex h-7 items-center gap-1 rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground">
+        <Mark kind={kind} /><span aria-hidden>{row.number}</span>
+      </button>
+    }><Explanation m={m} row={row} /></Pop>
+  )
+}
+
+export function Evidence({ m, row, label, className, children }: { m: Model; row: Row; label: string; className?: string; children: ReactNode }) {
+  return (
+    <Pop label={`Status of #${row.number}`} trigger={
+      <button type="button" aria-label={`Status of #${row.number}: ${label}, show evidence`}
+        className={cn('inline-flex items-center gap-1.5 rounded-md text-left hover:bg-accent data-[state=open]:bg-accent', className)}>
+        {children}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </button>
     }><Details m={m} row={row} /></Pop>
   )
 }
 
-export function TicketButton({ m, row, note, label }: { m: Model; row: Row; note: string; label?: string }) {
+export function TicketButton({ m, row, note, lead }: { m: Model; row: Row; note: string; lead?: string }) {
   const kind = kindOf(row)
-  const status = row.round && isOpen(row) ? statusOf(row) : null
-  const round = [status?.counters, status?.blocked].filter(Boolean).join(', ')
+  const head = headlineOf(row, m.haltOf(row))
+  const block = !lead && head.notes.find((n) => n.tone === 'blk')
+  const second = lead ?? (block ? block.lead : null)
+  const asks = !!lead && head.question
+  const label = asks ? '' : note
   return (
-    <li>
-      <Pop side="left" trigger={
-        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, round].filter(Boolean).join(', ')} className={rowButton}>
-          <Mark kind={kind} />
-          <span className="truncate text-[13px] font-medium">{label ?? row.title}</span>
-          <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
-          {status && <span className="col-start-2 col-end-[-1] grid text-left"><RoundNotes status={{ ...status, step: null }} /></span>}
-        </button>
-      }><Details m={m} row={row} /></Pop>
+    <li className="grid grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 px-1.5 py-1.5 sm:grid-cols-[16px_minmax(0,1fr)_auto]">
+      <Mark kind={kind} className="mt-0.5" />
+      <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName m={m} row={row} className="min-w-0 font-medium" /></span>
+      <Evidence m={m} row={row} label={label || head.label} className="col-start-2 -mx-1 justify-self-start px-1 text-xs leading-5 text-muted-foreground hover:text-foreground sm:col-start-auto sm:mx-0">
+        <span className="min-w-0 [overflow-wrap:anywhere] sm:max-w-[min(40vw,11rem)] sm:truncate">{label || (asks ? 'Full question' : 'Evidence')}</span>
+      </Evidence>
+      {(second || head.counters || head.warnings.length > 0) && (
+        <div className="col-start-2 col-end-[-1] grid min-w-0 gap-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
+          {second && <p className={cn('line-clamp-3', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker question: </span>}{second}</p>}
+          {head.counters && <p className="text-xs text-muted-foreground">{head.counters}</p>}
+          <Warnings warnings={head.warnings} compact />
+        </div>
+      )}
     </li>
   )
 }

@@ -28,33 +28,60 @@ def read_custody(tracking, repo):
 
 def write_custody(tracking, repo, issue, body):
     action = body.get("action")
-    if action not in ("take", "release") or body.keys() != OWNER_FIELDS | {"action", "resource"}:
-        raise APIError(400, "Expected a custody action, resource and coder session")
-    for key in OWNER_FIELDS | {"resource"}:
+    operator = issue is None
+    fields = {"action", "resource"} | ({"owner"} if operator else OWNER_FIELDS)
+    if operator and action == "take":
+        fields.add("reason")
+    if action not in ("take", "started", "release") or body.keys() != fields:
+        raise APIError(400, "Expected a custody action, resource and owner")
+    for key in fields:
         require_text(body[key], key)
+    if operator:
+        if body["owner"] != "operator":
+            raise APIError(400, "Expected operator ownership")
+        issue = custody.OPERATOR
     project, resource = tracking.project(repo), body["resource"]
     named = resources(project)
     if resource not in named and not _involved(project, resource, issue):
         raise APIError(404, f"Unknown custody resource {resource!r}; fleet.toml names: {', '.join(named) or 'none'}")
-    owner = {key: body[key] for key in OWNER_FIELDS}
+    owner = {} if operator else {key: body[key] for key in OWNER_FIELDS}
     try:
         with open_project(project.database) as store:
             if action == "take":
-                with tracking.cards.lock_for(repo, issue):
-                    _check_take(tracking, repo, issue)
-                    return custody.take(store, resource, issue, acquire=resource in named, **owner)
-            custody.release(store, resource, issue, **owner)
+                entry = named.get(resource, {})
+                options = {"acquire": resource in named, "budget": custody.budget_minutes(entry)}
+                if operator:
+                    result = custody.operator_take(store, resource, body["reason"], **options)
+                else:
+                    with tracking.cards.lock_for(repo, issue):
+                        _check_take(tracking, repo, issue)
+                        result = custody.take(store, resource, issue, **options, **owner)
+                if not (result.get("fresh") and entry.get("quiet_start")):
+                    return result
+                result["quiet_start"] = entry["quiet_start"]
+            elif action == "started":
+                if operator:
+                    custody.operator_started(store, resource)
+                else:
+                    custody.started(store, resource, issue, **owner)
+                result = {"started": True}
+            else:
+                if operator:
+                    custody.operator_release(store, resource)
+                else:
+                    custody.release(store, resource, issue, **owner)
+                result = {"released": True}
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error
     except (SessionMismatch, custody.NotHolder) as error:
         raise APIError(409, str(error)) from error
     if tracking.accounts is not None:
         tracking.accounts.request_check("loop", follow_up=True)
-    return {"released": True}
+    return result
 
 
 def _check_take(tracking, repo, issue):
-    sample = tracking.issue(repo, issue, comments=False, fresh=True)
+    sample = tracking.issue(repo, issue, comments=False, fresh=True, caller="custody")
     row = sample.get("data")
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")

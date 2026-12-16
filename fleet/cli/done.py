@@ -6,10 +6,15 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
+from fleet.cli import track
+from fleet.cli.done_evidence import evidence_problem, mapping_problem
+from fleet.cli.done_scope import net_change_problem, scope_problem
 from fleet.cli.track import TrackingError, _text, api, session_arguments
+from fleet.config.project import ConfigError
 from fleet.github.checkout import git
 from fleet.github.tickets import task_branch_problem
-from fleet.orca import Orca, OrcaError
+from fleet.loop.issue import decision_issue
+from fleet.orca import OrcaError
 from fleet.store.authors import COMMIT
 
 
@@ -17,6 +22,7 @@ def add_parser(verbs):
     parser = verbs.add_parser("done", help="end a coder round and hand CI or a blocker to the loop")
     choices = parser.add_mutually_exclusive_group(required=True)
     choices.add_argument("--pushed", type=full_sha)
+    choices.add_argument("--prepare-metadata", action="store_true")
     choices.add_argument("--blocked", type=_text)
     session_arguments(parser)
     parser.set_defaults(run_done=run)
@@ -38,22 +44,35 @@ def run(args):
         branch = ref.removeprefix("refs/heads/")
         if code or task_branch_problem(branch):
             return fail("run from the ticket's task branch")
-        if args.pushed:
+        if args.pushed or args.prepare_metadata:
             project = os.environ.get("FLEET_PROJECT")
             if not project:
                 return fail("the coder session has no project path")
-            progress = Path(project) / "roadmap" / "tickets" / str(args.issue) / "progress.md"
-            if not re.search(rf"\b{args.pushed}\b", progress.read_text(encoding="utf-8")):
+            ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
+        if args.pushed:
+            progress = (ticket / "progress.md").read_text(encoding="utf-8")
+            if not re.search(rf"\b{args.pushed}\b", progress):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
+            if problem := net_change_problem(project, worktree, args.pushed):
+                return fail(problem)
+            issue = decision_issue(track, args.repo, args.issue)
+            problems = [scope_problem(project, ticket, worktree, args, issue),
+                        evidence_problem(worktree, issue, args.pushed),
+                        mapping_problem(worktree, issue, args.pushed, progress)]
+            if any(problems):
+                return fail("; ".join(problem for problem in problems if problem))
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
+        if args.prepare_metadata:
+            outcome = {"prepare_metadata": (ticket / "pr-body.md").read_text(encoding="utf-8")}
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
+        if args.prepare_metadata:
+            print(f"fleet done: confirmed metadata for #{args.issue}. Push one empty commit and hand back its SHA.")
+            return 0
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)
-        else:
-            Orca(timeout=10).close_terminal(owner["terminal"])
-    except (OSError, UnicodeError, TrackingError, OrcaError) as error:
+    except (OSError, UnicodeError, ConfigError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0
 

@@ -1,6 +1,6 @@
 import { Check, Clock, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
 
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
@@ -34,12 +34,12 @@ export function Closed({ n, label }: { n: number; label?: string }) {
   return <span aria-label={label} className="inline-flex items-center gap-0.5 text-xs font-semibold text-done">{n}<Check aria-hidden className="size-3.5" strokeWidth={2.5} /></span>
 }
 
-export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
+export function StatusBadge({ kind, label }: { kind: Kind | 'done'; label?: string }) {
   return (
     <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-semibold',
       kind === 'run' && 'bg-run-bg text-run', kind === 'you' && 'bg-you-bg text-you', kind === 'blk' && 'bg-blk-bg text-blk',
       (kind === 'ready' || kind === 'held' || kind === 'wait') && 'bg-accent text-muted-foreground', kind === 'done' && 'bg-done-bg text-done')}>
-      <Mark kind={kind} className="size-3.5" />{kind === 'done' ? 'Done' : KIND_LABEL[kind]}
+      <Mark kind={kind} className="size-3.5" />{label ?? (kind === 'done' ? 'Done' : KIND_LABEL[kind])}
     </span>
   )
 }
@@ -62,19 +62,37 @@ export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
   )
 }
 
-export function Heading({ id, children }: { id?: string; children: ReactNode }) {
-  return <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
+export const card = 'min-w-0 rounded-xl border bg-card p-5'
+
+export function Heading({ id, sub, children }: { id?: string; sub?: boolean; children: ReactNode }) {
+  return sub ? <h3 id={id} className="text-[15px] font-bold">{children}</h3> : <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
 }
 
-export function Panel({ title, meta, right, children, className, id }: {
-  title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id: string
+function Meta({ meta, right }: { meta?: ReactNode; right?: ReactNode }) {
+  return (
+    <>
+      {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
+      {right && <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">{right}</div>}
+    </>
+  )
+}
+
+export function Panel({ title, meta, right, children, className, id, sub }: {
+  title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id: string; sub?: boolean
 }) {
   return (
-    <section aria-labelledby={id} className={cn('min-w-0 rounded-xl border bg-card p-5', className)}>
-      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Heading id={id}>{title}</Heading>
-        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
-        {right && <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">{right}</div>}
+    <section aria-labelledby={id} className={cn(card, className)}>
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5"><Heading id={id} sub={sub}>{title}</Heading><Meta meta={meta} right={right} /></div>
+      {children}
+    </section>
+  )
+}
+
+export function Region({ title, meta, right, children, id }: { title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; id: string }) {
+  return (
+    <section aria-labelledby={id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <h2 id={id} className="scroll-mt-16 text-lg font-bold tracking-[-0.015em]">{title}</h2><Meta meta={meta} right={right} />
       </div>
       {children}
     </section>
@@ -89,33 +107,31 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-1.5 text-[13px] text-muted-foreground">{children}</p>
 }
 
-export function Pop({ trigger, children, side }: { trigger: ReactNode; children: ReactNode; side?: 'left' | 'bottom' }) {
+export function Pop({ trigger, label, narrow, children }: { trigger: ReactNode; label?: string; narrow?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const node = anchor.current
+    if (!open || !node) return
+    const watch = new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) setOpen(false) })
+    watch.observe(node)
+    return () => watch.disconnect()
+  }, [open])
   return (
-    <P.Root>
-      <P.Trigger asChild>{trigger}</P.Trigger>
+    <P.Root open={open} onOpenChange={setOpen}>
+      <P.Trigger asChild ref={anchor}>{trigger}</P.Trigger>
       <P.Portal>
-        <P.Content side={side ?? 'bottom'} align="start" sideOffset={6} collisionPadding={12}
-          className="pop z-50 grid w-[min(380px,calc(100vw-24px))] gap-3 rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
-          {children}
+        <P.Content aria-label={label} side="bottom" align="start" sideOffset={6} collisionPadding={12} sticky="always"
+          onCloseAutoFocus={(event) => { event.preventDefault(); anchor.current?.focus({ preventScroll: true }) }}
+          className={cn('pop relative z-50 flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]',
+            narrow ? 'w-[min(380px,calc(100vw-24px))]' : 'w-[min(440px,calc(100vw-24px))]')}>
+          <P.Close aria-label="Close details" className="absolute top-2 right-2 z-10 grid size-8 place-items-center rounded-md bg-popover pointer-coarse:size-11 text-muted-foreground hover:bg-accent hover:text-foreground">
+            <X aria-hidden className="size-4" />
+          </P.Close>
+          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain p-4 pr-12 pointer-coarse:pr-14">{children}</div>
         </P.Content>
       </P.Portal>
     </P.Root>
-  )
-}
-
-export function Tabs({ tabs }: { tabs: { value: string; label: string; content: ReactNode }[] }) {
-  return (
-    <T.Root defaultValue={tabs[0].value} className="grid gap-4">
-      <T.List aria-label="Sections" className="sticky top-0 z-20 grid auto-cols-fr grid-flow-col gap-1 rounded-[10px] border bg-card p-1">
-        {tabs.map((t) => (
-          <T.Trigger key={t.value} value={t.value}
-            className="rounded-md px-2 py-2 text-sm font-medium text-muted-foreground data-[state=active]:bg-accent data-[state=active]:text-foreground">
-            {t.label}
-          </T.Trigger>
-        ))}
-      </T.List>
-      {tabs.map((t) => <T.Content key={t.value} value={t.value} className="grid gap-4">{t.content}</T.Content>)}
-    </T.Root>
   )
 }
 

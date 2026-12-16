@@ -213,7 +213,7 @@ def wake_after_failures(orca, accounts, restart):
         if not receipted(status):
             if status.get("state") == "completed" and zero_recipients(status.get("receipt")):
                 return update_restart(accounts, restart, wake_round=restart["wake_round"] + 1)
-            terminal = orchestrator(orca)
+            terminal = orchestrator(orca, accounts)
             if status.get("state") != "absent" or terminal is None:
                 return restart
             orca.send_mail(to=terminal, kind="handoff", subject="fleet serve could not start", request=request,

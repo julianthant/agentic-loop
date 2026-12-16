@@ -19,12 +19,13 @@ class ExitEventTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
 
     def closes_and_exits_once(self, issue, dispatch):
+        terminal = self.leases()[0].session.terminal
         self.orca.harness[dispatch] = LIVE
         with open_project(self.project.database) as store:
             self.assertTrue(store.delete_lease(issue, "coder", log="ended"))
         self.reconcile()
         self.assertEqual(self.exits(), [])
-        self.orca.harness[dispatch] = EXITED
+        self.orca.harness[dispatch] = EXITED | {"worker": {"agentTerminalHandle": terminal}}
         self.reconcile()
         self.reconcile()
         self.assertEqual(self.exits(), [dispatch])
@@ -46,7 +47,7 @@ class ExitEventTest(CustodyCase):
     def test_a_live_lease_confirmed_dead_logs_its_exit_once(self):
         self.open_lease(age=60, issue=6)
         [lease] = self.leases()
-        self.orca.harness[lease.session.dispatch] = EXITED
+        self.orca.harness[lease.session.dispatch] = EXITED | {"worker": {"agentTerminalHandle": lease.session.terminal}}
         self.reconcile()
         self.reconcile()
         self.assertEqual(self.exits(), [lease.session.dispatch])
@@ -56,7 +57,8 @@ class ExitEventTest(CustodyCase):
         for issue, response in enumerate(cases, 1):
             self.open_lease(age=60, issue=issue)
             if response:
-                self.orca.harness[f"ctx_old_{issue}"] = response
+                self.orca.harness[f"ctx_old_{issue}"] = response | {
+                    "worker": {**response.get("worker", {}), "agentTerminalHandle": f"term_old_{issue}"}}
         self.reconcile()
         self.reconcile()
         self.assertCountEqual(self.exits(), ["ctx_old_1", "ctx_old_2", "ctx_old_3"])
@@ -75,7 +77,7 @@ class ExitEventTest(CustodyCase):
     def test_pruning_the_feed_does_not_repeat_a_held_workers_exit(self):
         self.open_lease(age=60, issue=3)
         [lease] = self.leases()
-        self.orca.harness[lease.session.dispatch] = EXITED
+        self.orca.harness[lease.session.dispatch] = EXITED | {"worker": {"agentTerminalHandle": lease.session.terminal}}
         observe(self.orca, self.project, lease, self.accounts, self.clock)
         self.reconcile()
         self.assertEqual(self.exits(), [lease.session.dispatch])
@@ -139,5 +141,23 @@ class ExitEventTest(CustodyCase):
         self.assertEqual(self.exits(), [])
         self.accounts.reservations(seats.record_exit, session.dispatch, 60)
         self.reconcile()
+        self.reconcile()
+        self.assertEqual(self.exits(), [session.dispatch])
+
+    def test_displaced_worker_and_project_watcher_require_the_reported_identity(self):
+        session = self.launch(11)
+        with open_project(self.project.database) as store:
+            store.open_lease(11, "coder", repository=self.project.repository, stage="Coding", session=session)
+            store.delete_lease(11, "coder")
+        worker = {"state": "stopped", "dispatchId": session.dispatch, "agentTerminalHandle": session.terminal}
+        for info in ({"worker": worker | {"agentTerminalHandle": "different"}},
+                     {"worker": worker | {"dispatchId": "different"}},
+                     {"worker": worker, "dispatch": {"id": "different"}},
+                     {"worker": worker | {"agentTerminalHandle": None}}):
+            with self.subTest(info=info), patch.object(self.orca, "worker_state", return_value=info):
+                self.reconcile()
+                self.assertEqual(self.exits(), [])
+                self.assertNotIn(session.dispatch, self.accounts.reservations(seats.exits))
+        self.orca.harness[session.dispatch] = {"worker": worker}
         self.reconcile()
         self.assertEqual(self.exits(), [session.dispatch])

@@ -54,6 +54,11 @@ class Lease:
     coder_routes: list[str] = field(default_factory=list)
     harness: dict | None = None
     same_model_fallback: bool = False
+    wake: dict | None = None
+
+    @property
+    def park_id(self):
+        return ((self.harness or {}).get("step") or {}).get("id", "initial")
 
     @property
     def exited(self):

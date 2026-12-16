@@ -365,7 +365,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.abandon()
         self.tracking.states[16] = "open"
         self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
-        self.assert_all_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+        self.assert_all_kept("keep owned resources for #15: #16 claims its branch or checkout and is open or has a live lease")
 
     def test_keeps_every_resource_when_the_issue_list_predates_a_conflicting_claim(self):
         self.abandon()
@@ -374,7 +374,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         before = {"age_seconds": 20, "data": [{"number": 15, "state": "closed"}]}
         self.tracking.snapshots = [before, {}, before]
         with patch("fleet.cli.cleanup.sleep") as sleep:
-            self.assert_all_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+            self.assert_all_kept("keep owned resources for #15: #16 claims its branch or checkout and is open or has a live lease")
         self.assertEqual(sleep.call_count, 2)
 
     def test_keeps_every_resource_of_a_checkout_orca_no_longer_lists(self):

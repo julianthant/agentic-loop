@@ -1,8 +1,9 @@
 from unittest.mock import patch
 
 from fleet.orca.advisor import ADVISOR_MARKER
-from fleet.store import open_project
+from fleet.store import LeaseSession, open_project
 from tests.cli.cleanup_support import ClosedCleanupCase
+from tests.cli.test_finish import REPO
 
 
 class CleanupEvidenceTest(ClosedCleanupCase):
@@ -37,7 +38,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
             self.assertEqual(sleep.call_count, 2)
             self.own()
             self.tracking.snapshots = [failed, {}, failed]
-            self.assert_ledger_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+            self.assert_ledger_kept("keep owned resources for #15: #16 claims its branch or checkout and is open or has a live lease")
             self.assertEqual(sleep.call_count, 4)
 
     def test_keeps_everything_while_issue_reads_keep_failing(self):
@@ -48,6 +49,40 @@ class CleanupEvidenceTest(ClosedCleanupCase):
             self.assert_kept("tracking has no issue list read since this check")
             self.own()
             self.assert_ledger_kept("keep owned resources for #15: tracking has no issue list read since this check")
+
+    def share_checkout(self, state, branch="task/dashboard/open-work"):
+        self.own()
+        self.tracking.states[16] = state
+        self.tracking.rows = {16: {"body": "Branch: `task/dashboard/elsewhere`"}}
+        with self.store() as store:
+            store.own_worktree(16, "mac", str(self.path), branch)
+
+    def assert_shared_checkout_kept(self):
+        with open_project(self.root / "roadmap" / "project.sqlite3") as store:
+            before = store.owned(16)
+        self.assert_ledger_kept("keep owned resources for #15: #16 claims its branch or checkout "
+                                "and is open or has a live lease")
+        with open_project(self.root / "roadmap" / "project.sqlite3") as store:
+            self.assertEqual(store.owned(16), before)
+
+    def test_keeps_a_checkout_an_open_ticket_records_on_another_branch(self):
+        self.share_checkout("open")
+        self.assert_shared_checkout_kept()
+
+    def test_keeps_a_checkout_a_leased_closed_ticket_records_on_another_branch(self):
+        self.share_checkout("closed")
+        self.tracking.states[17] = "open"
+        with self.store() as store:
+            store.record_owned(17, "remote_branch", "", "task/dashboard/open-work")
+            coder = LeaseSession("ctx_one", "pane-two", "mac", "", "codex/sol/medium", "normal")
+            store.open_lease(16, "coder", repository=REPO, stage="Coding", session=coder)
+        self.assert_shared_checkout_kept()
+
+    def test_looks_up_a_checkout_owner_the_issue_list_omits(self):
+        self.share_checkout("open")
+        listed = {"data": [{"number": 15, "state": "closed"}]}
+        self.tracking.snapshots = [listed, listed]
+        self.assert_shared_checkout_kept()
 
     def test_keeps_every_resource_of_an_unlisted_checkout_it_cannot_inspect(self):
         self.own()

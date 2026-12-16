@@ -153,7 +153,7 @@ def prove(history, *, repo, commit, branch, host, source):
     contains = partial(contains_commit, checkout.top, commit=commit)
     if gap := history_gap(filled, contains):
         raise Unproven(gap)
-    check_authorship(launches, launches[head_session(filled, contains)], logs.values(), commit, contains)
+    check_authorship(sessions, launches, head_session(filled, contains), logs, commit, contains)
     evidence = {"repository": repo, "issue": state.issue, "commit": commit, "branch": branch, "host": host,
                 "worktree": str(checkout.top), "sessions": sessions, "bases": bases, "windows": windows,
                 "launches": [launch_evidence(launch) for launch in history.launches],
@@ -221,6 +221,8 @@ def check_writers(history, logs):
     workers = [launch for launch in history.launches if launch.dispatch]
     if any(worker.exited_at is None or worker.exited_at < worker.reserved_at for worker in workers):
         raise Unproven("a worker has no confirmed exit")
+    if history.unresolved:
+        raise Unproven("a worker's terminal was replaced or is still being watched")
     if any(worker.dispatch not in listed and moved(logs, worker.reserved_at, worker.exited_at) for worker in workers):
         raise Unproven("the branch moved while an unrecorded worker was running")
 
@@ -229,6 +231,9 @@ def check_custody(history, launches, names):
     for launch, name in zip(launches, names):
         if launch.start.get("prepare_base") is not False:
             raise Unproven(f"{name} has an unfinished launch record")
+    for launch, entry, name in zip(launches, history.sessions, names):
+        if launch.exited_at < entry["started_at"]:
+            raise Unproven(f"{name} ended before it started")
     recorded = [{launch.execution_host, launch.start.get("execution_host")} - {None}
                 for launch in history.launches if launch.dispatch]
     if any(len(hosts) > 1 for hosts in recorded) or len(
@@ -236,8 +241,14 @@ def check_custody(history, launches, names):
         raise Unproven("the launch records have conflicting execution hosts")
 
 
-def check_authorship(launches, author, logs, commit, contains):
-    for log in logs:
+def check_authorship(sessions, launches, author, logs, commit, contains):
+    histories = [[(move.old, move.new, move.at) for move in log
+                  if move.old not in (ZERO, move.new) and move.at >= floor(sessions[0]["started_at"])]
+                 for log in logs.values()]
+    if histories[0] != histories[1]:
+        raise Unproven("the worktree and branch histories disagree")
+    started_at, exited_at = sessions[author]["started_at"], launches[author].exited_at
+    for log in logs.values():
         for move in log:
             if move.at >= floor(launches[0].reserved_at) and not any(
                     floor(launch.reserved_at) <= move.at <= floor(launch.exited_at) for launch in launches):
@@ -245,7 +256,7 @@ def check_authorship(launches, author, logs, commit, contains):
         reached = [index for index, move in enumerate(log) if move.new == commit]
         at = log[reached[0]].at
         active = [launch for launch in launches if floor(launch.reserved_at) <= at <= floor(launch.exited_at)]
-        if (len(reached) != 1 or active != [author] or not floor(author.reserved_at) < at < floor(author.exited_at)
+        if (len(reached) != 1 or active != [launches[author]] or not floor(started_at) < at < floor(exited_at)
                 or any(contains(head) is not False for head in {move.new for move in log[:reached[0]]})):
             raise Unproven(f"{commit[:7]} cannot be placed inside one session's run")
 

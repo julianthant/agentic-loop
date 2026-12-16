@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
 from fleet.cli.cleanup import other_owner
+from fleet.finish.branches import restore
+from fleet.github.client import GitHubError
 from tests.cli.cleanup_support import ClosedBranchCase
 
 
@@ -194,29 +196,61 @@ class BranchProofTest(ClosedBranchCase):
 
         return patch("fleet.cli.cleanup.other_owner", side_effect=find)
 
-    def test_bundles_a_recorded_branch_when_the_base_rewinds_during_the_owner_check(self):
-        first = self.command("rev-parse", "main~1")
+    def test_holds_a_recorded_branch_when_the_base_rewinds_during_the_owner_check(self):
+        first, later = self.command("rev-parse", "main~1"), self.command("rev-parse", "main")
         self.command("merge", "--ff-only", "main", at=self.path)
         head = self.leave_branch(remote=False)
+        with self.store() as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
         self.record(head, "local_branch")
-        with self.rewinding(first):
-            code, out, _ = self.cleanup("--act")
+        before = self.owned()
+        for args in ((), ("--act",)):
+            self.rewind(later)
+            with self.subTest(args=args), self.rewinding(first):
+                code, out, _ = self.cleanup(*args)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, f"keep branch {self.branch} of #15: origin/main was rewound during cleanup\n")
+            self.assertEqual((self.local(), self.owned()), (head, before))
+        self.assertNotIn("terminal close", self.orca.verbs())
+        code, out, _ = self.cleanup("--act")
         self.assertEqual(code, 0, out)
-        self.assertNotIn("removed local_branch", out)
         self.assertIn("and deleted it (1 unique commit)", out)
         self.assert_restores("branch.bundle", head)
 
-    def test_keeps_a_worktree_when_the_base_rewinds_during_the_owner_check(self):
-        first = self.command("rev-parse", "main~1")
+    def test_holds_a_worktree_when_the_base_rewinds_during_the_owner_check(self):
+        first, later = self.command("rev-parse", "main~1"), self.command("rev-parse", "main")
         self.command("merge", "--ff-only", "main", at=self.path)
         self.listed()
-        with self.rewinding(first):
-            self.assert_kept("1 commit beyond origin/main")
-        self.rewind(self.command("rev-parse", "main"))
-        self.own()
-        with self.rewinding(first):
-            code, out, _ = self.cleanup("--act")
-        self.assertEqual(code, 0, out)
-        self.assertIn(f"#15 {self.branch}: unlanded (1 commit)", out)
+        for recorded in (False, True):
+            if recorded:
+                self.own()
+            for args in ((), ("--act",)):
+                self.rewind(later)
+                with self.subTest(recorded=recorded, args=args), self.rewinding(first):
+                    code, out, _ = self.cleanup(*args)
+                    self.assertEqual(code, 1)
+                    self.assertIn("origin/main was rewound during cleanup", out)
+                    self.assertTrue(self.local() and self.path.is_dir())
+        self.assertEqual(self.kinds(), {"terminal", "worktree", "local_branch"})
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertNotIn("terminal close", self.orca.verbs())
+
+    def test_keeps_the_missing_remote_row_while_another_open_ticket_claims_the_branch(self):
+        self.commit("Unique", at=self.path)
+        self.listed()
+        self.own()
+        self.record(None, "remote_branch")
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        self.assertNotIn("forgot", self.cleanup("--act")[1])
+        self.assertIn("remote_branch", self.kinds())
+
+    def test_a_bundle_restores_without_objects_from_the_source_repository(self):
+        head = self.leave_branch(commits=1)
+        base = self.command("rev-parse", "main")
+        path = self.root.parent / "saved.bundle"
+        ref = f"refs/heads/{self.branch}"
+        self.command("bundle", "create", str(path), ref, f"^{base}")
+        restore(self.root, path, base, {ref: head})
+        with self.assertRaisesRegex(GitHubError, "does not restore"):
+            restore(self.root, path, self.command("rev-parse", "main~1"), {ref: self.local("main")})

@@ -15,7 +15,8 @@ had to change; otherwise the command refuses and names each path. Pathspecs use 
 directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
 in prose skips the check with a notice. A changed path that matches the project's
 `tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
-exception edits are listed for review; this check runs for every ticket.
+exception edits are listed for review; this check runs for every ticket. An [investigation](tickets.md#investigations-and-follow-ups)
+pushes nothing without a follow-up grant, and with one it may change only the granted paths.
 
 An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a trusted `Ruling:`
 comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each

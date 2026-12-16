@@ -136,7 +136,7 @@ def investigation_lines(decision):
         "Unless progress.md says they were sent since the latest ruling, send the findings once with `fleet ask --findings "
         "\"<evidence link, cause, and the smallest fix as an outcome and exact paths>\"`, then record that in progress.md.",
         "An answer alone does not authorize edits. Continue into a fix only when the issue carries a current "
-        "`Ruling: approved follow-up for` this ticket, as docs/rounds.md in the Fleet repository describes. If the answer "
+        "`Ruling: approved follow-up for` this ticket, as docs/tickets.md in the Fleet repository describes. If the answer "
         "ends the investigation or moves the fix to another ticket, record it in progress.md and run "
         "fleet done --blocked \"Investigation complete: <answer>\".",
     ]

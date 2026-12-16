@@ -258,11 +258,12 @@ class Orca:
             finally:
                 restore_selection(lock, self._select_account)
 
-    def ask(self, terminal, question, run=None):
+    def ask(self, terminal, question, run=None, request=None):
+        retry = ("--retry-request", retry_id(request)) if request else ()
         if run:
             return self.call("orchestration", "send", "--to", f"run:{run}", "--type", "question", "--from", terminal,
-                             "--subject", question[:80], "--body", question)
-        return self.call("orchestration", "ask", "--from", terminal, "--question", question)
+                             "--subject", question[:80], "--body", question, *retry)
+        return self.call("orchestration", "ask", "--from", terminal, "--question", question, *retry)
 
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")

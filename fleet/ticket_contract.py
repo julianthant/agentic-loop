@@ -2,7 +2,7 @@ import re
 from collections import Counter
 
 from fleet.github.tickets import (
-    OPTIONAL, REQUIRED, TicketRefused, check_branch, owned_pathspecs, ticket_fields, ticket_refs, tier_kind_lines,
+    OPTIONAL, REQUIRED, TicketRefused, branch_name, check_branch, owned_pathspecs, ticket_fields, ticket_refs, tier_kind_lines,
 )
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, TICKET_TYPES
 from fleet.loop.escalation import TRUSTED
@@ -295,3 +295,62 @@ def audit_report(repository, sample):
             "inconclusive": [entry["issue"] for entry in active if entry["status"] == "inconclusive"],
             "in_use": [entry["issue"] for entry in active + history if entry["protected"]],
             "active": active, "history": history}
+
+
+BUG_FIELDS = ("Observed", "Expected", "Reproduction")
+MANUAL = (*WORKER, *OPTIONAL, "Do not touch", "Standalone", "Record", *BUG_FIELDS)
+
+
+def manual_brief(text, role, tiers):
+    head, _, body = text.partition("\n")
+    if not head.startswith("# ") or not head[2:].strip():
+        raise TicketRefused("the body file must start with a '# <title>' line")
+    work = role != "Feature"
+    labels = check_tier_and_kind(body, tiers)
+    required = (*WORKER, *OPTIONAL, "Do not touch") if work else (*COMMON, "Acceptance")
+    if role == "Bug":
+        required += BUG_FIELDS
+    allowed = set(required) | ({"Standalone"} if work else set(OPTIONAL))
+    fields = {}
+    for line in body.splitlines():
+        key, colon, value = line.partition(":")
+        if not colon:
+            continue
+        canonical = next((name for name in MANUAL if name.casefold() == key.strip().casefold()), None)
+        if canonical is None:
+            continue
+        if key != canonical:
+            raise TicketRefused(f"missing '{canonical}:' line or invalid spelling: {line!r}")
+        if key not in allowed:
+            raise TicketRefused(f"'{key}:' does not belong on a {role}")
+        if key in fields:
+            raise TicketRefused(f"'{key}:' occurs more than once")
+        if key in LISTS:
+            items, count = authored_items(body, key + ":")
+            if value.strip() or not items or len(items) != count or key == "Summary" and count > 3:
+                raise TicketRefused(f"'{key}:' must head {LISTS[key]}")
+        elif not value.startswith(" ") or not value.strip():
+            raise TicketRefused(f"expected '{key}: <value>'")
+        fields[key] = value.strip()
+    for key in required:
+        if key not in fields:
+            raise TicketRefused(f"missing '{key}:' line")
+    if work:
+        if fields["Tier"] == "top":
+            raise TicketRefused("the top tier only advises")
+        if owned_pathspecs(body) is None or any(
+                not re.fullmatch(r"`[^`]+`|[^`]+", part.strip()) for part in fields["Owned paths"].split(",")):
+            raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs or none")
+        value = fields["Branch"]
+        check_branch(value)
+        branch = branch_name(value)
+        if (not branch or not re.fullmatch(rf"(?:`{re.escape(branch)}`|{re.escape(branch)})(?:\. PR into [^\s]+\.?)?", value)
+                or re.search(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|\.$", branch)
+                or any(not part or part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))):
+            raise TicketRefused("invalid 'Branch:' name")
+        if fields["Parent"].casefold() == "none":
+            if not APPROVED.match(fields.get("Standalone", "")):
+                raise TicketRefused("Parent: none requires Standalone: approved followed by a reason")
+        elif "Standalone" in fields:
+            raise TicketRefused("a standalone ticket cannot have a parent")
+    return head[2:].strip(), body.strip() + "\n", fields, labels

@@ -179,7 +179,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         with patch("fleet.loop.run.ownership.guarded_close", side_effect=lambda *args, **options: self.claim()):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertIn(f"keep worktree {self.path}: another ticket claimed it during cleanup", out)
+        self.assertIn(f"keep worktree {self.path}: its ownership changed during cleanup", out)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual([row.kind for row in self.owned()], ["worktree", "local_branch"])
 
@@ -192,7 +192,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(real, "show", 3, self.claim)):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertEqual(out, f"keep worktree {self.path}: another ticket claimed it during cleanup\n")
+        self.assertEqual(out, f"keep worktree {self.path}: its ownership changed during cleanup\n")
         self.assertEqual(self.orca.verbs().count("worktree show"), 3)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.owned(), before)
@@ -211,11 +211,40 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(Orca.call, "show", 3, transfer)):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertEqual(out, f"keep worktree {self.path}: another ticket claimed it during cleanup\n")
+        self.assertEqual(out, f"keep worktree {self.path}: its ownership changed during cleanup\n")
         self.assertNotIn("worktree rm", self.orca.verbs())
         with self.store() as store:
             self.assertEqual([(row.kind, row.identity) for row in store.owned(16)],
                              [("worktree", str(self.path)), ("local_branch", "task/dashboard/open-work")])
+
+    def test_stops_when_a_row_it_did_not_retire_disappears(self):
+        self.own()
+
+        def drop():
+            with self.store() as store:
+                store.forget_owned(next(row for row in store.owned(15) if row.kind == "local_branch"))
+
+        with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(Orca.call, "show", 3, drop)):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep worktree {self.path}: its ownership changed during cleanup", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual([row.kind for row in self.owned()], ["worktree"])
+
+    def test_never_forgets_a_row_that_replaced_the_one_it_removed(self):
+        self.own()
+
+        def replace():
+            with self.store() as store:
+                store.forget_owned(next(row for row in store.owned(15) if row.kind == "worktree"))
+                store.record_owned(15, "worktree", "mac", str(self.path), "task/dashboard/next")
+
+        with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(Orca.call, "rm", 1, replace)):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep local_branch {self.branch}: its ownership changed during cleanup", out)
+        self.assertEqual({(row.kind, row.detail or row.identity) for row in self.owned()},
+                         {("worktree", "task/dashboard/next"), ("local_branch", self.branch)})
 
     def test_keeps_every_resource_when_the_checkout_is_claimed_during_terminal_admission(self):
         self.own()
@@ -230,7 +259,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         with patch("fleet.loop.run.ownership.action_guard", admitted):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertIn("keep terminal pane-one: another ticket claimed it during cleanup", out)
+        self.assertIn("keep terminal pane-one: its ownership changed during cleanup", out)
         self.assertNotIn("terminal close", self.orca.verbs())
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.owned(), before)
@@ -253,7 +282,7 @@ class CleanupEvidenceTest(ClosedCleanupCase):
                            side_effect=self.after_call(host_git, word, count, claim)) as run:
                     code, out, err = self.cleanup("--act")
                 self.assertEqual((code, err), (1, ""))
-                self.assertEqual(out, f"keep local_branch {self.branch}: another ticket claimed it during cleanup\n")
+                self.assertEqual(out, f"keep local_branch {self.branch}: its ownership changed during cleanup\n")
                 self.assertEqual(sum("-d" in call.args for call in run.call_args_list), deletions)
                 self.assertEqual(self.owned(), before)
                 self.assertEqual(self.command("rev-parse", self.branch), head)

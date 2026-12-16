@@ -260,6 +260,30 @@ class GuardedCloseTest(LaunchCase):
             attempt()
             self.assertEqual(stop.call_count, 2)
 
+    def test_a_refused_confirmation_closes_nothing_and_releases_intent_for_a_retry(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        session = self.launch()
+
+        def refuse():
+            target = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
+            self.assertIsNotNone(target["uncertain"])
+            error = OrcaError("ownership changed")
+            error.refused = True
+            raise error
+
+        def attempt(confirm):
+            guarded_close(self.orca, session.terminal, dispatch=session.dispatch, accounts=self.accounts, confirm=confirm)
+
+        with patch.object(self.orca, "close_terminal") as close:
+            with self.assertRaisesRegex(OrcaError, "ownership changed"):
+                attempt(refuse)
+            close.assert_not_called()
+            target = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
+            self.assertIsNone(target["uncertain"])
+            attempt(lambda: None)
+            close.assert_called_once_with(session.terminal)
+
     def test_transport_timeout_keeps_the_stop_intent(self):
         from fleet.loop.run.ownership import guarded_close
 

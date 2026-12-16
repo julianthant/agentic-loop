@@ -35,7 +35,7 @@ from .seats import LEASE_SEAT_SCHEMA, UNLEASED_DISPLACED, displaced, prior_match
 from .submissions import PUBLICATION_SCHEMA, guard_submissions
 from .tickets import migrate_tickets
 
-from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
+from .activity import MAX_COMPLETIONS, lease_activity as lease_activity, lease_occupied as lease_occupied
 from .errors import StoreError as StoreError
 from .leases import CREATE_LEASES, ProjectStore
 from .lease_rows import (
@@ -112,6 +112,8 @@ def valid_model_id(model):
 def validate_lease_event(event):
     if not isinstance(event, dict):
         raise ValueError("Expected a lifecycle event object")
+    if event == {"kind": "nested-tool"}:
+        return event
     model = event.get("model")
     if model is not None and not valid_model_id(model):
         raise ValueError("Expected a model identifier or null")
@@ -124,8 +126,14 @@ def validate_lease_event(event):
     if "context_tokens" in event and ("model" not in event or not valid_model_id(session_id)
                                        or context is not None and (type(context) is not int or not 0 <= context < 2**31)):
         raise ValueError("Expected a session-bound context token count or null")
-    fields = event.keys() - {"model", "session_id", "context_tokens"}
     kind = event.get("kind")
+    if "completed" in event:
+        completed = event["completed"]
+        if (kind not in ("tool-start", "tool-end") or "context_tokens" not in event
+                or not isinstance(completed, list) or not 0 < len(completed) <= MAX_COMPLETIONS
+                or not all(isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key) for key in completed)):
+            raise ValueError("Expected bounded session tool result digests")
+    fields = event.keys() - {"model", "session_id", "context_tokens", "completed"}
     if kind in ("prompt", "stop") and fields == {"kind"}:
         return event
     ident = event.get("id")

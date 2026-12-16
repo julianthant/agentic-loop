@@ -76,7 +76,7 @@ def completed_tools(lines, session):
                 continue
             ident = block.get("tool_use_id")
             if isinstance(ident, str) and 0 < len(ident) <= 256 and ident.isascii() and ident.isprintable():
-                completed.add(tool_digest(ident))
+                completed.add(tool_digest(session, ident))
                 if len(completed) == MAX_COMPLETIONS:
                     return sorted(completed)
     return sorted(completed)

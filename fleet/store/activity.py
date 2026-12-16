@@ -5,30 +5,40 @@ HARNESS_FRESH = 3 * 60
 MAX_COMPLETIONS = 128
 
 
-def tool_digest(ident):
-    return sha256(ident.encode("utf-8", "surrogatepass")).hexdigest()
+def tool_digest(session, ident):
+    return sha256((session + "\0" + ident).encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def next_turn(previous, event, now):
+def next_turn(previous, event, now, ended):
     kind = event["kind"]
     tools = {}
     if kind in ("tool-start", "tool-end"):
         pending = previous.get("tools", {})
         tools = pending.copy()
+        session = event.get("session_id") or ""
+        ident = event["id"]
+        key = tool_digest(session, ident)
         if kind == "tool-start":
-            tools.setdefault(event["id"], now + event["timeout"])
+            if key not in ended:
+                tools.setdefault(ident, now + event["timeout"])
         else:
-            tools.pop(event["id"], None)
+            tools.pop(ident, None)
+            if key not in ended:
+                ended = [*ended, key][-MAX_COMPLETIONS:]
         if event.get("completed"):
             completed = set(event["completed"])
-            tools = {key: deadline for key, deadline in tools.items() if tool_digest(key) not in completed}
+            for call in list(tools):
+                digest = tool_digest(session, call)
+                if digest in completed:
+                    del tools[call]
+                    ended = [*ended, digest][-MAX_COMPLETIONS:]
         if tools == pending:
-            return None
+            return None, ended
     turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
     interrupted = previous.get("interrupted_at")
     if interrupted is not None and any(deadline <= interrupted for deadline in tools.values()):
         turn["interrupted_at"] = interrupted
-    return turn
+    return turn, ended
 
 
 def lease_activity(harness, now, generating_cap=None):

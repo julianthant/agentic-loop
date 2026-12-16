@@ -143,8 +143,14 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
         if previous.get("tools") and session != previous.get("session_id", lead) and event["kind"].startswith("tool-"):
             return
         kind, now = event["kind"], self._clock()
-        turn = next_turn(previous, event, now)
+        ended = harness.get("ended_tools", [])
+        turn, recent = next_turn(previous, event, now, ended)
+        if recent != ended:
+            harness["ended_tools"] = recent
         if turn is None:
+            if recent != ended:
+                self._connection.execute("UPDATE leases SET harness = ? WHERE issue = ? AND role = ?",
+                                         (json.dumps(harness), issue, role))
             return
         if role == "coder":
             self._connection.execute("UPDATE answer_wakes SET active = 0 WHERE issue = ? AND state != 'pending'", (issue,))

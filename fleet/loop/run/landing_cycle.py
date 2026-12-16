@@ -3,7 +3,7 @@ from functools import partial
 
 from fleet.github.batch import contains_member
 from fleet.github.checkout import ensure_commit
-from fleet.loop.decide.landing_mode import closed_work, may_prepare, mode_problem, paused_work
+from fleet.loop.decide.landing_mode import closed_work, may_prepare, mode_problem, paused_work, pinned_checks
 from fleet.loop.run import batch_landing, landing, landing_tracking, metadata, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.metadata import configured
@@ -45,8 +45,20 @@ def paused(loop, project, pending, tickets, states):
     mode, _, holders, _ = read(loop, project)
     if mode["phase"] != "steady":
         rounds.watch_pending(loop, project, paused_work(mode, pending, holders))
+    for state in pinned_checks(mode, states, tickets):
+        key = (project.repository, "verdict", state.issue, "reviewer", state.head_sha)
+        loop.jobs.submit(key, partial(check_pinned, loop, project, state, tickets), log=loop.log)
     for state in closed_work(mode, states, tickets, holders):
         loop.jobs.submit((project.repository, "landing closed", state.issue), partial(settle_closed, loop, project, mode, state))
+
+
+def check_pinned(loop, project, state, tickets):
+    with open_project(project.database) as store:
+        mode = store.landing_mode(project.repository)
+        if not store.match_unleased_round(state) or state not in pinned_checks(mode, {state.issue: state}, tickets):
+            return
+    watch = state.state == "ci_pending" and state.host in loop.orcas and state.host not in loop._down()
+    rounds.reconcile_round(loop, project, state, watch)
 
 
 def settle_closed(loop, project, mode, state):

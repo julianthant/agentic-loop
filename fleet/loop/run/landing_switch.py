@@ -1,5 +1,6 @@
 import json
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -9,7 +10,7 @@ from fleet.github.checkout import ensure_commit, git
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
 from fleet.loop.decide.batch_run import identity
-from fleet.loop.decide.landing_mode import batch_settings
+from fleet.loop.decide.landing_mode import HANDED_BACK, batch_settings
 from fleet.loop.run import metadata
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.landing import LANDING_STATES
@@ -143,7 +144,7 @@ def switch(project, target, *, head=None, cutover=None, others=()):
     repo = project.repository
     with landing_lock(project), open_project(project.database) as store, fenced(project, store):
         mode = store.landing_mode(repo)
-        if target == mode["mode"] and mode["phase"] == "steady" and head is None:
+        if target == mode["mode"] and mode["phase"] == "steady" and head is None or repeated(mode, head, cutover, others):
             return mode
         if mode["phase"] != "draining":
             raise RuntimeError("run fleet landing drain first")
@@ -173,12 +174,25 @@ def checked(settings):
     return settings
 
 
+def repeated(mode, head, cutover, others):
+    if head is None or mode["phase"] != "cutover":
+        return False
+    pins = mode["cutover"]
+    return pins["head"] == head and [issue for issue, _ in pins["heads"]] == list(dict.fromkeys((cutover, *others)))
+
+
+def pinnable(state):
+    if state and state.state in HANDED_BACK:
+        state = replace(state, state="push")
+    return bool(state and ready([state]))
+
+
 def pinned(states, head, cutover, others):
     heads = []
     for issue in dict.fromkeys((cutover, *others)):
         state = states.get(issue)
-        if not state or not ready([state]):
-            raise RuntimeError(f"#{issue} has no reviewed round ready to land")
+        if not pinnable(state):
+            raise RuntimeError(f"#{issue} has no handed-back round to land")
         heads.append([issue, state.head_sha])
     if heads[0][1] != head:
         raise RuntimeError(f"--head is not the reviewed head of #{cutover}")

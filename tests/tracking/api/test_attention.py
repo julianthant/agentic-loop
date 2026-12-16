@@ -162,3 +162,27 @@ class AttentionTest(TestCase):
         self.detail["blocked_by_stale"] = False
         self.store.open_question("missing", "worker")
         self.assertEqual(self.attention()["state"], "unknown")
+
+    def test_saved_dependency_supersedes_a_leftover_card_step_without_a_worker(self):
+        self.park("Waiting on: ticket:Team/Other#9")
+        self.block()
+        self.assertEqual(self.attention()["state"], "waiting")
+        self.assertEqual(self.attention()["blockers"], [REF])
+
+    def test_an_unrelated_reply_cannot_clear_a_linked_question(self):
+        self.store.open_question("current", "worker")
+        self.store.settle_hold(7, self.store.begin_link(7, "current"), True)
+        self.tracking.decisions.add(Decision("current", "question", "another", "Question", "Other?", 1, "fwd", "Yes"))
+        self.assertEqual(self.attention()["decisions"], [{"id": "current", "text": None}])
+
+    def test_an_orchestrator_wait_is_not_an_operator_decision(self):
+        self.park("Waiting on: orchestrator")
+        self.card["step"]["text"] = "Waiting on: orchestrator"
+        self.assertEqual(self.attention()["state"], "orchestrator")
+
+    def test_approval_is_independent_of_a_delivered_question(self):
+        self.ask("first", link=True)
+        self.store.question_delivered("first", "worker")
+        self.block()
+        self.card["step"]["text"] = "waiting: operator approval"
+        self.assertEqual(self.attention()["state"], "operator")

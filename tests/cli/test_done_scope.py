@@ -193,7 +193,7 @@ class FollowUpScopeTest(unittest.TestCase):
     def test_a_fix_committed_before_its_first_grant_is_refused(self):
         self.committed_at("2025-12-31T00:00:00Z", {"src/a.ts": "A"})
         problem = self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence)
-        self.assertIn("before a grant covered them: src/a.ts", problem)
+        self.assertIn("that no grant covered at the time: src/a.ts", problem)
         self.assertNotIn("no diagnosis", problem)
 
     def test_a_fix_committed_after_the_diagnosis_and_the_grant_is_handed_back(self):
@@ -205,14 +205,14 @@ class FollowUpScopeTest(unittest.TestCase):
         self.committed_at("2026-01-02T00:00:00Z", {"src/a.ts": "A"})
         self.assertIsNone(self.hand_back({"src/b.ts": "B"}, self.grant, self.evidence, wider))
         self.committed_at("2026-01-02T00:00:00Z", {"src/b.ts": "early"})
-        self.assertIn("before a grant covered them: src/b.ts",
+        self.assertIn("that no grant covered at the time: src/b.ts",
                       self.hand_back({"src/b.ts": "B"}, self.grant, self.evidence, wider))
 
     def test_work_done_while_a_grant_was_withdrawn_is_not_covered_by_the_next_one(self):
         stop = ruling("Ruling: stop the fix.", "2026-01-02T00:00:00Z")
         self.committed_at("2026-01-03T00:00:00Z", {"src/a.ts": "A"})
         again = self.grant | {"created_at": "2026-01-04T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"}
-        self.assertIn("before a grant covered them: src/a.ts",
+        self.assertIn("that no grant covered at the time: src/a.ts",
                       self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence, stop, again))
 
     def paused(self, *days):
@@ -230,7 +230,7 @@ class FollowUpScopeTest(unittest.TestCase):
             start = run(self.worktree, "rev-parse", "HEAD")
             self.committed_at(f"2026-01-{day:02}T00:00:00Z", {"src/a.ts": f"paused on {day}"})
             with self.subTest(refused=day):
-                self.assertIn("before a grant covered them: src/a.ts",
+                self.assertIn("that no grant covered at the time: src/a.ts",
                               self.hand_back({"tests/a.test.ts": str(day)}, *comments))
             run(self.worktree, "reset", "-q", "--hard", start)
 
@@ -238,7 +238,52 @@ class FollowUpScopeTest(unittest.TestCase):
         comments = self.paused(3, 7)
         comments[2] = comments[2] | {"updated_at": "2026-01-05T00:00:00Z"}
         self.committed_at("2026-01-04T00:00:00Z", {"src/a.ts": "A"})
-        self.assertIn("before a grant covered them", self.hand_back({"tests/a.test.ts": "t"}, *comments))
+        self.assertIn("that no grant covered at the time", self.hand_back({"tests/a.test.ts": "t"}, *comments))
+
+    def test_an_edited_stop_keeps_its_first_pause_when_another_stop_came_between(self):
+        comments = self.paused(2, 6)
+        comments[2] = comments[2] | {"updated_at": "2026-01-05T00:00:00Z"}
+        comments.append(ruling("Ruling: stop the fix again.", "2026-01-04T00:00:00Z"))
+        start = run(self.worktree, "rev-parse", "HEAD")
+        for day in (3, 5):
+            self.committed_at(f"2026-01-{day:02}T00:00:00Z", {"src/a.ts": f"paused on {day}"})
+            with self.subTest(refused=day):
+                self.assertIn("that no grant covered at the time: src/a.ts",
+                              self.hand_back({"tests/a.test.ts": str(day)}, *comments))
+            run(self.worktree, "reset", "-q", "--hard", start)
+        self.committed_at("2026-01-07T00:00:00Z", {"src/a.ts": "resumed"})
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "t"}, *comments))
+
+    def test_a_stop_edited_after_the_continuation_pauses_again(self):
+        comments = self.paused(2, 4)
+        comments[2] = comments[2] | {"updated_at": "2026-01-06T00:00:00Z"}
+        self.committed_at("2026-01-05T00:00:00Z", {"src/a.ts": "A"})
+        self.assertIn("read-only investigation", self.hand_back({"tests/a.test.ts": "t"}, *comments))
+        comments.append(ruling("Ruling: follow-up for #7 unchanged.", "2026-01-08T00:00:00Z"))
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, *comments))
+        self.committed_at("2026-01-07T00:00:00Z", {"src/a.ts": "B"})
+        self.assertIn("that no grant covered at the time: src/a.ts",
+                      self.hand_back({"tests/a.test.ts": "v"}, *comments))
+
+    def test_an_unapproved_change_is_refused_even_after_it_is_reverted(self):
+        narrow, evidence, _ = self.tests_only_then_wider()
+        start = run(self.worktree, "rev-parse", "HEAD")
+
+        def in_a_commit():
+            commit(self.worktree, {"src/a.ts": "unapproved"}, "fix")
+
+        def in_a_merge():
+            self.merge_base_at("2026-01-03T00:00:00Z", {"README.md": "newer"}, {"src/a.ts": "unapproved"})
+
+        for change in (in_a_commit, in_a_merge):
+            with self.subTest(change=change.__name__):
+                self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
+                change()
+                commit(self.worktree, {"src/a.ts": "a"}, "revert")
+                problem = self.hand_back({"tests/a.test.ts": "u"}, narrow, evidence)
+                self.assertIn("that no grant covered at the time: src/a.ts", problem)
+                self.assertNotIn("outside the approved follow-up", problem)
+            run(self.worktree, "reset", "-q", "--hard", start)
 
     def merge_base_at(self, at, base_files, resolution):
         run(self.worktree, "checkout", "-q", "development")
@@ -258,13 +303,13 @@ class FollowUpScopeTest(unittest.TestCase):
         comments = self.tests_only_then_wider()
         self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
         self.merge_base_at("2026-01-03T00:00:00Z", {"README.md": "newer"}, {"src/a.ts": "fixed in the merge"})
-        self.assertIn("before a grant covered them: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
+        self.assertIn("that no grant covered at the time: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
 
     def test_a_merge_that_drops_the_bases_change_counts_as_its_own_change(self):
         comments = self.tests_only_then_wider()
         self.committed_at("2026-01-02T00:00:00Z", {"tests/a.test.ts": "t"})
         self.merge_base_at("2026-01-03T00:00:00Z", {"src/a.ts": "newer"}, {"src/a.ts": "a"})
-        self.assertIn("before a grant covered them: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
+        self.assertIn("that no grant covered at the time: src/a.ts", self.hand_back({"tests/a.test.ts": "u"}, *comments))
 
     def test_a_clean_base_merge_brings_no_change_of_its_own(self):
         comments = self.tests_only_then_wider()

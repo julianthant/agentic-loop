@@ -24,7 +24,7 @@ class StartClaimTest(unittest.TestCase):
             'orca_route = ["codex", "claude"]', 'orca_route = ["claude"]'), encoding="utf-8")
         self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(Seat("pc", "acct-pc", SOL, "normal", "0123456789ab"))}
         reserved = {"run": "run_fleet", "host": "pc", "account": "acct-pc", "route": SOL, "tier": "normal",
-                    "orca_account": "acct-pc", "checked_at": time()}
+                    "orca_account": "acct-pc", "checked_at": time(), "base": "2" * 40}
         for argv, refusal in ((("start", "7"), "off the loop host"), (("start", "7", "--host", "mac"), "off the loop host"),
                               (("start", "7", "--host", "mac"), "replay it"), (("start", "7", "--route", OPUS), "replay it")):
             if refusal == "replay it":

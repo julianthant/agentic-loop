@@ -9,17 +9,19 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
+from fleet.github.checkout import GitTimeout
 from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
-from fleet.loop.run.restart import clear_replacement_decisions, report_replacement, seat_refused
+from fleet.loop.run.restart import clear_replacement_decisions, held_predecessor, report_replacement, seat_refused
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.worktree_drift import held_worktree
+from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import custody, open_project, record_session_base, seats
+from fleet.store import custody, open_project, seats
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.events import by_hand
 
@@ -92,6 +94,8 @@ def transfer(c, info, number, role, dispatch, handoff):
     old = lease.session
     request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
     fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch
+    if role == "coder" and not fenceable:
+        raise Refused("cannot stop this coder inline; retry fleet handoff through the launch relay")
     try:
         seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
     except Waiting as error:
@@ -108,13 +112,25 @@ def transfer(c, info, number, role, dispatch, handoff):
     same_host = fenceable and seat.host == old.host
 
     def stop_old():
-        return same_host and fence(orca, c.accounts, c.machine["accounts"], c.project.database, lease, request)
+        return fence(c.orca(old.host), c.accounts, c.machine["accounts"], c.project.database, lease, request)
+
+    def prepare():
+        if not stop_old():
+            raise held_predecessor(c.accounts, c.project.database, lease, request)
+        try:
+            if orca.worktree_branch(worktree) != info.branch:
+                raise OrcaError(f"cannot verify destination HEAD on {info.branch} after stopping the coder")
+            return worktree_head(orca, worktree)
+        except (OSError, OrcaError, GitTimeout) as error:
+            refusal = OrcaError(f"destination HEAD lookup failed: {error}")
+            refusal.refused = True
+            raise refusal from error
 
     def successor():
         if role != "coder":
             return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
         return launch_with_base(orca, c.accounts, c.machine, seat, **launch, replacement_locked=True,
-                                prepare=lambda: worktree_head(orca, worktree) if stop_old() else None)
+                                prepare=prepare)
 
     with (report_replacement(c.accounts, c.project.database, lease, request),
           open_project(c.project.database) as store):
@@ -130,11 +146,10 @@ def transfer(c, info, number, role, dispatch, handoff):
                 session, base = successor()
             if old.dispatch != session.dispatch:
                 c.accounts.reservations(seats.predecessor, c.project.database, lease, request, time())
-            store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
+            store.replace_session(number, role, session, previously=old, spawned_by=spawned_by, base=base,
                                   same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
                                   log=by_hand("handed_off", f"from {old.route} on {old.account}"))
             store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
-            record_session_base(store, number, session.dispatch, base)
     try:
         if role == "coder":
             clear_replacement_decisions(c.accounts, lease)

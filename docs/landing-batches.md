@@ -7,7 +7,8 @@ mode by itself. The [batch run](config/README.md#batch-run) describes each batch
 ## Before you start
 
 - Set `landing_mode = "batch"`, `landing_batch_prefix` and `landing_batch_workflow` in `fleet.toml`.
-  A partial set does not load, and the loop refuses two projects for one repository in batch mode.
+  A partial set does not load. The running loop must land the repository from exactly this checkout: the
+  switch refuses a second root, and so does a restart once either root has batch mode set or saved.
 - Let only Fleet create branches under the prefix.
 - Run the commands on the loop host in a private operator shell with `FLEET_OPERATOR_TOKEN`.
 
@@ -18,7 +19,9 @@ mode by itself. The [batch run](config/README.md#batch-run) describes each batch
 2. **Drain.** Run `fleet landing drain`. The paused loop keeps advancing only the landing that is
    already in progress. Nothing new takes the slot.
 3. **Check.** Run `fleet landing status` until `undrained` is empty. It lists the slot holder and
-   every ticket that is still landing. A ticket that returns to its coder no longer counts.
+   every ticket that is still landing. A ticket that returns to its coder no longer counts,
+   and one whose PR merged and closed it is settled while the loop stays paused. A ticket closed without a
+   merge still counts until you reopen it or resume the loop.
 4. **Switch.** Run `fleet landing switch batch`. Fleet refuses while anything is undrained, or when the
    checkout's `fleet.toml` does not set batch mode. It saves the settings with the mode.
 5. **Resume.** Set `paused = false`.
@@ -34,7 +37,8 @@ fleet landing switch batch --cutover 41 --head "$reviewed_sha" --with 42
 
 - Fleet reads the settings and workflow names from the reviewed head. Everything else, including
   `task_ci_workflow`, still comes from the current checkout, so the head qualifies on its existing task CI.
-- The first batch contains exactly the named tickets at the heads they had at the switch. If a head moves
+- The first batch contains exactly the named tickets at the heads they had at the switch. Only those tickets are
+  prepared, at those heads. If a head moves
   or a ticket does not qualify, nothing is cut.
 - The paused loop prepares, builds, checks and merges that one batch. It must pass the same required
   checks as any batch. There is no admin merge.
@@ -52,9 +56,10 @@ fleet landing switch batch --cutover 41 --head "$reviewed_sha" --with 42
    `fleet.toml` in a later change.
 
 If an unmerged batch cannot finish, run `fleet landing drain --abandon <generation>` with the
-generation from `fleet landing status`. Fleet closes the batch PR, records its branch and head under
+generation from `fleet landing status`. Fleet closes only the recorded PR, and only
+while its number, branch, head and base still match. It confirms the closure, records its branch and head under
 `receipts.cleanup` and returns the members to the queue. It refuses another generation, a batch
-that is merging or merged, and one with an unconfirmed write.
+that is merging or merged, one with an unconfirmed write, and missing or ambiguous PR evidence.
 
 To cancel a drain, run `fleet landing switch` with the current mode.
 

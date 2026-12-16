@@ -13,6 +13,8 @@ from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import LOCAL_EXECUTION_HOST
 from fleet.store.seat_schema import backfill_execution_host
+from fleet.store import StoreError
+from fleet.store.landing_batch import landing_status
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.tracking.supervise.code import CODE_ROOT, checkout_head, record_loop_start, stale_loop_notice
 
@@ -40,8 +42,16 @@ def projects_at(roots, machine):
                  for name, host in config["hosts"].items() if name != WSL_HOST}
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
                                 config["base_branch"], hosts, config.get("work_dir")))
-    check_landing_owners(configs)
+    check_landing_owners([config | saved_mode(project) for config, project in zip(configs, projects, strict=True)])
     return projects
+
+
+def saved_mode(project):
+    try:
+        saved = landing_status(project.database).get("landing") or {}
+    except StoreError as error:
+        raise ConfigError(f"could not read the saved landing mode of {project.repository}: {error}") from error
+    return {"landing_mode": "batch"} if saved.get("mode") == "batch" else {}
 
 
 def watch_code(root, started, stop, log):
@@ -95,6 +105,7 @@ def run(args):
     stop = Event()
     try:
         record_loop_start(accounts, CODE_ROOT, started)
+        accounts.record_check("loop_projects", {"projects": [[project.repository, str(project.database)] for project in projects]})
     except (AccountsStoreError, ValueError) as error:
         print(f"fleet loop: could not record its commit: {error}", file=sys.stderr)
     Thread(target=watch_code, args=(CODE_ROOT, started, stop, log), daemon=True).start()

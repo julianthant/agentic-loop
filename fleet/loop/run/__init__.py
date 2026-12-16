@@ -257,7 +257,7 @@ class Loop:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = round_flags
         if self.paused:
-            landing_cycle.paused(self, project, pending)
+            landing_cycle.paused(self, project, pending, tickets, states)
             board.reconcile(self, project, rows, tickets, states, leases, set())
             return [], flags
         parking.maintain(self, project, parked, states, now)

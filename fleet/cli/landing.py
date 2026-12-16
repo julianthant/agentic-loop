@@ -55,8 +55,18 @@ def start_drain(args, controls):
     return landing_switch.drain(controls.project, abandon=args.abandon)
 
 
+def require_only_lander(controls):
+    running = (controls.accounts.check_state("loop_projects")["result"] or {}).get("projects", [])
+    repo = controls.project.repository.casefold()
+    if [database for name, database in running if name.casefold() == repo] != [str(controls.project.database)]:
+        raise Refused("this checkout must be the only project the running loop lands for its repository. "
+                      "Fix the loop's project roots and restart it")
+
+
 def change_mode(args, controls):
     require_paused(controls)
+    if args.mode == "batch":
+        require_only_lander(controls)
     return landing_switch.switch(controls.project, args.mode, head=args.head, cutover=args.cutover, others=args.others)
 
 

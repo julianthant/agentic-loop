@@ -30,9 +30,11 @@ class LandingModes:
     def serial_landing(self, repo):
         return self.landing_mode(repo)["mode"] == "serial" and not self.landing_batch()
 
-    def blocks_landing(self, state):
-        batch = self.landing_batch()
-        if not batch or self.landing_mode(state.repository)["mode"] == "serial":
+    def blocks_landing(self, state, saved=None):
+        mode, batch = self.landing_mode(state.repository), self.landing_batch()
+        if mode["mode"] == "batch" and mode != saved or mode["mode"] == "serial" and saved:
+            return True
+        if not batch or not saved:
             return bool(batch)
         return any(member["issue"] == state.issue for half in (batch["members"], *batch["pending_halves"]) for member in half)
 

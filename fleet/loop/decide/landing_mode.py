@@ -22,9 +22,24 @@ def paused_work(mode, pending, holders):
         return [state for state in pending if state.state in ("landing", "landing_check")
                 or state.state == "push" and state.key in holders]
     if mode["phase"] == "cutover" and not mode["cutover"]["generation"]:
-        pinned = dict(mode["cutover"]["heads"])
-        return [state for state in pending if state.state in ("push", "landing") and state.issue in pinned]
+        return [state for state in pending if state.state in ("push", "landing") and may_prepare(mode, state, True)]
     return []
+
+
+def closed_work(mode, states, tickets, holders):
+    if mode["phase"] != "draining" or mode["mode"] != "serial":
+        return []
+    return [state for issue, state in states.items() if not state.blocked
+            and (state.state in ("landing", "landing_check") or state.key in holders)
+            and (issue not in tickets or not tickets[issue].open)]
+
+
+def may_prepare(mode, state, paused):
+    if state.state == "landing_check":
+        return not paused
+    if mode["phase"] == "cutover":
+        return [state.issue, state.head_sha] in mode["cutover"]["heads"]
+    return mode["phase"] == "steady" and not paused
 
 
 def mode_problem(mode, configured, active):

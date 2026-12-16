@@ -4,8 +4,9 @@ from functools import partial
 from fleet.config.project import ConfigError
 from fleet.github.batch import contains_member
 from fleet.github.checkout import ensure_commit
-from fleet.loop.decide.landing_mode import batch_settings, mode_problem, paused_work
-from fleet.loop.run import batch_landing, landing, metadata, rounds
+from fleet.loop.decide.landing_mode import batch_settings, closed_work, may_prepare, mode_problem, paused_work
+from fleet.loop.run import batch_landing, landing, landing_tracking, metadata, rounds
+from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
@@ -45,17 +46,29 @@ def submit(loop, project):
         loop.jobs.submit(job_key(project), partial(step, loop, project))
 
 
-def paused(loop, project, pending):
+def paused(loop, project, pending, tickets, states):
     mode, _, holders, _ = read(loop, project)
     if mode["phase"] != "steady":
         rounds.watch_pending(loop, project, paused_work(mode, pending, holders))
+    for state in closed_work(mode, states, tickets, holders):
+        loop.jobs.submit((project.repository, "landing closed", state.issue), partial(settle_closed, loop, project, state))
+
+
+def settle_closed(loop, project, state):
+    repo, issue = state.key
+    with advisor_lock(repo, issue), open_project(project.database) as store:
+        if store.landing_mode(repo)["phase"] != "draining" or not store.match_unleased_round(state):
+            return
+        row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
+        if row["state"] == "closed":
+            landing.finish_merged(loop, project, state, store, row)
 
 
 def advance(loop, project, state):
     with open_project(project.database) as store:
         mode = store.landing_mode(project.repository)
     if mode["mode"] == "batch":
-        if mode["phase"] == "draining" and state.state != "landing_check":
+        if not may_prepare(mode, state, loop.paused):
             return
         project = replace(project, landing=mode)
     landing.advance(loop, project, state)

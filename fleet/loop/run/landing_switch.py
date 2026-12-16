@@ -1,3 +1,4 @@
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -5,7 +6,10 @@ from fleet.config.project import load_project
 from fleet.github.checkout import ensure_commit, git
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
+from fleet.loop.decide.batch_run import identity
 from fleet.loop.decide.landing_mode import batch_settings
+from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.landing import LANDING_STATES
 from fleet.loop.run.landing_cycle import configured, landing_lock
 from fleet.store import open_project
 
@@ -13,7 +17,7 @@ CHANGED = "landing changed during the command. Read fleet landing status and ret
 
 
 def drain(project, *, abandon=None):
-    with landing_lock(project), open_project(project.database) as store:
+    with landing_lock(project), open_project(project.database) as store, fenced(project, store):
         mode = store.landing_mode(project.repository)
         batch = store.landing_batch()
         if abandon is not None:
@@ -45,22 +49,46 @@ def check_abandon(batch, generation):
 def close_batch(project, batch):
     if not batch["branch"]:
         return
+    generation = batch["generation"]
     pulls = LandingPulls(batch["repository"], batch["branch"], project.base_branch)
     found = pulls.history()
-    if any(pull["state"] == "MERGED" for pull in found):
-        raise RuntimeError(f"generation {batch['generation']} merged. Let it settle")
-    opened = [pull["number"] for pull in found if pull["state"] == "OPEN"]
-    for number in opened:
-        pulls.close("pulls", number)
-    if opened and any(pull["state"] != "CLOSED" for pull in pulls.history()):
+    if not batch["pull"]:
+        if found:
+            raise RuntimeError(f"generation {generation} has a pull request that is not recorded. Inspect it first")
+        return
+    state = recorded_state(project, batch, found)
+    if state == "MERGED":
+        raise RuntimeError(f"generation {generation} merged. Let it settle")
+    if state == "OPEN":
+        pulls.close("pulls", batch["pull"]["number"])
+        state = recorded_state(project, batch, pulls.history())
+    if state != "CLOSED":
         raise RuntimeError("GitHub has not confirmed that the batch pull request is closed. Retry")
+
+
+def recorded_state(project, batch, found):
+    if len(found) == 1:
+        [pull] = found
+        if (identity(pull) == batch["pull"] and pull["headRefName"] == batch["branch"]
+                and pull["headRefOid"] == batch["built_head"] and pull["baseRefName"] == project.base_branch):
+            return pull["state"]
+    raise RuntimeError(f"GitHub does not show exactly the recorded pull request of generation {batch['generation']}. Inspect it first")
+
+
+@contextmanager
+def fenced(project, store):
+    with ExitStack() as locks:
+        for issue, state in sorted(store.ticket_rounds(project.repository).items()):
+            if state.state in LANDING_STATES:
+                locks.enter_context(advisor_lock(project.repository, issue))
+        yield
 
 
 def switch(project, target, *, head=None, cutover=None, others=()):
     if (head is None) != (cutover is None) or others and head is None or head and target != "batch":
         raise RuntimeError("a cutover needs switch batch with both --head and --cutover")
     repo = project.repository
-    with landing_lock(project), open_project(project.database) as store:
+    with landing_lock(project), open_project(project.database) as store, fenced(project, store):
         mode = store.landing_mode(repo)
         if target == mode["mode"] and mode["phase"] == "steady" and head is None:
             return mode

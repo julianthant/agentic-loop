@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from fleet.loop.run import Loop, backstop, tells
 from fleet.store import Decision, DecisionsStore, open_project
+from fleet.tracking.api.attention import operator_decisions, question_sample, wait_reasons
 
 from .parked import ParkedCase
 from .support import MACHINE, quiet_pull, row
@@ -62,6 +63,13 @@ class EarlyRulingsTest(ParkedCase):
     def expect_wakes(self, count):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [WAKE] * count)
+
+    def listed(self):
+        ticket = self.tracking.rows[0]
+        with self.store() as store:
+            _, questions = question_sample(store, store.list_leases(), None, self.clock.now)
+        return [decision["text"] for decision in operator_decisions(
+            ticket | {"leases": self.leases()}, questions[1], wait_reasons(ticket))]
 
     def restart_loop(self):
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
@@ -251,7 +259,9 @@ class EarlyRulingsTest(ParkedCase):
         for named in ("msg_1 and msg_2", "msg_9", "msg_2 or msg_9"):
             with self.subTest(named=named):
                 self.park_idle(f"Waiting on: operator for {named}")
+                self.rule(f"Ruling: proceed with {named}.")
                 self.expect_wakes(0)
+                self.assertEqual(self.listed(), [f"Waiting on: operator for {named}"])
                 self.event("prompt")
         self.park_idle("Waiting on: operator for msg_1")
         self.expect_wakes(1)
@@ -271,14 +281,41 @@ class EarlyRulingsTest(ParkedCase):
         self.park_idle()
         self.expect_wakes(0)
         self.rule(both)
-        self.expect_wakes(1)
+        self.expect_wakes(0)
+        self.assertEqual(self.listed(), ["Waiting on: operator (asked in msg_2)"])
         self.event("prompt")
         self.rule("Ruling: proceed with msg_2.")
         self.park_idle()
-        self.expect_wakes(2)
+        self.expect_wakes(1)
+        self.assertEqual(self.listed(), [])
         self.event("prompt")
         self.park_idle()
+        self.expect_wakes(1)
+
+    def test_a_later_ruling_for_another_question_leaves_the_wait_for_the_latest_listed(self):
+        self.ask("msg_1")
+        self.ask("msg_2")
+        self.park_idle()
+        self.rule()
+        self.rule("Ruling: proceed with msg_9.")
+        self.expect_wakes(0)
+        self.assertEqual(self.listed(), ["Waiting on: operator (asked in msg_2)"])
+        self.rule("Ruling: proceed with msg_2.")
+        self.expect_wakes(1)
+        self.assertEqual(self.listed(), [])
+
+    def test_a_correction_that_names_the_answered_question_wakes_the_same_wait_again(self):
+        self.ask("msg_1")
+        self.park_idle("Waiting on: operator for msg_1")
+        self.rule()
+        self.expect_wakes(1)
+        self.rule("Ruling: msg_1 is off, stop instead.")
         self.expect_wakes(2)
+
+    def test_a_ruling_that_cites_a_message_answers_a_wait_without_a_question(self):
+        self.park_idle()
+        self.rule("Ruling: proceed as in msg_9.")
+        self.expect_wakes(1)
 
     def test_a_ruling_that_names_the_forwarded_message_answers_its_question(self):
         decisions = DecisionsStore(self.accounts.path)

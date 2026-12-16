@@ -12,6 +12,7 @@ from fleet.cli import main
 from fleet.config.project import ConfigError
 from fleet.loop.run.actions import Project
 from fleet.loop.run.binding import coordinator
+from fleet.loop.run.landing_switch import lands_alone
 from fleet.orca import Orca
 from fleet.store.accounts import AccountsStore
 from tests.orca.test_adapter import Runner, ok
@@ -103,6 +104,7 @@ class LoopStartupTest(unittest.TestCase):
                     self.assertEqual(last_run_command[last_run_command.index("--from") + 1],
                                      os.environ["ORCA_TERMINAL_HANDLE"])
                     self.assertEqual(loop.call_args.kwargs["run"], "run_fleet")
+                    self.assertTrue(lands_alone(project))
                     if os.environ["ORCA_TERMINAL_HANDLE"] == "pane-first":
                         self.assertTrue(loop.call_args.kwargs["paused"])
                     else:
@@ -110,6 +112,7 @@ class LoopStartupTest(unittest.TestCase):
 
                 loop.return_value.run.side_effect = check
                 self.assertEqual(main(["loop", folder, "--paused"]), 0)
+                self.assertFalse(lands_alone(project))
                 accounts = AccountsStore(root / "accounts.sqlite3")
                 self.assertEqual(coordinator(accounts), "pane-first")
                 code_root = Path(__file__).resolve().parents[2]
@@ -121,8 +124,6 @@ class LoopStartupTest(unittest.TestCase):
                 (root / "config.toml").write_text("[loop]\npaused = true\n", encoding="utf-8")
                 self.assertEqual(main(["loop", folder]), 0)
                 self.assertEqual(coordinator(AccountsStore(root / "accounts.sqlite3")), "pane-second")
-                recorded = accounts.check_state("loop_projects")["result"]
-                self.assertEqual(recorded["projects"], [["example-org/example-app", str(root / "project.sqlite3")]])
             self.assertEqual([argv[2] for argv in runner.calls if argv[1] == "orchestration"],
                              ["run-create", "run-use", "run-use"])
 

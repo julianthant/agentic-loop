@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,21 @@ class ProjectConfigTest(unittest.TestCase):
                     *(mode + keys.replace("landing/batch/", taken) for taken in ("task/batch/", "task", "dev", "main"))):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_"):
                 self.load(bad + EXAMPLE, files)
+
+    def test_batch_prefix_cannot_sit_beneath_a_protected_branch(self):
+        config = EXAMPLE
+        for key, branch in (("base_branch", "trunk"), ("staging_branch", "stage"), ("production_branch", "release/live")):
+            config = re.sub(rf'(?m)^{key} = .*$', f'{key} = "{branch}"', config)
+        keys = 'landing_mode = "batch"\nlanding_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml")
+        for branch in ("trunk", "stage", "release/live"):
+            for prefix in (f"{branch}/", f"{branch}/batch", f"{branch}/batch/", f"{branch}/a/b/"):
+                with self.subTest(prefix=prefix), self.assertRaisesRegex(ConfigError, "overlaps"):
+                    self.load(f'landing_batch_prefix = "{prefix}"\n' + keys + config, files)
+            for prefix in (f"{branch}-batch/", f"{branch}batch/", f"batch/{branch}/"):
+                with self.subTest(prefix=prefix):
+                    loaded = self.load(f'landing_batch_prefix = "{prefix}"\n' + keys + config, files)
+                    self.assertEqual(loaded["landing_batch_prefix"], prefix)
 
     def test_one_repository_has_one_batch_lander(self):
         serial, batch = {"repository": "Org/App"}, {"repository": "org/app", "landing_mode": "batch"}

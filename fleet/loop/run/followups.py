@@ -20,7 +20,7 @@ class FollowUp:
     reason: str | None
     paths: tuple = ()
     text: str = ""
-    url: str | None = None
+    source: str = ""
     granted_at: float = 0
 
 
@@ -47,7 +47,7 @@ def follow_up(repository, number, body, comments, pulls=(), protected=()):
     if any(gate.strip("`").casefold() not in ("", "none") for gate in ticket_fields(body, BRIEF).get("Gate", ())):
         return FollowUp("the ticket's Gate needs its own decision, which a follow-up grant cannot give")
     if any(spends(pull, decision, repository) for pull in pulls):
-        return FollowUp(f"the grant {decision.url or ''} was already used by a merged pull request")
+        return FollowUp(f"{decision.source} was already used by a merged pull request")
     return decision
 
 
@@ -85,7 +85,7 @@ def read_grant(repository, number, row, protected):
         return FollowUp(f"{name} needs one `Outcome:` line and one `Owned paths:` line listing exact paths")
     if blocked := [path for path in paths if any(overlaps(path, guarded) for guarded in protected)]:
         return FollowUp(f"{name} covers protected or unbounded paths ({', '.join(blocked)}), which need their own ticket")
-    return FollowUp(None, tuple(paths), text, row.get("html_url"), posted)
+    return FollowUp(None, tuple(paths), text, name, posted)
 
 
 def overlaps(pathspec, guarded):
@@ -144,7 +144,7 @@ def investigation_lines(decision):
 
 def grant_lines(decision):
     return [
-        f"This ticket is an investigation with one approved follow-up, granted at {decision.url}. "
+        f"This ticket is an investigation with one approved follow-up, granted by {decision.source}. "
         "It is current even when progress.md is newer:",
         decision.text,
         "Before the first commit, post the diagnosis as one issue comment whose first line is `Evidence: diagnosis`, "

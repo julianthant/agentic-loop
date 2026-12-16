@@ -148,17 +148,16 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 
 ## Tickets
 
-Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish one ticket.
-The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
-`Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
-`Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
-The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
-by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
-uses `gh` to create the Task issue in that milestone, attach it to its parent, link its blockers,
-then add its board card in Todo, so a failed link leaves the card out of Todo. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
-exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
-already shows. `fleet ticket --audit` reports missing fields and broken links without changing anything. See [ticket briefs and the audit](docs/tickets.md).
+Run `fleet ticket --project <owner/name or name> --body-file <file> [--type Task|Bug|Feature]`.
+Start with `# <title>`, then give `Summary:`, `Outcome:`, `Milestone:` and `Acceptance:` once each.
+A Feature groups work without a worker. Tasks (default) and Bugs also require `Stop when:`, `Owned paths:`,
+`Do not touch:`, `Branch:` under `task/**` or `feasibility/**`, `Checks:`, `Skills:`, `Kind:`, `Tier:`, `Gate:`,
+`Parent:` (open Feature or approved standalone) and `Blocked by:` (open issues or `none`).
+Bugs add `Observed:`, `Expected:` and `Reproduction:`. See [authoring examples](docs/ticket-authoring.md).
+Fleet reads the project and open milestone from tracking (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set).
+It validates the brief and references before writing, then uses `gh` to publish the issue and verify its links, labels and milestone before adding the card.
+Fleet initializes missing work status to Todo and prints `{"number", "url"}`. After a partial write, use the reported `--issue <n>` command to resume.
+See [ticket briefs and the audit](docs/tickets.md) for exact fields and the read-only `fleet ticket --audit` report.
 
 ## Orchestrator controls
 

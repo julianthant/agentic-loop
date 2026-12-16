@@ -89,3 +89,7 @@ the failure report. Fleet adds missing links, routing labels and card informatio
 the native links, labels and milestone before queuing work and reads back the card afterward.
 If the issue was edited, reparented, archived or started, inspect the conflict before retrying.
 Repeating the command without the number creates a new issue.
+
+If a blocker closes before the retry, Fleet refuses the closed reference. Check the existing
+issue and its native dependencies with the operator. Have the operator complete the remaining
+publication steps on that issue in GitHub. Editing only the local file will fail the body check.

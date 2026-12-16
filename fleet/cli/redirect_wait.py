@@ -1,4 +1,6 @@
+from datetime import datetime
 from functools import partial
+from time import sleep
 
 from fleet.cli.force_land import require_operator
 from fleet.cli.lease import _issue_number
@@ -13,6 +15,7 @@ from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import read_claim
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
+from fleet.tracking.poller import INTERVAL
 
 
 def add_parser(verbs):
@@ -22,6 +25,13 @@ def add_parser(verbs):
     parser.add_argument("--dependency", required=True, type=_issue_number, help="linked blocker in this repository")
     parser.add_argument("--completed", action="store_true", help="the linked blocker has already closed as completed")
     add_common(parser, run)
+
+
+def closure_time(blocker):
+    try:
+        return datetime.strptime(blocker.get("closed_at"), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        raise Refused(f"#{blocker['number']} has no valid closure time") from None
 
 
 def completed_proof(row, blocker, state, dependency):
@@ -36,12 +46,12 @@ def completed_proof(row, blocker, state, dependency):
         raise Refused(f"#{dependency} is not a completed dependency")
     if state.head_sha and fresh_head(repo, state.branch) != state.head_sha:
         raise Refused(f"#{issue} has no fresh branch head that matches the saved round")
-    return blocker.get("closed_at")
+    return closure_time(blocker)
 
 
 def evidence(tracking, state, dependency, expected, completed):
     repo, issue = state.key
-    row = decision_issue(tracking, repo, issue)
+    row = decision_issue(tracking, repo, issue, allow_poll=not completed)
     if (row.get("number") != issue or row.get("blocked_by_stale") or not row.get("card")
             or not row.get("round")):
         raise Refused(f"#{issue} needs a fresh ticket, card and blocker list")
@@ -60,8 +70,8 @@ def evidence(tracking, state, dependency, expected, completed):
             or any(saved.get(key) != getattr(state, key) for key in ("state", "blocked", "ci_rounds", "fix_rounds"))):
         raise Refused(f"#{issue} has a claim, lease, question, hold or changed round")
     if completed:
-        proof = completed_proof(row, decision_issue(tracking, repo, dependency), state, dependency)
-        return ticket, info.agent, info.branch, info.gate, step, proof
+        blocker = decision_issue(tracking, repo, dependency, allow_poll=False)
+        return ticket, info.agent, info.branch, info.gate, step, completed_proof(row, blocker, state, dependency)
     if (repo.casefold(), dependency) not in {((name or repo).casefold(), n) for name, n in ticket.blocker_refs}:
         raise Refused(f"#{dependency} must be linked as an open blocker of #{issue}")
     blocker = decision_issue(tracking, repo, dependency)
@@ -81,7 +91,10 @@ def run(args, controls):
                 or state.blocked not in (args.expected, reason) or number == args.dependency):
             raise Refused(f"#{number} needs a matching operator wait and a distinct dependency")
         read = partial(evidence, controls.tracking, state, args.dependency, args.expected, args.completed)
-        if read() != read():
+        first = read()
+        if args.completed:
+            sleep(INTERVAL + 1)
+        if read() != first:
             raise Refused(f"#{number} changed during verification")
         controls.accounts.reservations(store.redirect_wait, str(project.database.resolve()), state, reason)
     return {"issue": number, "blocked": reason, "changed": state.blocked != reason}

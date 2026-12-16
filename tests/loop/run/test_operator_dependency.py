@@ -45,7 +45,7 @@ class OperatorDependencyTest(RoundCase):
         controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
         with (patch.dict(os.environ, {"FLEET_OPERATOR_TOKEN": token, **env}, clear=True),
               patch("fleet.cli.start.controls", return_value=controls),
-              patch("fleet.cli.redirect_wait.sleep", self.pause, create=True),
+              patch("fleet.cli.redirect_wait.sleep", self.pause),
               redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             code = main(["redirect-wait", "1", "--expected", expected, "--dependency", "2",
                          *(["--completed"] if completed else [])])

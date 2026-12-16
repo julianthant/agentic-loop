@@ -178,16 +178,19 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
     if changed or contested():
         return [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
 
-    def published(row):
+    def confirm():
         if contested():
             raise OrcaError("another ticket claimed it during cleanup")
+
+    def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
         return name, heads.get(name)
 
-    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
+    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"}, confirm=confirm)
 
 
-def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None, exact=False):
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None, exact=False,
+                confirm=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
@@ -215,7 +218,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
             try:
                 if act:
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
-                    remove_one(project, orcas.get(row.host), target, *proof(row))
+                    remove_one(project, orcas.get(row.host), target, *proof(row), **({"confirm": confirm} if confirm else {}))
                     store.forget_owned(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
@@ -225,22 +228,23 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
         return results
 
 
-def remove_one(project, orca, row, branch, sha):
+def remove_one(project, orca, row, branch, sha, confirm=lambda: None):
     from fleet.loop.run.ownership import guarded_close
 
+    confirm()
     if row.kind == "terminal":
         guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host)
     elif row.kind == "worktree":
-        remove_worktree(orca, project.repository, row, branch, sha)
+        remove_worktree(orca, project.repository, row, branch, sha, confirm)
     elif row.kind == "local_branch":
-        delete_local(project, orca, row, branch, sha)
+        delete_local(project, orca, row, branch, sha, confirm)
     elif row.kind == "advisor":
         remove_checkout(Path(row.identity))
     elif row.kind == "remote_branch":
         delete_remote(project.root, row.identity, branch, sha)
 
 
-def remove_worktree(orca, repo, row, branch, sha):
+def remove_worktree(orca, repo, row, branch, sha, confirm):
     path, recorded_branch = row.identity, row.detail
     try:
         current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
@@ -252,6 +256,7 @@ def remove_worktree(orca, repo, row, branch, sha):
             or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
             or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
         raise OrcaError("worktree no longer matches the owned or finished head")
+    confirm()
     try:
         orca.remove_unlaunched_worktree(path)
     except OrcaError as error:
@@ -291,7 +296,7 @@ def local_head(project, orca, row):
     return head.strip()
 
 
-def delete_local(project, orca, row, branch, sha):
+def delete_local(project, orca, row, branch, sha, confirm):
     name = row.identity
     if task_branch_problem(name) or name == project.base_branch:
         raise GitHubError("the owned local branch is outside task refs")
@@ -302,9 +307,11 @@ def delete_local(project, orca, row, branch, sha):
     if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")
     delete = ("branch", "-d", "--", name)
+    confirm()
     code, output = host_git(project, orca, row.host, *delete)
     if code:
         upstream = ("-c", f"branch.{name}.remote=origin", "-c", f"branch.{name}.merge=refs/heads/{project.base_branch}")
+        confirm()
         code, output = host_git(project, orca, row.host, *upstream, *delete)
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")

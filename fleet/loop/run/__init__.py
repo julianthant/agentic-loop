@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -233,7 +233,7 @@ class Loop:
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
-        round_flags += landing.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
+        round_flags += landing_cycle.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
             self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closing
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
@@ -257,13 +257,13 @@ class Loop:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = round_flags
         if self.paused:
+            landing_cycle.paused(self, project, pending, tickets, states)
             board.reconcile(self, project, rows, tickets, states, leases, set())
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         idle = idle_card_jobs(self, project, rows, tickets, states, parked, switching | {lease.issue for lease in leases})
-        delegated = {record["issue"] for record in idle}
-        delegated.update(a.issue for a in planned if a.kind == "release" and HOLD_LABELS.isdisjoint(tickets[a.issue].labels))
+        delegated = {record["issue"] for record in idle} | set(a.issue for a in planned if a.kind == "release" and HOLD_LABELS.isdisjoint(tickets[a.issue].labels))
         delegated.update(row["number"] for row in rows if row.get("state") == "closed" and needs_finish(row))
         board.reconcile(self, project, rows, tickets, states, leases, delegated)
         records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)

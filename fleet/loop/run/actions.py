@@ -59,6 +59,8 @@ class Project:
     base_branch: str
     hosts: dict
     work_dir: str | None = None
+    landing: dict | None = None
+    landing_revision: int | None = None
 
 
 def launch_worker(orca, accounts, machine, seat, **launch):

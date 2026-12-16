@@ -11,6 +11,7 @@ from fleet.loop.decide.batch_proofs import next_proof
 from fleet.loop.decide.batch_red import halves, red_notes, red_runs, same_rows, superseded, unproven
 from fleet.loop.decide.batch_run import (branch_name, coder_notes, conflict_evidence, conflict_reason, describe, drifted,
                                          identity, label, order, proofs_pass, pull_problem, select_run, split_conflicts)
+from fleet.loop.decide.landing_mode import chosen
 from fleet.loop.escalation import RED
 from fleet.loop.run import batch_proofs, batch_settle, landing_tracking, metadata, rounds
 from fleet.loop.run.batch_admission import UNAVAILABLE, admit, candidates, operator_failure
@@ -59,9 +60,10 @@ def cut(loop, project, store, config):
     if any(held for *_, held in store.landing_slot()):
         return
     base = fresh_head(project.repository, project.base_branch)
-    if members := candidates(loop, project, store, base):
+    members = chosen(project.landing, candidates(loop, project, store, base))
+    if members and (project.landing is None or metadata.may_cut(project)):
         store.start_batch(project.repository, base, members, uuid4().hex,
-                          workflow=config["landing_batch_workflow"])
+                          workflow=config["landing_batch_workflow"], mode=project.landing)
 
 
 def block(store, batch, *reasons):

@@ -18,6 +18,8 @@ REQUIRED = {
 
 
 PATHSPEC = re.compile(r"[\w+.*?/\[\]-]+")
+TASK_PREFIXES = ("task/", "feasibility/")
+BATCH_KEYS = ("landing_mode", "landing_batch_prefix", "landing_batch_workflow", "landing_batch_extra_workflows")
 WORKFLOW_FILE = re.compile(r"[\w.-]+\.ya?ml")
 
 
@@ -37,11 +39,16 @@ def read_toml(path):
         raise ConfigError(f"{path}: {error}") from error
 
 
-def load_project(root, *, known_hosts=None):
+def load_project(root, *, known_hosts=None, saved_batch=None):
     path = root / "fleet.toml"
     if not path.is_file():
         raise ConfigError(f"{path}: missing")
     config = read_toml(path)
+    if saved_batch is not None:
+        if (not isinstance(saved_batch, dict) or saved_batch.get("landing_mode") != "batch"
+                or not saved_batch.keys() <= set(BATCH_KEYS)):
+            raise ConfigError(f"{path}: the saved batch settings are incomplete")
+        config = {key: value for key, value in config.items() if key not in BATCH_KEYS} | saved_batch
     for key, kind in REQUIRED.items():
         if key not in config:
             raise ConfigError(f"{path}: missing required key '{key}'")
@@ -84,7 +91,7 @@ def load_project(root, *, known_hosts=None):
                                  or ".." in Path(work_dir).parts):
         raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
     _check_release_workflows(path, root, config["release_workflow"])
-    _check_batch(path, root, config)
+    _check_batch(path, root, config, saved=saved_batch is not None)
     _check_full_suite(path, config)
     return config
 
@@ -100,7 +107,22 @@ def _check_release_workflows(path, root, workflows):
             raise ConfigError(f"{path}: 'release_workflow' names {name!r}, which is not a file in .github/workflows")
 
 
-def _check_batch(path, root, config):
+def check_landing_owners(configs):
+    batch = {config["repository"].casefold() for config in configs if config.get("landing_mode") == "batch"}
+    repos = [config["repository"].casefold() for config in configs]
+    if taken := next((repo for repo in repos if repo in batch and repos.count(repo) > 1), None):
+        raise ConfigError(f"more than one project lands {taken}. A repository in batch mode needs exactly one")
+
+
+def _check_batch(path, root, config, *, saved=False):
+    def listed(name):
+        return bool(WORKFLOW_FILE.fullmatch(name)) and (saved or (root / ".github" / "workflows" / name).is_file())
+
+    mode = config.get("landing_mode", "serial")
+    if mode not in ("serial", "batch"):
+        raise ConfigError(f"{path}: 'landing_mode' must be \"serial\" or \"batch\"")
+    if mode == "batch" and not {"landing_batch_prefix", "landing_batch_workflow"} <= config.keys():
+        raise ConfigError(f"{path}: 'landing_mode' batch needs 'landing_batch_prefix' and 'landing_batch_workflow'")
     if "landing_batch_prefix" not in config and "landing_batch_workflow" not in config:
         if "landing_batch_extra_workflows" in config:
             raise ConfigError(f"{path}: 'landing_batch_extra_workflows' needs both batch settings")
@@ -110,15 +132,18 @@ def _check_batch(path, root, config):
             or ".." in prefix or any(not part or part.startswith(".") or part.endswith((".", ".lock"))
                                      for part in prefix.removesuffix("/").split("/"))):
         raise ConfigError(f"{path}: 'landing_batch_prefix' must be a branch prefix paired with 'landing_batch_workflow'")
+    protected = (config["base_branch"], config["staging_branch"], config["production_branch"])
+    taken = (*TASK_PREFIXES, *(f"{name}/" for name in protected))
+    if mode == "batch" and (prefix.startswith(taken) or any(name.startswith(prefix) for name in (*TASK_PREFIXES, *protected))):
+        raise ConfigError(f"{path}: 'landing_batch_prefix' overlaps a task, base, staging or production branch")
     workflow = config.get("landing_batch_workflow")
-    if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)
-            or not (root / ".github" / "workflows" / workflow).is_file()):
+    if not isinstance(workflow, str) or not listed(workflow):
         raise ConfigError(f"{path}: 'landing_batch_workflow' must name an existing workflow in .github/workflows")
     if "landing_batch_extra_workflows" not in config:
         return
     extras = config["landing_batch_extra_workflows"]
     if not isinstance(extras, dict) or not extras or any(
-            name == workflow or not WORKFLOW_FILE.fullmatch(name) or not (root / ".github" / "workflows" / name).is_file()
+            name == workflow or not listed(name)
             or not isinstance(specs, list) or not specs
             or not all(isinstance(spec, str) and is_pathspec(spec) for spec in specs)
             for name, specs in extras.items()):

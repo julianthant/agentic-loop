@@ -1,14 +1,36 @@
 import json
 import re
+from dataclasses import replace
 
-from fleet.config.project import load_project
+from fleet.config.project import ConfigError, load_project
+from fleet.loop.decide.landing_mode import batch_settings
 from fleet.loop.escalation import RED
 from fleet.loop.run import rounds
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs
 
+UNMATCHED = "fleet.toml does not load, or names another repository or base branch"
+
 
 def configuration(project):
-    return load_project(project.root) if (project.root / "fleet.toml").is_file() else {}
+    saved = getattr(project, "landing", None)
+    settings = saved["settings"] if saved else None
+    if not (project.root / "fleet.toml").is_file():
+        return dict(settings or {})
+    return load_project(project.root, saved_batch=settings)
+
+
+def configured(project):
+    try:
+        config = configuration(replace(project, landing=None))
+    except (ConfigError, OSError, UnicodeError):
+        return None
+    live = config.get("repository"), config.get("base_branch")
+    return batch_settings(config) if live == (project.repository, project.base_branch) else None
+
+
+def may_cut(project):
+    live, mode = configured(project), project.landing
+    return live is not None and (mode["phase"] == "cutover" or live == mode["settings"])
 
 
 def run_id(row):

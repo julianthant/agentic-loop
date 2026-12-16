@@ -1,18 +1,23 @@
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, Thread
 
 from fleet.config.machine import WSL_HOST, config_dir, load_machine, orca_target
-from fleet.config.project import ConfigError, load_project
+from fleet.config.project import ConfigError, check_landing_owners, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
+from fleet.loop.run.landing_switch import own_landings
 from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import LOCAL_EXECUTION_HOST
 from fleet.store.seat_schema import backfill_execution_host
+from fleet.store import StoreError
+from fleet.store.landing_batch import landing_status
+from fleet.store.landing_mode import switched
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.tracking.supervise.code import CODE_ROOT, checkout_head, record_loop_start, stale_loop_notice
 
@@ -31,15 +36,46 @@ def add_parser(verbs):
 def projects_at(roots, machine):
     local_host = machine["accounts"].get("local_host", "local")
     known_hosts = {local_host, WSL_HOST, *machine["hosts"]}
-    projects = []
+    projects, configs = [], []
     for root in roots:
         root = root.resolve()
-        config = load_project(root, known_hosts=known_hosts)
+        config = load_saved_project(root, known_hosts=known_hosts)
+        configs.append(config)
         hosts = {name: str(root) if name == local_host else host["checkout"]
                  for name, host in config["hosts"].items() if name != WSL_HOST}
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
                                 config["base_branch"], hosts, config.get("work_dir")))
+    check_landing_owners(configs)
     return projects
+
+
+def saved_landing(database):
+    try:
+        view = landing_status(database)
+    except StoreError as error:
+        raise ConfigError(f"could not read the saved landing mode in {database}: {error}") from error
+    saved = view.get("landing") or {}
+    if view["generation"] is not None and (saved.get("mode") != "batch" or saved["repository"] != view.get("repository")):
+        raise ConfigError(f"batch generation {view['generation']} is active in {database} without its saved batch mode. "
+                          "Restore that record first")
+    return saved
+
+
+def load_saved_project(root, *, known_hosts=None):
+    saved = saved_landing(root / "roadmap" / "project.sqlite3")
+    return load_project(root, known_hosts=known_hosts,
+                        saved_batch=saved["settings"] if saved.get("mode") == "batch" else None)
+
+
+def check_saved_owners(projects):
+    for project in projects:
+        saved = saved_landing(project.database)
+        if saved and switched(saved) and saved["repository"] != project.repository:
+            raise ConfigError(f"landing is saved for {saved['repository']}, not {project.repository}. "
+                              "Restore that repository name in fleet.toml, then return it to serial before renaming")
+        if saved.get("mode") == "batch" and saved.get("base") != project.base_branch:
+            raise ConfigError(f"batch landing of {project.repository} is saved for base branch {saved.get('base')}, not "
+                              f"{project.base_branch}. Restore it in fleet.toml, then return to serial before changing it")
 
 
 def watch_code(root, started, stop, log):
@@ -49,6 +85,11 @@ def watch_code(root, started, stop, log):
 
 
 def run(args):
+    with ExitStack() as owned:
+        return run_owned(args, owned)
+
+
+def run_owned(args, owned):
     started = checkout_head(CODE_ROOT)
     directory = config_dir()
     log = LoopLog(directory)
@@ -69,6 +110,16 @@ def run(args):
     orcas = {name: Orca(**target) for name, target in targets.items() if name != local_host}
     orcas[local_host] = local
     accounts = AccountsStore(directory / "accounts.sqlite3")
+
+    def validate():
+        projects_at(args.roots, machine)
+        check_saved_owners(projects)
+
+    try:
+        owned.enter_context(own_landings(projects, validate))
+    except (ConfigError, OSError) as error:
+        log(f"fleet loop: {error}", file=sys.stderr)
+        return 1
     try:
         accounts.reservations(backfill_execution_host, local_host, LOCAL_EXECUTION_HOST)
         run_id = bind(local, handle, accounts)

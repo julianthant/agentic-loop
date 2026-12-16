@@ -1,8 +1,9 @@
 import shutil
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fleet.cli.cleanup import TrackingError, decision_issue
 from fleet.finish.owned import cleanup_git
+from fleet.loop.run.closed_resources import cleanup_flags
 from fleet.store import LeaseSession
 from tests.cli.cleanup_support import ClosedCleanupCase
 from tests.cli.test_finish import REPO, pull, worktree
@@ -57,7 +58,7 @@ class ClosedBranchCleanupTest(ClosedCleanupCase):
         saved = []
 
         def run(root, command, *args, **options):
-            if command == "push" or command == "branch" and "-D" in args:
+            if command == "push":
                 self.command("bundle", "verify", str(self.bundle))
                 saved.append(self.command("bundle", "list-heads", str(self.bundle)))
             return cleanup_git(root, command, *args, **options)
@@ -154,19 +155,79 @@ class ClosedBranchCleanupTest(ClosedCleanupCase):
         self.tracking.pull = pull()
         self.assert_branch_kept("#15 has a merged pull request")
 
-    def test_keeps_a_branch_of_a_ticket_reopened_while_the_bundle_is_written(self):
-        head = self.leave_branch(commits=1)
+    def before(self, word, change):
+        done = []
 
         def run(root, command, *args, **options):
-            if command == "bundle":
-                self.tracking.states[15] = "open"
+            if command == word and not done:
+                done.append(command)
+                change()
             return cleanup_git(root, command, *args, **options)
 
-        with patch("fleet.finish.branches.cleanup_git", side_effect=run):
+        return patch("fleet.finish.branches.cleanup_git", side_effect=run)
+
+    def test_repeats_every_check_after_the_bundle_is_written(self):
+        head = self.leave_branch(commits=1)
+        request = pull()
+
+        def share_lease():
+            with self.store() as store:
+                store.record_owned(16, "remote_branch", "", self.branch)
+                coder = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/sol/medium", "normal")
+                store.open_lease(16, "coder", repository=REPO, stage="Coding", session=coder)
+
+        changes = {
+            "#15 is open or has a live lease": lambda: self.tracking.states.update({15: "open"}),
+            "#16 claims it and is open or has a live lease": lambda: (
+                self.tracking.states.update({16: "open"}),
+                self.tracking.rows.update({16: {"body": f"Branch: `{self.branch}`"}})),
+            "#16 claims it and is open or has a live lease ": share_lease,
+            "#15 has a merged pull request": lambda: setattr(self.tracking, "pull", request),
+            "it has a merged pull request": lambda: setattr(
+                self.tracking, "pull", request | {"head": request["head"] | {"ref": self.branch}}),
+        }
+        for reason, change in changes.items():
+            with self.subTest(reason=reason):
+                shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                self.tracking.states, self.tracking.rows, self.tracking.pull = {15: "closed", 16: "closed"}, {}, {}
+                with self.before("bundle", change):
+                    code, out, err = self.cleanup("--act")
+                self.assertEqual((code, err), (0, ""), out)
+                self.assertIn(f"keep branch {self.branch} of #15: {reason.strip()}", out)
+                self.assertTrue(self.bundle.is_file())
+                self.assertEqual((self.local(), self.remote()), (head, head))
+
+    def test_keeps_a_local_branch_that_moves_at_its_deletion(self):
+        self.leave_branch(commits=1)
+        moved = self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                             "commit-tree", f"{self.branch}^{{tree}}", "-p", self.branch, "-m", "Late")
+        with self.before("push", lambda: self.command("update-ref", f"refs/heads/{self.branch}", moved)):
             code, out, _ = self.cleanup("--act")
-        self.assertEqual(code, 0)
-        self.assertIn("#15 is open or has a live lease", out)
-        self.assertEqual((self.local(), self.remote()), (head, head))
+        self.assertEqual(code, 1)
+        self.assertIn("local branch cleanup failed", out)
+        self.assertEqual(self.local(), moved)
+
+    def test_keeps_a_local_branch_checked_out_at_its_deletion(self):
+        head = self.leave_branch(commits=1)
+        with self.before("push", lambda: self.command("worktree", "add", str(self.path), self.branch)):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn("local branch cleanup failed", out)
+        self.assertEqual(self.local(), head)
+
+    def test_bundles_a_commit_only_the_stale_tracking_base_contains(self):
+        head = self.leave_branch(commits=1)
+        self.command("update-ref", "refs/remotes/origin/main", head)
+        self.assertIn("(1 unique commit)", self.cleanup()[1])
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{head} refs/heads/{self.branch}", self.command("bundle", "list-heads", str(self.bundle)))
+        self.assertEqual((self.local(), self.remote()), ("", ""))
+
+    def test_keeps_the_branch_when_the_current_base_cannot_be_confirmed(self):
+        self.leave_branch(commits=1)
+        self.command("update-ref", "-d", "refs/heads/main", at=self.root.parent / "remote")
+        self.assert_branch_kept("cannot confirm origin/main", code=1)
 
     def test_leaves_branches_without_a_closed_ticket_and_protected_branches(self):
         self.leave_branch()
@@ -258,6 +319,25 @@ class ClosedBranchCleanupTest(ClosedCleanupCase):
         self.assertEqual(len(self.owned()), 1)
         self.assertEqual(self.cleanup("--act"), (0, f"forgot remote_branch {self.branch} of #15: it is gone\n", ""))
         self.assertEqual(self.owned(), [])
+
+    def test_forgets_a_missing_remote_while_keeping_a_mismatched_local_branch(self):
+        head = self.leave_branch(commits=1, remote=False)
+        self.tracking.pull = pull()
+        with self.store() as store:
+            store.record_owned(15, "remote_branch", "", self.branch)
+            for now in range(3):
+                store.attempt_cleanup(15, "normal", now)
+            reasons = {(REPO, 15): {row: "still recorded" for row in store.owned(15)}}
+            jobs = Mock(state=Mock(return_value=None))
+            self.assertEqual(len(cleanup_flags(store, REPO, {}, {}, jobs, reasons)[0]), 1)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"forgot remote_branch {self.branch} of #15: it is gone\n"
+                              f"keep branch {self.branch} of #15: #15 has a merged pull request\n")
+        self.assertEqual(self.local(), head)
+        self.assertEqual(self.owned(), [])
+        with self.store() as store:
+            self.assertEqual(cleanup_flags(store, REPO, {}, {}, jobs, reasons), ([], []))
 
     def test_a_failed_remote_read_is_not_absence(self):
         self.leave_branch(remote=False, local=False)

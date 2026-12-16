@@ -205,7 +205,7 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
         with patch("fleet.cli.cleanup.other_owner", side_effect=TrackingError("issues are not available from tracking yet")):
             self.assert_kept("issues are not available from tracking yet")
 
-    def assert_change_keeps_second_worktree(self, change):
+    def assert_change_keeps_second_worktree(self, change, read_tickets=(15, 16)):
         other = self.path.parent / "other"
         self.command("worktree", "add", "-b", "task/16", str(other), "main")
         self.tracking.states[16] = "closed"
@@ -222,7 +222,7 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
         with patch("fleet.cli.cleanup.decision_issue", side_effect=read):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertEqual(sorted(set(reads)), [15, 16])
+        self.assertEqual(sorted(set(reads)), list(read_tickets))
         self.assertIn(f"removed {self.path} and branch {self.branch}", out)
         self.assertIn(f"keep {other}: ", out)
         removed = [argv[4] for argv in self.orca.calls if argv[1:3] == ["worktree", "rm"]]
@@ -252,11 +252,19 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
                 self.assertNotIn("worktree rm", self.orca.verbs())
 
     def test_keeps_a_worktree_the_ledger_records_after_discovery(self):
+        self.tracking.states[17] = "open"
+        other = self.path.parent / "other"
+
         def claim(path):
             with self.store() as store:
                 store.own_worktree(17, "mac", str(path), "task/17")
 
-        self.assert_change_keeps_second_worktree(claim)
+        self.assert_change_keeps_second_worktree(claim, read_tickets=(15, 16, 17))
+        with self.store() as store:
+            self.assertEqual({(row.kind, row.identity, row.detail) for row in store.owned(17)},
+                             {("worktree", str(other), "task/17"), ("local_branch", "task/17", None)})
+        self.assertEqual(self.command("symbolic-ref", "--short", "HEAD", at=other), "task/16")
+        self.assertEqual(self.command("rev-parse", "task/16"), self.command("rev-parse", "main"))
 
     def test_keeps_a_worktree_whose_ticket_is_leased_after_discovery(self):
         def lease(path):

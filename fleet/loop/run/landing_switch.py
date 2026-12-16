@@ -1,3 +1,4 @@
+import json
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,8 +26,12 @@ def owners_lock():
     return host_lock("landing-owners")
 
 
-def lander_lock(repository, *database):
-    return host_lock(f"lander-{retry_id(' '.join((repository.casefold(), *map(str, database))))}", blocking=False)
+def lander_lock(*owner):
+    return host_lock(f"lander-{retry_id(json.dumps(owner))}", blocking=False)
+
+
+def running_key(project):
+    return project.repository, str(project.root.resolve()), str(project.database.resolve())
 
 
 def own_landings(projects, validate):
@@ -42,21 +47,21 @@ def own_landings(projects, validate):
 
 
 def claim_landings(projects, validate):
-    databases = {}
+    landers = {}
     for project in projects:
-        databases.setdefault(project.repository.casefold(), []).append(project.database.resolve())
+        landers.setdefault(project.repository.casefold(), []).append(running_key(project))
     with ExitStack() as locks, owners_lock():
         validate()
-        for repository, found in databases.items():
+        for repository, found in landers.items():
             locks.enter_context(lander_lock(repository))
             if len(found) == 1:
-                locks.enter_context(lander_lock(repository, *found))
+                locks.enter_context(lander_lock(*found[0]))
         return locks.pop_all()
 
 
 def lands_alone(project):
     try:
-        with lander_lock(project.repository, project.database.resolve()):
+        with lander_lock(*running_key(project)):
             return False
     except BlockingIOError:
         return True

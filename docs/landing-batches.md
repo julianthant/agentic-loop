@@ -11,7 +11,8 @@ mode by itself. The [batch run](config/README.md#batch-run) describes each batch
   `main/batch/` is refused and `main-batch/` loads.
 - Run one loop per repository. A loop owns its repositories until it exits, also while paused. A second
   loop waits 30 seconds for that exit and then refuses to start. The switch needs a running loop that lands
-  the repository from exactly this checkout. A restart refuses a second root once either root has batch
+  the repository from exactly this checkout, even if another checkout shares its database, and under the
+  same spelling of `repository` in `fleet.toml`. A restart refuses a second root once either root has batch
   mode set or saved. Restart the loop on this version before the first switch.
 - Let only Fleet create branches under the prefix.
 - Run the commands on the loop host in a private operator shell with `FLEET_OPERATOR_TOKEN`.

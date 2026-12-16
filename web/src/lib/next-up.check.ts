@@ -31,3 +31,4 @@ assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO
 assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')
 const settledCard = T(1, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } }, attention: { state: 'answered', decisions: [], blockers: [], delivery: null } })
 assert.equal(nextUp([settledCard]).waiting[0].reason, 'Fleet has not cleared the answered card', 'a settled card waits for Fleet, not for you')
+for (const name of ['held', 'later']) assert.equal(nextUp([T(1, { labels: [{ name }] })]).waiting[0].reason, `Labelled ${name}`)

@@ -1,7 +1,7 @@
-import type { Row } from './model.ts'
+import { isTicket, type Ref, type Row } from './model.ts'
 
 export type Explanation = { title: string; bullets: string[] }
-type Context = { parent?: string | null; stale?: string | null }
+type Context = { stale?: string | null }
 
 const MOST = 3
 const LONGEST = 220
@@ -78,12 +78,10 @@ const sentencesOf = (unit: string) => unit.split(SENTENCE_END).map((text) => tex
 const ended = (text: string) => (/[\p{L}\p{N})]$/u.test(text) ? `${text}.` : text)
 const firstOf = (unit: string) => sentencesOf(unit).slice(0, 1)
 
-function missingText(body: string | null | undefined, parent: string | null | undefined) {
-  const why = body?.trim() ? 'The issue does not describe the work beyond its title.' : 'The issue has no description yet.'
-  return parent ? [why, `It is part of the Feature “${readableTitle(parent)}”.`] : [why]
-}
+const missingText = (body: string | null | undefined) =>
+  body?.trim() ? 'The issue does not describe the work beyond its title.' : 'The issue has no description yet.'
 
-export function explain(row: Pick<Row, 'title' | 'body'>, { parent, stale }: Context = {}): Explanation {
+export function explain(row: Pick<Row, 'title' | 'body' | 'contract'>, { stale }: Context = {}): Explanation {
   const title = readableTitle(row.title)
   const room = stale ? MOST - 1 : MOST
   const sections = sectionsOf(row.body ?? '')
@@ -95,7 +93,8 @@ export function explain(row: Pick<Row, 'title' | 'body'>, { parent, stale }: Con
       if (usable(text) && ![title, ...bullets].some((said) => repeats(text, said))) bullets.push(ended(capital(shorten(text))))
     }
   }
-  take(units(SUMMARY).flatMap(sentencesOf), MOST)
+  bullets.push(...(row.contract?.summary ?? []).map(clean).filter(Boolean).slice(0, room).map((text) => ended(capital(text))))
+  if (!bullets.length) take(units(SUMMARY).flatMap(sentencesOf), MOST)
   if (!bullets.length) {
     const work = [...units(WORK), ...units(ACCEPTANCE)].flatMap(firstOf)
     const purpose = units(PURPOSE)
@@ -104,7 +103,54 @@ export function explain(row: Pick<Row, 'title' | 'body'>, { parent, stale }: Con
     if (bullets.length < 2) take(purpose.flatMap(firstOf), MOST)
     if (!bullets.length) take([...purpose.flatMap(sentencesOf), ...work], MOST)
   }
-  if (!bullets.length) bullets.push(...missingText(row.body, parent).slice(0, room))
+  if (!bullets.length) bullets.push(missingText(row.body))
   if (stale) bullets.push(`This may be out of date. The issue was last read at ${stale}.`)
   return { title, bullets }
+}
+
+export type Placement = { key: string; rank: number; title: string; reason: string; url: string | null; repair: boolean }
+
+const PLACES = ['elsewhere', 'standalone', 'missing', 'closed', 'wrong-type', 'unknown', 'unclassified', 'unread']
+
+export function placementOf(row: Row, repo: string, find: (ref: Ref) => Row | undefined): Placement | null {
+  const { contract, parent } = row
+  const held = parent ? find(parent) : undefined
+  const project = parent?.repository?.nameWithOwner ?? repo
+  const local = project.toLowerCase() === repo.toLowerCase()
+  const name = parent && `${local ? '' : project}#${parent.number}`
+  const place = (kind: string, title: string, reason: string, stale = false): Placement => {
+    const said = stale ? 'The issue data is out of date, so this may already be fixed.' : reason
+    const linked = name && !['standalone', 'missing', 'unclassified'].includes(kind)
+    return {
+      key: [kind, linked && name.toLowerCase(), said].filter(Boolean).join('|'), rank: PLACES.indexOf(kind), title: stale ? `${title}, last known` : title, reason: said,
+      url: linked ? held?.html_url ?? `https://github.com/${project}/issues/${parent!.number}` : null, repair: !['elsewhere', 'standalone'].includes(kind),
+    }
+  }
+  if (!contract) return held && local && !isTicket(held) ? null : place('unread', 'Not classified yet', 'Tracking has not classified this ticket.')
+  const unsure = (field: string) => contract.findings.some((found) => found.field === field && found.code !== 'drift' && !found.conclusive)
+  if (contract.record === 'unclassified') return place('unclassified', 'Unclassified', 'Set the issue type to Task, Bug or Feature.', unsure('Type'))
+  if (contract.record === 'standalone') return place('standalone', 'Standalone', 'Approved to run without a Feature.')
+  const stale = unsure('Parent')
+  switch (contract.parent.status) {
+    case 'ok':
+      return held && local ? null : place('elsewhere', held ? readableTitle(held.title) : `Parent ${name}`, local ? 'This parent is not in the issue list.' : `In ${project}.`)
+    case 'closed': return place('closed', `Parent ${name} is closed`, 'Reopen it or link an open Feature.', stale)
+    case 'wrong-type': return place('wrong-type', `Parent ${name} is not a Feature`, 'Link a Feature or a coordination record.', stale)
+    case 'unknown':
+      return name ? place('unknown', `Parent ${name} is not confirmed`, 'Tracking does not hold this issue, so its type is unknown.')
+        : place('unknown', 'Parent not read yet', 'Tracking has not read the links of this issue.')
+    default: {
+      const refused = contract.findings.find((found) => found.field === 'Standalone')?.message
+      return place('missing', 'No parent', refused ? `${capital(refused)}.` : 'Link a Feature, or record an approved reason to stand alone.', stale)
+    }
+  }
+}
+
+export function groupRows(list: Row[], placementOf: (row: Row) => Placement | null) {
+  const groups = new Map<string, { placement: Placement; rows: Row[] }>()
+  for (const row of list) {
+    const placement = placementOf(row)
+    if (placement) groups.set(placement.key, { placement, rows: [...(groups.get(placement.key)?.rows ?? []), row] })
+  }
+  return [...groups.values()].sort((a, b) => a.placement.rank - b.placement.rank)
 }

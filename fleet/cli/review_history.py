@@ -219,8 +219,10 @@ def check_switches(checkout, branch, started_at):
 def check_writers(history, logs):
     listed = {entry["dispatch"] for entry in history.sessions}
     workers = [launch for launch in history.launches if launch.dispatch]
-    if any(worker.exited_at is None or worker.exited_at < worker.reserved_at for worker in workers):
+    if any(worker.exited_at is None for worker in workers):
         raise Unproven("a worker has no confirmed exit")
+    if any(worker.first_exit < worker.reserved_at for worker in workers):
+        raise Unproven("a worker's exit contradicts its launch")
     if history.unresolved:
         raise Unproven("a worker's terminal was replaced or is still being watched")
     if any(worker.dispatch not in listed and moved(logs, worker.reserved_at, worker.exited_at) for worker in workers):
@@ -232,7 +234,7 @@ def check_custody(history, launches, names):
         if launch.start.get("prepare_base") is not False:
             raise Unproven(f"{name} has an unfinished launch record")
     for launch, entry, name in zip(launches, history.sessions, names):
-        if launch.exited_at < entry["started_at"]:
+        if launch.first_exit < entry["started_at"]:
             raise Unproven(f"{name} ended before it started")
     recorded = [{launch.execution_host, launch.start.get("execution_host")} - {None}
                 for launch in history.launches if launch.dispatch]
@@ -247,11 +249,11 @@ def check_authorship(sessions, launches, author, logs, commit, contains):
                  for log in logs.values()]
     if histories[0] != histories[1]:
         raise Unproven("the worktree and branch histories disagree")
-    started_at, exited_at = sessions[author]["started_at"], launches[author].exited_at
+    started_at, exited_at = sessions[author]["started_at"], launches[author].first_exit
     for log in logs.values():
         for move in log:
             if move.at >= floor(launches[0].reserved_at) and not any(
-                    floor(launch.reserved_at) <= move.at <= floor(launch.exited_at) for launch in launches):
+                    floor(launch.reserved_at) <= move.at <= floor(launch.first_exit) for launch in launches):
                 raise Unproven("the branch moved while no recorded session was running")
         reached = [index for index, move in enumerate(log) if move.new == commit]
         at = log[reached[0]].at

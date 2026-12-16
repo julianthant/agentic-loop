@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .authors import NOW, record_session_base
@@ -16,6 +16,10 @@ LAUNCHES = """SELECT request, slot, dispatch, host, terminal, worktree, pane, ex
 CONTROLS = """SELECT 1 FROM review_attempts WHERE issue = :issue
     UNION ALL SELECT 1 FROM release_operations WHERE issue = :issue AND NOT finished
     UNION ALL SELECT 1 FROM hold_operations WHERE issue = :issue"""
+
+
+PROJECT_EXITS = """SELECT dispatch, exited_at FROM worker_exits WHERE issue = :issue AND exited_at IS NOT NULL
+    UNION ALL SELECT dispatch, at FROM events WHERE issue = :issue AND kind = 'worker_exited'"""
 
 
 class Unproven(StoreError):
@@ -40,6 +44,7 @@ class Launch:
     uncertain: str | None
     exited_at: float | None
     start: dict
+    first_exit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -90,12 +95,22 @@ def read_history(accounts, project, database, repo, issue):
     exits = {tuple(row.values()) for row in _rows(accounts, "SELECT dispatch, host, terminal FROM worker_exits")}
     watches = [row for row in _rows(project, "SELECT dispatch, host, terminal, exited_at FROM worker_exits WHERE issue = ?",
                                     (issue,)) if row["dispatch"] not in elsewhere]
+    confirmed = [*_rows(project, PROJECT_EXITS, {"issue": issue}),
+                 *_rows(accounts, "SELECT dispatch, exited_at FROM exited_dispatches")]
+    launches = [_bounded(launch, confirmed) for launch in launches]
     return History(
         tuple(_rows(project, "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY rowid",
                     (issue,))),
         state, bool(_rows(project, "SELECT 1 FROM leases WHERE issue = ?", (issue,))),
         bool(_rows(project, CONTROLS, {"issue": issue})), tuple(launches), shared,
         _unresolved(launches, exits, watches))
+
+
+def _bounded(launch, confirmed):
+    if launch.exited_at is None:
+        return launch
+    exits = [launch.exited_at, *(row["exited_at"] for row in confirmed if row["dispatch"] == launch.dispatch)]
+    return replace(launch, first_exit=min(exits), exited_at=max(exits))
 
 
 def _unresolved(launches, exits, watches):

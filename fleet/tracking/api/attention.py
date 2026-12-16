@@ -167,7 +167,7 @@ def attention_sample(tracking, repo, sources, whole, states, leases, now):
     def project(row, item):
         number = row["number"]
         state = states.get(number)
-        if state and state.blocked:
+        if state and state.blocked and state.blocked == (row.get("round") or {}).get("blocked"):
             key = settle_key(repo, {"issue": number, "tier": state.tier, "condition": "ci-round", "at": state.updated_at})
             if settled is None:
                 item.unknown = True

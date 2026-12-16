@@ -96,6 +96,14 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             return [asdict(lease) for lease in store.list_leases()]
 
+    def rounds(self, repo):
+        with open_project(self.project(repo).database) as store:
+            aliases = store.seat_aliases()
+            asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
+            return {number: {field: getattr(row, field) for field in ROUND_FIELDS}
+                    | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")} | wait_fields(row)
+                    for number, row in store.ticket_rounds(repo).items()}
+
     def waiting(self, repo):
         with open_project(self.project(repo).database) as store:
             return question_sample(store, store.list_leases(), self.decisions, time())[0]
@@ -103,24 +111,17 @@ class Tracking:
     def issue_builder(self, repo, sources, *, whole=False):
         contract = contracts(self.poller, self.projects, repo, sources, whole=whole)
         pulls = sources["pulls"]["data"] or {}
+        rounds = self.rounds(repo)
         with open_project(self.project(repo).database) as store:
-            aliases = store.seat_aliases()
-            asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
             states = store.ticket_rounds(repo)
             leases, now = store.list_leases(), time()
             waiting, questions = question_sample(store, leases, self.decisions, now)
             attention = attention_sample(self, repo, sources, whole, states, leases, now)
 
         def build(number, row, details, leases, *, tracked=True):
-            item = questions[number]
-            state = states.get(number)
-            fields = None
-            if state:
-                fields = {field: getattr(state, field) for field in ROUND_FIELDS} | wait_fields(state)
-                fields.update(asking=number in asking, hold=item.hold.get("kind"))
             built = issue_row(self.cards, repo, number, row, details, leases, pulls, contract,
-                              round_state=fields, waiting=waiting.get(number), tracked=tracked)
-            return attention(built, item)
+                              round_state=rounds.get(number), waiting=waiting.get(number), tracked=tracked)
+            return attention(built, questions[number])
 
         return build
 

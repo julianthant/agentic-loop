@@ -25,13 +25,7 @@ Landing-gate proof is not an evidence item; the landing round clears it. `fleet 
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 
-A fresh coder needs a verified destination HEAD. For a handoff, Fleet first
-confirms the predecessor stopped on its own host. If the lookup fails, check
-the destination checkout and retry once it resolves to a commit. Fleet saves
-the commit before launching and records it with the lease. Replaying the
-same request uses the saved commit even if the worktree has advanced.
-Waking a parked coder keeps the original session and starting commit.
-
+Fresh starts and handoffs require a verified destination HEAD. Fleet confirms the previous coder stopped on its own host before a handoff, saves HEAD before launch and records it with the lease. If verification fails, check the destination checkout and retry. Replays reuse the saved commit, and parked coders keep their original base.
 On red CI, a FIX verdict or a landing retry, the loop restores the parked
 coder's lease and mails it the progress and current findings. The same terminal
 can resume while it is live, inside its agent's parking window, below the

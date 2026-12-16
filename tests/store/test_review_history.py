@@ -169,6 +169,36 @@ class RecoveryProvenanceTest(ReviewHistoryCase):
         self.session("unknown", NEXT.route, 590, None, exited=None, listed=False, role="reviewer", worktree="/elsewhere")
         self.assertEqual(self.proof(), proof)
 
+    def test_both_records_of_a_session_start_must_agree(self):
+        proof = self.proof()
+        reason = "coder session {} of 3 has conflicting start records"
+        changes = (
+            (3, "UPDATE outcome_sessions SET started_at = ? WHERE dispatch = 'ctx_three'", self.origin + 650.0),
+            (2, "UPDATE outcome_sessions SET started_at = ? WHERE dispatch = 'ctx_two'", self.origin + 310.0),
+            (1, "UPDATE outcome_sessions SET route = ? WHERE dispatch = 'ctx_one'", NEXT.route),
+            (3, "DELETE FROM outcome_sessions WHERE dispatch = ?", "ctx_three"),
+        )
+        for number, statement, value in changes:
+            with self.subTest(statement):
+                with open_project(self.database) as store:
+                    saved = [tuple(row) for row in store._connection.execute("SELECT * FROM outcome_sessions")]
+                self.project_sql(statement, value)
+                self.assert_refused(reason.format(number))
+                self.assert_repair_refused(proof, reason.format(number))
+                self.project_sql("DELETE FROM outcome_sessions")
+                for row in saved:
+                    self.project_sql("INSERT INTO outcome_sessions VALUES (?, ?, ?, ?, ?)", *row)
+        self.assertEqual(self.proof(), proof)
+
+    def test_moves_during_the_first_launch_must_match_in_both_histories(self):
+        proof, reason = self.proof(), "the worktree and branch histories disagree"
+        restore = [self.retime("HEAD", 200, 105), self.retime(self.BRANCH, 200, 106)]
+        self.assert_refused(reason)
+        self.assert_repair_refused(proof, reason)
+        for undo in restore:
+            undo()
+        self.assertEqual(self.proof(), proof)
+
 
 if __name__ == "__main__":
     unittest.main()

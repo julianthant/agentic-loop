@@ -74,6 +74,8 @@ class ReviewHistoryCase(ControlsCase):
                               float(self.origin + exited))
         if listed:
             self.project_sql("INSERT INTO coder_sessions VALUES (?, ?, ?, ?, ?)", issue, dispatch, route, reserved + 10, base)
+            self.project_sql("INSERT OR REPLACE INTO outcome_sessions VALUES (?, ?, ?, 'normal', ?)", issue, dispatch, route,
+                             reserved + 10)
 
     def inspect(self, commit=None):
         return self.fleet("review-history", "inspect", "7", commit or self.head)

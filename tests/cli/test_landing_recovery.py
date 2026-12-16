@@ -103,15 +103,37 @@ class LandingRecoveryTest(LandingSwitchCase):
         with open_project(self.database) as store:
             batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut", "batch.yml", mode=store.landing_mode(REPO))
             good = json.dumps(store.landing_mode(REPO))
-        null = json.dumps(json.loads(good) | {"settings": None})
+
+        def damaged(name, reason="corrupt", **changes):
+            return name, "UPDATE landing_modes SET record = ?", (json.dumps(json.loads(good) | changes),), reason
+
+        def rows():
+            with open_project(self.database) as store:
+                return [tuple(row) for row in store._connection.execute("SELECT * FROM landing_modes")]
+
+        pins = {"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": batch["generation"]}
         for name, change, value, reason in (
-                ("null settings", "UPDATE landing_modes SET record = ?", (null,), "corrupt"),
+                ("empty record", "UPDATE landing_modes SET record = ?", ("{}",), "corrupt"),
+                damaged("null settings", settings=None),
+                damaged("empty settings", settings={}),
+                damaged("missing workflow", settings=SETTINGS | {"landing_batch_workflow": None}),
+                damaged("missing base", base=None),
+                damaged("another base", "base branch other", base="other"),
+                damaged("unknown phase", phase="paused"),
+                damaged("serial cutover", mode="serial", phase="cutover", cutover=pins),
+                damaged("null cutover", phase="cutover", cutover=None),
+                damaged("empty pins", phase="cutover", cutover=pins | {"heads": []}),
+                damaged("bad pin", phase="cutover", cutover=pins | {"heads": [[7, None]]}),
+                damaged("unpinned head", phase="cutover", cutover=pins | {"head": "b" * 40}),
+                damaged("bad generation", phase="cutover", cutover=pins | {"generation": "1"}),
+                damaged("drained null pins", phase="draining", cutover=pins | {"heads": None}),
                 ("missing row", "DELETE FROM landing_modes", (), "without its saved batch mode"),
                 ("another owner", "INSERT INTO landing_modes VALUES ('example-org/renamed', ?)", (good,),
                  "without its saved batch mode")):
             with self.subTest(name=name):
                 with open_project(self.database) as store, store._connection as db:
                     db.execute(change, value)
+                before = rows()
                 code, started, error = self.loop(self.root)
                 self.assertEqual((code, started), (1, False))
                 self.assertIn(reason, error)
@@ -122,6 +144,7 @@ class LandingRecoveryTest(LandingSwitchCase):
                         self.assertIn(reason, error)
                 with open_project(self.database) as store:
                     self.assertEqual(store.landing_batch(), batch)
+                self.assertEqual(rows(), before)
 
     def test_a_changed_base_branch_is_refused_until_it_matches_the_running_loop(self):
         base = 'base_branch = "main"', 'base_branch = "trunk"'
@@ -174,18 +197,10 @@ class LandingRecoveryTest(LandingSwitchCase):
                 self.assertEqual((code, started), (1, False))
                 self.assertIn("landing_", error)
 
-    def test_broken_saved_settings_or_other_config_errors_still_stop_the_loop(self):
-        self.save(self.database, REPO, mode="batch", base="main", settings={})
-        self.assertEqual(self.loop(self.root)[:2], (1, False))
-        self.save(self.database, REPO, settings=SETTINGS)
+    def test_other_config_errors_still_stop_the_loop(self):
+        self.save(self.database, REPO, mode="batch", base="main", settings=SETTINGS)
         self.run_loop(lambda _: None)
         self.edit("board = 1", 'board = "one"')
         code, started, error = self.loop(self.root)
         self.assertEqual((code, started), (1, False))
         self.assertIn("board", error)
-        self.restore()
-        with open_project(self.database) as store, store._connection as db:
-            db.execute("UPDATE landing_modes SET record = '{}'")
-        code, started, error = self.loop(self.root)
-        self.assertEqual((code, started), (1, False))
-        self.assertIn("corrupt", error)

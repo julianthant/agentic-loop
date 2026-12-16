@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fleet.github.batch import publish_batch
 from fleet.github.landing import LandingPulls
-from fleet.loop.run import landing_cycle, landing_switch
+from fleet.loop.run import batch_landing, landing_cycle, landing_switch
 from fleet.loop.run.landing import LandingWait
 from fleet.store import StoreError, open_project
 
@@ -273,6 +273,48 @@ class LandingCycleTest(LandingCycleCase):
             db.execute("DELETE FROM landing_modes")
         self.assertEqual(self.cycle(), batch)
         self.assertEqual((self.merges, self.posts), ([], posts))
+
+    def test_a_damaged_cutover_stops_the_paused_loop_without_a_crash_or_a_write(self):
+        self.activate()
+        batch = self.cycle()
+        self.green()
+        posts, record = self.posts, self.mode() | {"phase": "cutover", "cutover": None}
+        with self.store._connection as db:
+            db.execute("UPDATE landing_modes SET record = ?", (json.dumps(record),))
+        self.loop.paused = True
+        for _ in range(2):
+            self.check()
+        with self.assertRaisesRegex(StoreError, "corrupt"):
+            self.cycle()
+        self.assertEqual((self.store.landing_batch(), self.merges, self.posts), (batch, [], posts))
+
+    def assert_drift_during_selection_reserves_nothing(self, live):
+        select = batch_landing.candidates
+        for keys in ('landing_mode = "batch"\n', None):
+            with self.subTest(keys=keys):
+                found = []
+
+                def drift(*args, keys=keys, found=found):
+                    found.extend(select(*args))
+                    self.change_base() if keys is None else self.configure(keys)
+                    return found
+
+                with patch("fleet.loop.run.batch_landing.candidates", side_effect=drift):
+                    self.assertIsNone(self.cycle())
+                self.assertEqual(len(found), 2)
+                self.assertEqual(self.store.landing_slot(), [])
+                self.configure(live)
+        self.assertEqual(self.cycle()["generation"], 1)
+
+    def test_settings_that_change_during_selection_reserve_no_steady_batch(self):
+        self.activate()
+        self.assert_drift_during_selection_reserves_nothing(BATCH)
+
+    def test_settings_that_change_during_selection_reserve_no_cutover_batch(self):
+        head = self.cutover_head()
+        self.drain()
+        self.switch("batch", head=head, cutover=1, others=[2])
+        self.assert_drift_during_selection_reserves_nothing("")
 
     def test_paused_loop_starts_no_batch_after_a_plain_switch(self):
         self.activate()

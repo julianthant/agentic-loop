@@ -265,7 +265,7 @@ class LandingSwitchTest(LandingSwitchCase):
         machine = {"accounts": {"local_host": "mac"}, "hosts": {}}
         roots = [self.root, other]
         self.assertEqual(len(projects_at(roots, machine)), 2)
-        self.save(database, REPO, mode="batch", phase="cutover", settings=SETTINGS, cutover=CUTOVER)
+        self.save(database, REPO, mode="batch", phase="cutover", base="main", settings=SETTINGS, cutover=CUTOVER)
         for order in (roots, roots[::-1]):
             with self.subTest(order=order), self.assertRaisesRegex(ConfigError, "more than one project"):
                 projects_at(order, machine)
@@ -277,7 +277,7 @@ class LandingSwitchTest(LandingSwitchCase):
         for owner, stale in ((REPO, REPO.upper()), (REPO.upper(), REPO)):
             with self.subTest(owner=owner):
                 projects_at([self.other], machine)
-                self.save(database, owner, mode="batch", phase="cutover", settings=SETTINGS, cutover=CUTOVER)
+                self.save(database, owner, mode="batch", phase="cutover", base="main", settings=SETTINGS, cutover=CUTOVER)
                 self.save(database, stale, mode="serial", phase="steady", cutover=None)
                 for order in ((self.root, self.other), (self.other, self.root)):
                     with self.assertRaisesRegex(ConfigError, "more than one project"):

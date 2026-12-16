@@ -109,7 +109,7 @@ class RecoveryProvenanceTest(ReviewHistoryCase):
         watch = "INSERT INTO worker_exits VALUES (?, 7, ?, ?, 'mac', '', ?, ?)"
         for dispatch, role, terminal, exited in (
                 ("ctx_two", "coder", "pane-replaced", None), ("ctx_two", "coder", "pane-replaced", self.origin + 490.0),
-                ("ctx_unknown", "reviewer", "pane-unknown", None)):
+                ("ctx_two", "reviewer", "pane-replaced", self.origin + 650.0)):
             with self.subTest(dispatch=dispatch, exited=exited):
                 self.project_sql(watch, dispatch, role, terminal, NEXT.route, exited)
                 self.assert_refused(reason)
@@ -142,6 +142,32 @@ class RecoveryProvenanceTest(ReviewHistoryCase):
                 self.project_sql(f"DELETE FROM {table}")
         self.accounts_sql("INSERT INTO exited_dispatches VALUES ('ctx_three', ?)", self.origin + 550.0)
         self.assert_refused("the branch moved while no recorded session was running")
+
+    def test_a_recorded_worker_without_a_launch_is_refused(self):
+        proof, reason = self.proof(), "a recorded worker has no launch record"
+        watch = "INSERT INTO worker_exits VALUES ('ctx_unknown', 7, ?, 'pane-unknown', 'mac', '', ?, ?)"
+        records = {
+            "open watch": (watch, "reviewer", NEXT.route, None),
+            "confirmed reviewer": (watch, "reviewer", NEXT.route, self.origin + 650.0),
+            "confirmed coder": (watch, "coder", NEXT.route, self.origin + 650.0),
+            "event": ("INSERT INTO events (at, issue, role, kind, route, account, dispatch, text) "
+                      "VALUES (?, 7, 'coder', 'worker_exited', ?, '', 'ctx_unknown', '')", self.origin + 650.0, NEXT.route),
+            "outcome": ("INSERT INTO outcome_sessions VALUES (7, 'ctx_unknown', ?, 'normal', ?)",
+                        NEXT.route, self.origin + 590.0),
+            "seat": ("INSERT INTO prior_lease_seats (issue, role, dispatch) VALUES (7, 'coder', ?)", "ctx_unknown"),
+        }
+        for name, (statement, *values) in records.items():
+            with self.subTest(name):
+                self.project_sql(statement, *values)
+                self.assert_refused(reason)
+                self.assert_repair_refused(proof, reason)
+                for table in ("worker_exits", "events", "outcome_sessions", "prior_lease_seats"):
+                    self.project_sql(f"DELETE FROM {table} WHERE dispatch = 'ctx_unknown'")
+        self.project_sql(watch, "reviewer", NEXT.route, self.origin + 650.0)
+        self.accounts_sql("INSERT INTO worker_exits VALUES ('ctx_unknown', 'mac', 'pane-unknown', ?)", self.origin + 650.0)
+        self.assert_refused(reason)
+        self.session("unknown", NEXT.route, 590, None, exited=None, listed=False, role="reviewer", worktree="/elsewhere")
+        self.assertEqual(self.proof(), proof)
 
 
 if __name__ == "__main__":

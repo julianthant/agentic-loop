@@ -58,9 +58,10 @@ class ReviewHistoryCase(ControlsCase):
         with open_project(self.database) as store, store._connection as connection:
             connection.execute(statement, values)
 
-    def session(self, name, route, at, base, *, exited, worktree=None, issue=7, listed=True):
+    def session(self, name, route, at, base, *, exited, worktree=None, issue=7, listed=True,
+                role="coder"):
         reserved, dispatch, request = self.origin + at + 0.5, f"ctx_{name}", f"worker_start:{name}"
-        slot = json.dumps((str(self.database.resolve()), issue, "coder"))
+        slot = json.dumps((str(self.database.resolve()), issue, role))
         self.accounts_sql(
             "INSERT INTO seat_reservations (request, agent, account, route, slot, dispatch, reserved_at, settled_at, host, "
             "terminal, worktree) VALUES (?, ?, '', ?, ?, ?, ?, ?, 'mac', ?, ?)",
@@ -157,7 +158,7 @@ class ReviewHistoryTest(ReviewHistoryCase):
 
     def test_a_captured_start_must_agree_with_the_worktree_history(self):
         self.accounts.record_check("worker_start:two", {"checked_at": time(), "host": "mac", "route": OPUS,
-                                                        "base": self.second})
+                                                        "base": self.second, "prepare_base": False})
         self.assert_refused("coder session 2 of 3 has conflicting starting commits")
 
     def test_refuses_unproven_launches(self):
@@ -218,7 +219,7 @@ class ReviewHistoryTest(ReviewHistoryCase):
         self.assertEqual(self.bases(), [self.base, None, self.second])
 
     def test_losing_decisive_evidence_invalidates_the_proof(self):
-        start = {"host": "mac", "route": OPUS, "run": "run_fleet"}
+        start = {"host": "mac", "route": OPUS, "run": "run_fleet", "prepare_base": False}
         self.accounts.record_check("worker_start:two", start | {"checked_at": time(), "base": self.first})
         proof = self.proof()
         self.accounts.record_check("worker_start:two", start | {"checked_at": time() + 1, "base": None})
@@ -227,6 +228,58 @@ class ReviewHistoryTest(ReviewHistoryCase):
         self.accounts_sql("UPDATE worker_exits SET exited_at = exited_at + 1 WHERE dispatch = 'ctx_three'")
         self.assertIn("changed since the inspection", self.repair(proof)[2])
         self.assertEqual(self.bases(), [self.base, None, self.second])
+
+    def assert_repair_refused(self, proof, reason):
+        self.assertIn(reason, self.repair(proof)[2])
+        with open_project(self.database) as store:
+            self.assertEqual(store._connection.execute("SELECT count(*) FROM base_recoveries").fetchone()[0], 0)
+        self.assertEqual(self.bases(), [self.base, None, self.second])
+
+    def test_a_head_made_outside_its_authors_run_is_refused(self):
+        proof = self.proof()
+        for exited, reason in ((550, "the branch moved while no recorded session was running"),
+                               (600, "cannot be placed inside one session's run")):
+            with self.subTest(exited=exited):
+                self.accounts_sql("UPDATE worker_exits SET exited_at = ? WHERE dispatch = 'ctx_three'",
+                                  float(self.origin + exited))
+                self.assert_refused(reason)
+                self.assert_repair_refused(proof, reason)
+
+    def test_a_head_the_branch_reached_twice_is_refused(self):
+        self.run_git(self.work, 620, "reset", "--hard", self.second)
+        self.run_git(self.work, 640, "reset", "--hard", self.head)
+        self.assert_refused("cannot be placed inside one session's run")
+
+    def test_a_reviewer_in_the_worktree_counts_as_a_possible_writer(self):
+        proof = self.proof()
+        self.session("reader", OPUS, 350, None, exited=None, listed=False, role="reviewer")
+        self.assert_refused("a worker has no confirmed exit")
+        self.assert_repair_refused(proof, "a worker has no confirmed exit")
+        self.accounts_sql("INSERT INTO worker_exits VALUES ('ctx_reader', 'mac', 'pane-reader', ?)", self.origin + 450.0)
+        self.assert_refused("the branch moved while an unrecorded worker was running")
+        self.accounts_sql("UPDATE worker_exits SET exited_at = ? WHERE dispatch = 'ctx_reader'", self.origin + 380.0)
+        self.assert_repair_refused(proof, "changed since the inspection")
+        self.accounts_sql("UPDATE seat_reservations SET worktree = '/elsewhere' WHERE dispatch = 'ctx_reader'")
+        self.assertEqual(self.proof(), proof)
+
+    def test_contradictory_or_unfinished_launch_custody_is_refused(self):
+        start = {"host": "mac", "route": OPUS, "run": "run_fleet", "base": None}
+        proof = self.proof()
+        self.accounts.record_check("worker_start:two", start | {"checked_at": time(), "prepare_base": True})
+        self.assert_refused("coder session 2 of 3 has an unfinished launch record")
+        self.assert_repair_refused(proof, "unfinished launch record")
+
+        self.accounts.record_check("worker_start:two", start | {
+            "checked_at": time() + 1, "prepare_base": False, "execution_host": "host-a"})
+        self.accounts_sql("UPDATE seat_reservations SET execution_host = 'host-a' WHERE dispatch = 'ctx_two'")
+        proof = self.proof()
+        self.accounts_sql("UPDATE seat_reservations SET execution_host = 'host-b' WHERE dispatch = 'ctx_two'")
+        self.assert_refused("conflicting execution hosts")
+        self.assert_repair_refused(proof, "conflicting execution hosts")
+        self.accounts_sql("UPDATE seat_reservations SET execution_host = 'host-a', pane = 'moved' WHERE dispatch = 'ctx_two'")
+        self.assert_repair_refused(proof, "changed since the inspection")
+        self.accounts_sql("UPDATE seat_reservations SET execution_host = 'host-b' WHERE dispatch = 'ctx_one'")
+        self.assert_refused("conflicting execution hosts")
 
     def test_a_recreated_branch_does_not_cover_the_first_session(self):
         def recreated(at):

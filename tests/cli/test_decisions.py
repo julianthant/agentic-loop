@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from threading import Thread
 from urllib.request import urlopen
 
@@ -74,3 +75,22 @@ class DecisionsSettleTest(ControlsCase):
             mail.add(message)
             self.refuse(kind)
             self.assertIn(message, mail.list_decisions())
+
+    def test_a_saved_answer_in_flight_to_a_successor_survives_repeated_settlement(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        sender = lease.session.dispatch
+        mail = DecisionsStore(self.accounts.path)
+        message = Decision("first", "question", sender, "Base?", "Base?", 1, "forward", "Use main")
+        mail.add(message)
+        with open_project(self.database) as store:
+            self.assertTrue(store.hold_answer("first", sender, "Use main"))
+            successor = replace(lease.session, dispatch="successor", terminal="next")
+            self.assertTrue(store.restart_session(lease, successor))
+            delivery = store.take_late("first")
+            self.assertIsNotNone(delivery)
+            for _ in range(2):
+                self.refuse("first")
+                self.assertEqual(store.take_late("first"), delivery)
+                self.assertEqual(store.late_answers(), [("first", 7, "coder", "Use main")])
+                self.assertIn(message, mail.list_decisions())

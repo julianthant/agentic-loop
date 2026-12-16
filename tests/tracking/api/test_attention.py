@@ -152,6 +152,31 @@ class AttentionTest(TestCase):
         self.resume_after_wake()
         self.assertEqual(self.attention()["state"], "answered")
 
+    def own_question(self, name):
+        owner = {"dispatch": "worker", "terminal": "pane"}
+        self.assertTrue(self.store.open_owned_question(f"ask:{name}", 7, "coder", **owner))
+        self.assertTrue(self.store.finish_owned_question(f"ask:{name}", 7, "coder", "worker", "pane", name))
+        self.store.question_delivered(name, "worker")
+
+    def test_an_early_ruling_clears_the_wait_and_the_next_question_shows_again(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.own_question("msg_1")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        self.assertEqual(self.attention()["state"], "operator")
+        [lease] = self.store.list_leases()
+        self.assertEqual([name for name, _ in lease.harness["step"]["questions"]], ["msg_1"])
+        with self.store.question_admission():
+            self.store.queue_ruling(lease, 123, ["msg_1"])
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": "pending"})
+        self.resume_after_wake()
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
+        self.own_question("msg_2")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        [lease] = self.store.list_leases()
+        self.assertEqual([name for name, _ in lease.harness["step"]["questions"]], ["msg_2"])
+        self.assertEqual(self.attention()["state"], "operator")
+
     def test_repeated_step_for_the_same_answer_does_not_hide_a_new_question(self):
         self.card["stage"]["name"] = "Waiting"
         with patch.object(self.store, "_clock", return_value=100):

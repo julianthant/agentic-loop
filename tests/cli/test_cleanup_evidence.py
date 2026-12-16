@@ -1,8 +1,10 @@
 import shutil
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from fleet.cli.cleanup import decision_issue
 from fleet.finish.owned import cleanup_git, host_git
+from fleet.loop.run import ownership
 from fleet.orca import Orca
 from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import LeaseSession, open_project
@@ -192,6 +194,44 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         self.assertEqual((code, err), (1, ""))
         self.assertEqual(out, f"keep worktree {self.path}: another ticket claimed it during cleanup\n")
         self.assertEqual(self.orca.verbs().count("worktree show"), 3)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.owned(), before)
+
+    def test_keeps_a_checkout_transferred_during_the_final_worktree_read(self):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        with self.store() as store:
+            store.record_owned(15, "worktree", "mac", str(self.path), self.branch, head)
+
+        def transfer():
+            with self.store() as store:
+                for row in store.owned(15):
+                    store.forget_owned(row)
+            self.claim()
+
+        with patch.object(Orca, "call", autospec=True, side_effect=self.after_call(Orca.call, "show", 3, transfer)):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(out, f"keep worktree {self.path}: another ticket claimed it during cleanup\n")
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        with self.store() as store:
+            self.assertEqual([(row.kind, row.identity) for row in store.owned(16)],
+                             [("worktree", str(self.path)), ("local_branch", "task/dashboard/open-work")])
+
+    def test_keeps_every_resource_when_the_checkout_is_claimed_during_terminal_admission(self):
+        self.own()
+        before, real = self.owned(), ownership.action_guard
+
+        @contextmanager
+        def admitted(*args):
+            with real(*args):
+                self.claim()
+                yield
+
+        with patch("fleet.loop.run.ownership.action_guard", admitted):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("keep terminal pane-one: another ticket claimed it during cleanup", out)
+        self.assertNotIn("terminal close", self.orca.verbs())
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.owned(), before)
 

@@ -2,9 +2,10 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fleet.cli import main
 from fleet.cli.start import Controls
@@ -14,8 +15,9 @@ from fleet.store import DecisionsStore, LeaseSession, open_project, seats
 from fleet.store.accounts import AccountKey, UsageReading
 from fleet.store.landing import GATE_ROUND
 from fleet.tracking.api import Project, Tracking
+from fleet.tracking.poller import IssueFlights
 
-from .support import REPO, ROUTE, held_blocker
+from .support import REPO, ROUTE, Clock, held_blocker
 from .test_dependency_resume import link
 from .test_rounds import RoundCase, SHA, run
 
@@ -33,6 +35,7 @@ class OperatorDependencyTest(RoundCase):
         self.row["card"]["step"] = {"text": HOLD}
         self.dependency = held_blocker(2)
         self.tracking.rows.append(self.dependency)
+        self.pause = Mock()
         with open_project(self.project.database) as store, store._connection as db:
             store.set_operator_digest(sha256(b"private").hexdigest())
             db.execute("UPDATE tickets SET ci_rounds = 2, fix_rounds = 1, resume_rounds = 1")
@@ -42,6 +45,7 @@ class OperatorDependencyTest(RoundCase):
         controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
         with (patch.dict(os.environ, {"FLEET_OPERATOR_TOKEN": token, **env}, clear=True),
               patch("fleet.cli.start.controls", return_value=controls),
+              patch("fleet.cli.redirect_wait.sleep", self.pause, create=True),
               redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             code = main(["redirect-wait", "1", "--expected", expected, "--dependency", "2",
                          *(["--completed"] if completed else [])])
@@ -211,9 +215,13 @@ class OperatorDependencyTest(RoundCase):
             with self.subTest(changes=changes), patch.dict(self.row, changes):
                 self.refused(completed=True)
         for changes in ({"state": "open", "state_reason": "reopened"}, {"state_reason": "not_planned"},
-                        {"state_reason": "duplicate"}, {"state_reason": None}):
+                        {"state_reason": "duplicate"}, {"state_reason": None}, {"closed_at": None}, {"closed_at": ""},
+                        {"closed_at": "yesterday"}, {"closed_at": "2026-13-01T00:00:00Z"}, {"closed_at": 5}):
             with self.subTest(changes=changes), patch.dict(self.dependency, changes):
                 self.refused(completed=True)
+        with patch.dict(self.dependency):
+            del self.dependency["closed_at"]
+            self.refused(completed=True)
         for changes in ({"return_value": "9" * 40}, {"return_value": None}, {"side_effect": GitHubError("unavailable")}):
             with self.subTest(changes=changes), patch("fleet.github.client.GitHub.branch_head", **changes):
                 self.refused(completed=True)
@@ -239,6 +247,34 @@ class OperatorDependencyTest(RoundCase):
             with self.subTest(name), patch.dict(self.row), patch.dict(self.dependency), self.on_read(3, change):
                 self.refused(completed=True)
             self.remote_head.return_value = SHA
+
+    def test_completed_reads_do_not_compare_one_shared_observation(self):
+        self.complete()
+        upstream, card = self.tracking.fresh_issue, self.row["card"]
+        for name, change in {
+            "unlinked": lambda: self.row.update(blocked_by=[]),
+            "claim": lambda: self.row.update(card=card | {"agent": {"text": "claim abc mac route tag"}}),
+            "closed again": lambda: self.dependency.update(closed_at="2026-01-02T00:00:00Z"),
+            "unchanged": lambda: None,
+        }.items():
+            clock = Clock(1000)
+            flights = IssueFlights(clock)
+            self.pause.side_effect = lambda seconds: setattr(clock, "now", clock.now + seconds)
+
+            def recent(repo, number):
+                return flights.read((repo, number), lambda: deepcopy(upstream(repo, number)),
+                                    fresh=False, bounded=True)["data"]
+
+            self.row["round"] = self.api.rounds(REPO).get(1)
+            polled = {number: deepcopy(recent(REPO, number)) for number in (1, 2)}
+            with (self.subTest(name), patch.dict(self.row), patch.dict(self.dependency),
+                  patch.object(self.tracking, "fresh_issue", side_effect=lambda repo, number: polled[number]),
+                  patch.object(self.tracking, "start_issue", side_effect=recent)):
+                change()
+                if name == "unchanged":
+                    self.assertEqual(self.redirect(completed=True)[0], 0)
+                else:
+                    self.refused(completed=True)
 
     def test_a_change_after_the_last_completed_read_is_not_overwritten(self):
         self.complete()
@@ -330,6 +366,7 @@ class OperatorDependencyTest(RoundCase):
             after = self.ticket()
             self.assertEqual(after, replace(before, blocked=WAIT, updated_at=after.updated_at if changed else before.updated_at))
             before = after
+        self.pause.assert_not_called()
         saved = self.api.rounds(REPO)[1]
         self.assertFalse(saved["needs_person"])
         self.assertEqual(saved["waits_on"], [{"repository": REPO, "number": 2}])

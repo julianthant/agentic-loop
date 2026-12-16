@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from fleet.finish.owned import host_git, local_head
 from fleet.loop.run import ownership
+from fleet.orca import Orca, OrcaError
 from tests.cli.cleanup_support import ClosedCleanupCase
 
 
@@ -171,3 +172,69 @@ class CleanupFinalEvidenceTest(ClosedCleanupCase):
         self.assertEqual(sorted(row.identity for row in self.owned()), sorted([self.branch, other]))
         self.assertFalse(any("-d" in call.args for call in run.call_args_list))
         self.assertEqual(self.command("rev-parse", other), head)
+
+    def removing(self, effect):
+        real = Orca.call
+
+        def call(orca, *args, **options):
+            if args[:2] == ("worktree", "rm"):
+                effect()
+            return real(orca, *args, **options)
+
+        return patch.object(Orca, "call", autospec=True, side_effect=call)
+
+    def test_retires_the_branch_orca_deletes_with_its_worktree_in_one_pass(self):
+        self.own()
+
+        def delete():
+            self.command("worktree", "remove", "--force", str(self.path))
+            self.command("branch", "-D", self.branch)
+
+        with self.removing(delete):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn(f"removed local_branch {self.branch}", out)
+        self.assertEqual(self.owned(), [])
+
+    def test_stops_when_the_removal_misses_a_checkout_that_still_exists(self):
+        self.own()
+
+        def miss():
+            raise OrcaError("no such worktree", code="selector_not_found")
+
+        with self.removing(miss), patch("fleet.finish.owned.host_git", side_effect=host_git) as run:
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep worktree {self.path}: ", out)
+        self.assertIn(f"keep local_branch {self.branch}: ", out)
+        self.assertEqual({row.kind for row in self.owned()}, {"worktree", "local_branch"})
+        self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+        self.assertTrue(self.path.is_dir())
+
+    def test_stops_when_a_branch_disappears_before_its_deletion_with_another_pending(self):
+        other = "task/dashboard/second"
+        self.command("branch", other, self.branch)
+        head = self.command("rev-parse", self.branch)
+        with self.store() as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            store.record_owned(15, "local_branch", "mac", self.branch, head=head)
+            store.record_owned(15, "local_branch", "mac", other, head=head)
+        reads = []
+
+        def read(project, orca, row):
+            if row.identity == self.branch and "closed" in reads:
+                reads.append(row.identity)
+                if reads.count(self.branch) == 2:
+                    return None
+            return local_head(project, orca, row)
+
+        with (self.closing(lambda: reads.append("closed")),
+              patch("fleet.finish.owned.local_head", side_effect=read),
+              patch("fleet.finish.owned.host_git", side_effect=host_git) as run):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep local_branch {self.branch}: local_branch {self.branch} changed during cleanup", out)
+        self.assertIn(f"keep local_branch {other}: ", out)
+        self.assertEqual(sorted(row.identity for row in self.owned()), sorted([self.branch, other]))
+        self.assertFalse(any("-d" in call.args for call in run.call_args_list))

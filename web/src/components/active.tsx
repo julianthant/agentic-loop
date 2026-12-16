@@ -12,7 +12,7 @@ function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; 
   return (
     <ul aria-label={label} className="-mx-1.5 grid">
       {entries.map((e) => detailed
-        ? <TicketButton key={e.row.number} m={m} row={e.row} note={attentionNote(headlineOf(e.row).label)} lead={e.reason} />
+        ? <TicketButton key={e.row.number} m={m} row={e.row} note={attentionNote(headlineOf(e.row).label)} decisions={e.decisions} />
         : <TicketButton key={e.row.number} m={m} row={e.row} note={e.reason} />)}
     </ul>
   )
@@ -47,7 +47,7 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel sub id="h-you" title="Needs action" meta="Worker questions and tickets waiting on the operator">
+    <Panel sub id="h-you" title="Needs action" meta="Decisions waiting for you">
       <Entries m={m} entries={view.needsYou} label="Needs action" detailed />
     </Panel>
   )

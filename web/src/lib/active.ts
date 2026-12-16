@@ -1,12 +1,12 @@
-import { isOpen, type Ref, type Row } from './model.ts'
-import { NO_TEXT, excerptOf, questionsOf } from './attention.ts'
+import { awaitsOperator, isOpen, settled, type Ref, type Row } from './model.ts'
+import { decisionNotes, excerptOf, type DecisionNote } from './attention.ts'
 import { nextUp } from './next-up.ts'
-import { isFeature } from './roadmap.ts'
+import { isFeature, statusOf } from './roadmap.ts'
 
 export type BoardStatus = 'Todo' | 'Blocked' | 'Active' | 'Waiting' | 'Held' | 'Done'
 export const BUCKETS = ['Todo', 'Blocked', 'Waiting', 'Held'] as const
 export type Bucket = typeof BUCKETS[number]
-export type Entry = { row: Row; reason: string }
+export type Entry = { row: Row; reason: string; decisions?: DecisionNote[] }
 export type Group = { name: string; number: number | null; rows: Row[] }
 export type ActiveView = { groups: Group[]; active: number; counts: Record<Bucket, Entry[]>; needsYou: Entry[] }
 
@@ -27,13 +27,23 @@ const refName = (ref: Ref, repo: string) => {
   return `${name.toLowerCase() === repo.toLowerCase() ? '' : name}#${ref.number}`
 }
 
+const openBlockers = (row: Row, repo: string) => {
+  const recorded = (row.attention?.blockers ?? []).map((ref): Ref => ({ number: ref.number, state: 'open', repository: { nameWithOwner: ref.repository } }))
+  const refs = [...(row.blocked_by ?? []).filter((ref) => ref.state.toLowerCase() === 'open'), ...recorded]
+  return [...new Map(refs.map((ref) => refName(ref, repo)).map((name) => [name.toLowerCase(), name])).values()].join(', ')
+}
+
 function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<typeof nextUp>) {
-  const step = briefStep(row)
+  const step = briefStep(settled(row))
   if (bucket === 'Blocked') {
-    const open = (row.blocked_by ?? []).filter((ref) => ref.state.toLowerCase() === 'open')
-    return open.length ? `Blocked by ${open.map((ref) => refName(ref, repo)).join(', ')}` : step || 'Blocked'
+    const open = openBlockers(row, repo)
+    return open ? `Blocked by ${open}` : step || 'Blocked'
   }
-  if (bucket === 'Waiting') return [...labels(row).filter((name) => name.startsWith('wait:')), step].filter(Boolean).join(' · ') || 'Waiting'
+  if (bucket === 'Waiting') {
+    const open = row.attention?.state === 'waiting' && openBlockers(row, repo)
+    const waits = labels(row).filter((name) => name.startsWith('wait:') && (name !== 'wait:operator' || awaitsOperator(row)))
+    return [open && `Waiting for ${open}`, ...waits, step].filter(Boolean).join(' · ') || statusOf(row).label
+  }
   if (bucket === 'Held') {
     const hold = labels(row).find((name) => HOLD_LABELS.includes(name))
     return hold ? `Labelled ${hold}` : 'Held'
@@ -43,17 +53,9 @@ function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<type
   return queue.waiting.find((w) => w.row === row)?.reason ?? 'In the queue'
 }
 
-const decisionOf = (row: Row) => questionsOf(row)[0]?.lead ?? (row.waiting?.questions.length ? NO_TEXT : null)
 const briefStep = (row: Row) => {
   const step = row.card?.step?.text?.trim()
   return step ? excerptOf(step).lead : undefined
-}
-
-function needsYou(row: Row): string | null {
-  if (!isOpen(row)) return null
-  const decision = decisionOf(row)
-  if (decision) return decision
-  return labels(row).includes('wait:operator') ? briefStep(row) ?? 'wait:operator' : null
 }
 
 export function activeView(rows: Row[], repo: string): ActiveView {
@@ -70,8 +72,8 @@ export function activeView(rows: Row[], repo: string): ActiveView {
   const counts = Object.fromEntries(BUCKETS.map((bucket) => [bucket,
     tickets.filter((row) => boardStatus(row) === bucket).map((row) => ({ row, reason: reasonOf(row, bucket, repo, queue) }))])) as Record<Bucket, Entry[]>
   const you = tickets.flatMap((row) => {
-    const reason = needsYou(row)
-    return reason ? [{ row, reason }] : []
+    const decisions = decisionNotes(row)
+    return decisions.length ? [{ row, reason: decisions[0].lead, decisions }] : []
   })
   return { groups, active: active.length, counts, needsYou: you }
 }

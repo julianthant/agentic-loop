@@ -23,7 +23,8 @@ const ordered = (late: Partial<Row>, early: Partial<Row>) => build([
 assert.deepEqual(ordered({}, {}), [3, 5, 1], 'Features sort by milestone, then number')
 assert.deepEqual(ordered({ leases: [lease('Coding')] }, { labels: [{ name: 'later' }] }), [3, 5, 1], 'a kind change does not move a Feature row')
 
-const operatorGate = blockedBy(2744, 'gate pending: operator preview (head 0123456789)')
+const gateText = 'gate pending: operator preview (head 0123456789)'
+const operatorGate: Row = { ...blockedBy(2744, gateText), attention: { state: 'operator', decisions: [{ id: `gate:${gateText}`, text: gateText }], blockers: [], delivery: null } }
 assert.equal(awaitsOperator(operatorGate), true, 'an operator gate waits on a person')
 assert.equal(kindOf(operatorGate), 'you')
 assert.equal(statusOf(operatorGate).label, 'Needs you')

@@ -13,12 +13,17 @@ export type Pull = { number: number; title?: string; html_url?: string; url?: st
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
 export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
+export type Decision = { id: string; text: string | null }
+export type Attention = {
+  state: 'operator' | 'orchestrator' | 'waiting' | 'answered' | 'unknown' | 'stale' | 'none'
+  decisions: Decision[]; blockers: { repository: string; number: number }[]; delivery: string | null
+}
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
-  waiting?: Waiting | null; signals?: string[]
+  waiting?: Waiting | null; attention?: Attention; signals?: string[]
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
@@ -60,16 +65,41 @@ const held = (row: Row) =>
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const isMerged = (row: Row) => !!row.pull_request?.merged_at || row.pull_request?.state === 'MERGED'
-export const personWait = (text: string | null | undefined) =>
-  /^(?:waiting on:\s*(?:operator|orchestrator)|gate pending:\s*operator)\b/i.test(text?.replaceAll('`', '').trim() ?? '')
-export const awaitsOperator = (row: Row) => {
-  if (isMerged(row)) return false
-  const card = row.card?.stage?.name === 'Needs you'
-  const step = personWait(row.card?.step?.text)
-  const round = row.round
-  if (!round) return card || step || !!row.waiting?.questions.length
-  return !!round.asking || (card && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
+const PERSON_WAIT = /^waiting on:\s*(?:operator|orchestrator|approv(?:al|ed?|es)|ruling|permission|please\s+decide|decide\s+(?:whether|if|which|how|what|when|who|where|between|on))\b/i
+const plain = (text: string | null | undefined) => text?.replaceAll('`', '').trim() ?? ''
+export const personWait = (text: string | null | undefined) => PERSON_WAIT.test(plain(text))
+
+export const decisionsOf = (row: Row): Decision[] =>
+  isOpen(row) && !isMerged(row) ? [...new Map((row.attention?.decisions ?? []).map((decision) => [decision.id, decision])).values()] : []
+export const awaitsOperator = (row: Row) => decisionsOf(row).length > 0
+
+function recordsPersonWait(row: Row) {
+  const { round, card } = row
+  const marked = card?.stage?.name === 'Needs you'
+  const step = personWait(card?.step?.text)
+  if (!round) return marked || step || !!row.labels?.some((label) => label.name === 'wait:operator')
+  return (marked && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
     (round.state === 'coding' && !round.blocked && step && row.leases.some((lease) => lease.role === 'coder'))
+}
+
+export function fleetWait(row: Row) {
+  const state = row.attention?.state ?? 'unknown'
+  if (!isOpen(row) || isMerged(row) || awaitsOperator(row) || ['none', 'answered', 'waiting'].includes(state)) return null
+  if (row.round?.asking || row.waiting?.questions.length) return 'Worker question'
+  const reason = [row.round?.blocked, row.card?.step?.text].find(personWait)
+  if (state === 'orchestrator' || /^waiting on:\s*orchestrator\b/i.test(plain(reason))) return 'Waiting on orchestrator'
+  return recordsPersonWait(row) ? 'Unconfirmed' : null
+}
+
+export function settled(row: Row): Row {
+  if (awaitsOperator(row)) return row
+  const { round, card } = row
+  const marked = card?.stage?.name === 'Needs you'
+  return {
+    ...row,
+    round: round && (round.needs_person || personWait(round.blocked)) ? { ...round, blocked: null, needs_person: false } : round,
+    card: card && { ...card, stage: marked ? null : card.stage, step: marked || personWait(card.step?.text) ? null : card.step },
+  }
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
 export function openingProject(projects: string[], saved: string | null, issues: Record<string, Row[]>) {

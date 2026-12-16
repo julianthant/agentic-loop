@@ -38,11 +38,11 @@ def task_worktree(worktree, repo, base):
     return name
 
 
-def unlanded_work(path, branch, base, current):
+def unlanded_work(path, branch, base, base_commit):
     code, current = cleanup_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
     if code or current != branch:
         return f"cannot confirm it is on {branch}"
-    for known in (f"refs/remotes/origin/{base}", current):
+    for known in (f"refs/remotes/origin/{base}", base_commit):
         code, count = cleanup_git(path, "rev-list", "--count", f"{known}..HEAD", "--")
         if code or not count.isdigit():
             return f"cannot compare {branch} with origin/{base}"

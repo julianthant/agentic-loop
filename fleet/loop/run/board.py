@@ -37,37 +37,38 @@ def ticket_branch(row):
     return _branch(row.get("body")) or f"task/{row['number']}"
 
 
-def own_pulls(tracking, repo, row):
-    if pull := row.get("pull_request"):
-        yield ((pull.get("repository") or {}).get("nameWithOwner") or repo).casefold(), pull["number"]
-    for pull in tracking.pulls(repo).values():
-        head = pull.get("head") or {}
-        source = (head.get("repo") or {}).get("full_name") or ""
-        if (source.casefold(), head.get("ref")) == (repo.casefold(), ticket_branch(row)):
-            yield repo.casefold(), pull["number"]
-
-
-def review_wait(tracking, repo, row, line):
+def review_refs(repo, issue, line):
     if not REVIEW_STEP.match(line) or DECISION.search(line):
-        return False
+        return None
     pulls = {ref_key(ref, repo) for ref in PULL_REF.finditer(line)}
     refs = list(PROSE_REF.finditer(PULL_REF.sub(" ", line)))
     if not all(ref[3] for ref in refs):
-        return False
-    named = pulls | {ref_key(ref, repo) for ref in refs} - {(repo.casefold(), row["number"])}
-    return not named or named <= set(own_pulls(tracking, repo, row))
+        return None
+    return pulls | {ref_key(ref, repo) for ref in refs} - {(repo.casefold(), issue)}
 
 
-def current_head(tracking, repo, row):
-    pull = row.get("pull_request") or {}
-    sha = (pull.get("head") or {}).get("sha")
-    if sha and (pull.get("state") or "").casefold() == "open":
-        return sha
-    return tracking.heads(repo).get(ticket_branch(row))
+def is_open(pull):
+    return (pull.get("state") or "").casefold() == "open"
+
+
+def branch_pulls(tracking, repo, branch, commit):
+    for pull in tracking.pulls(repo).values():
+        head = pull.get("head") or {}
+        source = (head.get("repo") or {}).get("full_name") or ""
+        if is_open(pull) and (source.casefold(), head.get("ref"), head.get("sha")) == (repo.casefold(), branch, commit):
+            yield repo.casefold(), pull["number"]
 
 
 def under_review(tracking, repo, row, commit, line):
-    return bool(commit) and review_wait(tracking, repo, row, line) and commit == current_head(tracking, repo, row)
+    if not commit or (named := review_refs(repo, row["number"], line)) is None:
+        return False
+    linked = row.get("pull_request") or {}
+    if is_open(linked):
+        source = (linked.get("repository") or {}).get("nameWithOwner") or repo
+        return (linked.get("head") or {}).get("sha") == commit and named <= {(source.casefold(), linked["number"])}
+    branch = ticket_branch(row)
+    return (tracking.heads(repo).get(branch) == commit
+            and (not named or named <= set(branch_pulls(tracking, repo, branch, commit))))
 
 
 def wait_label(line, hosts):

@@ -254,3 +254,18 @@ class AttentionTest(TestCase):
         self.assertTrue(mail.record_answer("forward", "Please continue"))
         self.assertIsNone(self.tracking.read("issues", REPO, 7)["data"]["waiting"])
         self.assertEqual(self.attention(), {"state": "answered", "delivery": "relay", "decisions": [], "blockers": []})
+
+    def test_mid_turn_delivery_records_the_answer_without_scheduling_a_wake(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane",
+                                event={"kind": "tool-start", "id": "read", "timeout": 60})
+        self.ask("first")
+        self.store.question_delivered("first", "worker")
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        [lease] = self.store.list_leases()
+        self.assertIsNone(lease.wake)
+        self.assertIsNone(self.store.claim_answer_prompt(lease))
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.assertEqual(self.attention()["state"], "operator")

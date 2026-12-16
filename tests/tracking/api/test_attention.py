@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -62,3 +63,55 @@ class AttentionTest(TestCase):
         waiting = self.attention()
         self.assertEqual((waiting["state"], waiting["blockers"], waiting["decisions"]), ("waiting", [REF], []))
         self.assertEqual(waiting["delivery"], "pending")
+
+    def test_new_mail_and_independent_hold_do_not_inherit_a_previous_answer(self):
+        self.block()
+        self.ask("first", link=True)
+        self.store.question_delivered("first", "worker")
+        self.ask("second")
+        self.ask("third")
+        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.store.settle_hold(7, self.store.begin_link(7, "third"), True)
+        self.assertEqual(self.attention()["decisions"], [{"id": "third", "text": "third?"}])
+        self.store.hold_answer("third", "worker", "Saved reply")
+        self.assertEqual(self.attention()["delivery"], "saved")
+        self.store.settle_hold(7, self.store.begin_operator_hold(7), True)
+        attention = self.attention()
+        self.assertEqual(attention["state"], "operator")
+        self.assertEqual(len(attention["decisions"]), 1)
+        self.assertEqual(attention["blockers"], [REF])
+        self.assertEqual(self.tracking.waiting(REPO)[7]["questions"], [{"id": "second", "text": "second?"}])
+
+    def test_replaced_asker_and_unsettled_hold_do_not_prove_resolution(self):
+        self.ask("old", link=True)
+        self.store.question_delivered("old", "worker")
+        self.assertEqual(self.attention()["state"], "answered")
+        [lease] = self.store.list_leases()
+        self.store.restart_session(lease, replace(self.session, dispatch="other", terminal="next"))
+        self.assertEqual(self.attention()["state"], "unknown")
+        self.store.begin_operator_hold(7)
+        self.assertEqual(self.attention()["state"], "unknown")
+
+    def test_explicit_gate_and_hold_survive_a_blocker_but_not_merge_or_close(self):
+        self.block()
+        self.store.complete_round(REPO, 7, dispatch="worker", terminal="pane", branch="task/x", worktree="work",
+                                  blocked="gate pending: operator preview (head 0123456789)")
+        self.store.settle_hold(7, self.store.begin_operator_hold(7), True)
+        attention = self.attention()
+        self.assertEqual(attention["state"], "operator")
+        self.assertEqual(len({item["id"] for item in attention["decisions"]}), 2)
+        self.row["state"] = "closed"
+        self.assertEqual(self.attention()["decisions"], [])
+        self.row["state"] = "open"
+        self.detail["pull_requests"] = [{"repository": {"nameWithOwner": REPO}, "number": 8, "state": "MERGED"}]
+        self.assertEqual(self.attention()["state"], "none")
+
+    def test_a_current_park_answer_cannot_clear_the_next_wait(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        self.ask("first")
+        self.store.question_delivered("first", "worker")
+        self.assertEqual(self.attention()["state"], "answered")
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.assertEqual(self.attention()["state"], "operator")

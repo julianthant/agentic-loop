@@ -21,7 +21,7 @@ KEYS = 'landing_mode = "batch"\nlanding_batch_prefix = "landing/batch/"\nlanding
 CUTOVER = {"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": None}
 
 
-class LandingSwitchTest(ControlsCase):
+class LandingSwitchCase(ControlsCase):
     def setUp(self):
         super().setUp()
         with open_project(self.database) as store:
@@ -65,6 +65,8 @@ class LandingSwitchTest(ControlsCase):
         with open_project(self.database) as store:
             return store.landing_mode(REPO)
 
+
+class LandingSwitchTest(LandingSwitchCase):
     def test_transition_needs_the_operator_and_a_paused_loop(self):
         code, _, error = self.fleet("landing", "drain")
         self.assertEqual(code, 1)

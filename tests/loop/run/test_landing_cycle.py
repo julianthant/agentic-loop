@@ -225,6 +225,34 @@ class LandingCycleTest(LandingCycleCase):
         self.assertIsNone(self.cycle(8))
         self.assertEqual(self.merges, [40])
 
+    def test_broken_live_settings_stop_new_cuts_and_let_the_active_batch_finish(self):
+        broken = ('landing_mode = "batch"\n', BATCH.replace("batch.yml", "gone.yml"))
+        self.activate()
+        for keys in broken:
+            with self.subTest(keys=keys):
+                self.configure(keys)
+                self.assertIsNone(self.cycle())
+        self.configure(BATCH)
+        batch = self.cycle()
+        for keys in broken:
+            with self.subTest(keys=keys):
+                self.configure(keys)
+                self.assertEqual(self.cycle(), batch)
+        self.green()
+        self.assertIsNone(self.cycle(8))
+        self.assertEqual(self.merges, [40])
+
+    def test_cutover_waits_to_cut_until_the_live_settings_load(self):
+        head = self.cutover_head()
+        self.drain()
+        self.switch("batch", head=head, cutover=1, others=[2])
+        self.configure('landing_mode = "batch"\n')
+        self.assertIsNone(self.cycle())
+        [flag] = landing_cycle.flags(self.loop, self.project, [self.ticket()], {})
+        self.assertIn("does not load", flag["reason"])
+        self.configure("")
+        self.assertEqual(self.cycle()["stage"], "checking")
+
     def test_paused_loop_starts_no_batch_after_a_plain_switch(self):
         self.activate()
         self.loop.paused = True

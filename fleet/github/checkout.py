@@ -1,6 +1,7 @@
 """Fast-forwards a project's main checkout to the latest base branch."""
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +49,64 @@ def ensure_commit(root, sha):
     if not git(root, "cat-file", "-e", f"{sha}^{{commit}}")[0]:
         return True
     return not git(root, *PINNED, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "origin", sha)[0]
+
+
+@dataclass(frozen=True)
+class RefMove:
+    old: str
+    new: str
+    at: int
+    message: str
+
+
+@dataclass(frozen=True)
+class Checkout:
+    top: Path
+    common: Path
+    branch: str
+    head: str
+    clean: bool
+    head_log: tuple[RefMove, ...]
+    branch_log: tuple[RefMove, ...]
+
+
+REF_MOVE = re.compile(r"([0-9a-f]{40}) ([0-9a-f]{40}) [^\t]*> (\d+) [+-]\d{4}(?:\t(.*))?")
+
+
+def _ref_log(path, ref):
+    code, where = git(path, "rev-parse", "--path-format=absolute", "--git-path", f"logs/{ref}", git_env={})
+    if code:
+        return ()
+    try:
+        moves = [REF_MOVE.fullmatch(line) for line in Path(where).read_text(encoding="utf-8").splitlines()]
+    except (OSError, UnicodeDecodeError):
+        return ()
+    if not all(moves):
+        return ()
+    return tuple(RefMove(move[1], move[2], int(move[3]), move[4] or "") for move in moves)
+
+
+def common_directory(path):
+    code, common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", git_env={})
+    return None if code else Path(common).resolve()
+
+
+def read_checkout(path):
+    common = common_directory(path)
+    commands = (("rev-parse", "--show-toplevel"),
+                ("symbolic-ref", "--quiet", "HEAD"), ("rev-parse", "--verify", "HEAD"),
+                ("--no-optional-locks", "status", "--porcelain"))
+    replies = [git(path, *command, git_env={}) for command in commands]
+    if common is None or any(code for code, _ in replies):
+        return None
+    top, ref, head, changes = (output for _, output in replies)
+    return Checkout(Path(top).resolve(), common, ref.removeprefix("refs/heads/"), head, not changes,
+                    _ref_log(path, "HEAD"), _ref_log(path, ref))
+
+
+def contains_commit(path, base, commit):
+    code, _ = git(path, "merge-base", "--is-ancestor", commit, base, git_env={})
+    return {0: True, 1: False}.get(code)
 
 
 def _off_branch(path, branch, run):

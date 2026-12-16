@@ -57,6 +57,27 @@ def head_author(sessions, contains):
     return sessions[lacking - 1]["route"]
 
 
+def history_gap(sessions, contains):
+    sessions = list(sessions or ())
+    if not sessions:
+        return "no coder session is recorded"
+    total = len(sessions)
+    if missing := [str(number) for number, entry in enumerate(sessions, 1) if not entry.get("base")]:
+        few = len(missing) == 1
+        return (f"coder session{'' if few else 's'} {', '.join(missing)} of {total} "
+                f"{'has' if few else 'have'} no recorded starting commit")
+    inside = [contains(entry["base"]) for entry in sessions]
+    if None in inside:
+        return f"Git cannot compare the starting commit of coder session {inside.index(None) + 1} of {total}"
+    if inside[0]:
+        return f"coder session 1 of {total} already started from this commit"
+    lacking = inside.index(True) if True in inside else total
+    if False in inside[lacking:]:
+        return (f"coder session {inside.index(False, lacking) + 1} of {total} started without a commit that an "
+                "earlier session already had")
+    return None
+
+
 def coder_sessions(store, issue):
     return [dict(row) for row in store._connection.execute(
         "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY rowid",

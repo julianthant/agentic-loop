@@ -238,7 +238,7 @@ class ReviewHistoryTest(ReviewHistoryCase):
         self.assertIn("coder session 3 of 3 has conflicting starting commits", error)
 
     def test_a_stale_dirty_or_unpushed_head_is_refused(self):
-        self.assertIn("not the clean head", self.inspect(self.second)[2])
+        self.assertIn("not the pushed head", self.inspect(self.second)[2])
         (self.work / "left-over").write_text("draft", encoding="utf-8")
         self.assert_refused("not the clean head")
         (self.work / "left-over").unlink()

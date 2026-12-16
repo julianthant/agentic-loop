@@ -30,12 +30,11 @@ from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession, StoreError, head_author, lease_occupied, open_project, route_models
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
-from fleet.store.authors import legacy_coder_models
+from fleet.store.authors import history_gap, legacy_coder_models
 
 SHA = re.compile(r"[0-9a-f]{40}")
-UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
-              "HEAD is missing, Git cannot compare it, the recorded ancestry disagrees, or coder route history "
-              "is unavailable")
+UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {short}: {gap}. "
+              "Inspect it with fleet review-history inspect {number} {commit}")
 
 
 def add_parser(verbs):
@@ -109,7 +108,8 @@ def review(args, owner):
     attribution = {"legacy_base": legacy_base} if legacy_base else {"author_route": author}
     receipt = author or legacy_base
     if excluded_models is None:
-        return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
+        gap = history_gap(sessions, lambda base: contains(base, commit)) or "coder route history is unavailable"
+        return fail(UNAUTHORED.format(number=number, short=commit[:7], commit=commit, gap=gap))
 
     machine = load_machine()
     store = AccountsStore(config_dir() / "accounts.sqlite3")

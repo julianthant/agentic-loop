@@ -11,6 +11,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
+from fleet.finish.branches import base_head
 from fleet.finish.cleanup import (
     clean_worktrees, task_worktree, unlanded_work, worktree_leftovers, worktree_listing,
 )
@@ -87,6 +88,7 @@ def clean_closed(args, project, orca, listing):
             if claimed(project, path, branch) or (issue := closed_ticket(args.repo, branch)) is None:
                 continue
             with advisor_lock(args.repo, issue):
+                project.base_commit = base_head(project.root, project.base_branch)
                 if reason := removal_block(project, orca, issue, path, branch, find_owner):
                     results.append((f"keep {path}: {reason}", True))
                 else:
@@ -118,7 +120,7 @@ def current_block(project, orca, issue, path, branch):
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     if task_worktree(current, project.repository, project.base_branch) != branch:
         return f"Orca no longer lists it as the {branch} worktree"
-    return unlanded_work(path, branch, project.base_branch)
+    return unlanded_work(path, branch, project.base_branch, project.base_commit)
 
 
 def declared_branches(ticket):
@@ -272,10 +274,11 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                     break
             else:
                 rows = [row for row in ledger if row.issue == issue]
+                project.base_commit = base_head(project.root, project.base_branch)
                 clean = partial(clean_abandoned, project, rows, heads, orcas, set(), act=args.act,
                                 guard=partial(shared_resources, project, find_owner, issue, branches))
                 results.extend(unleased(project, issue, clean))
-        except TrackingError as error:
+        except (GitHubError, TrackingError) as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))
     return results
 

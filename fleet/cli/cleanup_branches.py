@@ -8,8 +8,8 @@ from fleet.cli import cleanup
 from fleet.cli.track import TrackingError
 from fleet.finish import merged
 from fleet.finish.branches import (
-    LOCAL, REMOTE, base_head, branch_heads, bundle_path, checkouts, delete_branch, local_branches, save_bundle,
-    unique_commits,
+    LOCAL, REMOTE, base_head, branch_heads, bundle_path, checkouts, delete_branch, descends, local_branches,
+    save_bundle, unique_commits,
 )
 from fleet.finish.owned import checkout_exists, owned_branch
 from fleet.github.client import GitHubError
@@ -68,7 +68,7 @@ def clean_branch(project, issue, branch, find_owner, *, act):
     if not act:
         if not unique:
             return [*settled, (f"would delete {branch} of #{issue} {count}", False)]
-        path = bundle_path(root, issue, unique)[0].relative_to(root)
+        path = bundle_path(root, base, issue, unique)[0].relative_to(root)
         return [*settled, (f"would bundle {branch} of #{issue} to {path} and delete it {count}", False)]
     path = save_bundle(root, base, issue, branch, unique).relative_to(root) if unique else None
     reason = claim(project, find_owner, issue, branch)
@@ -76,8 +76,14 @@ def clean_branch(project, issue, branch, find_owner, *, act):
         ticket, reason = closed_unleased(project, issue)
     if reason := reason or branch_block(project, ticket, issue, branch, recorded):
         return settled + keep(reason)
+    if not descends(root, base_head(root, project.base_branch), base):
+        raise GitHubError(f"origin/{project.base_branch} was rewound during cleanup")
     delete_branch(root, branch, heads)
-    forget_absent(project, issue, branch, {}, act=True)
+    left = branch_heads(root, branch)
+    forget_absent(project, issue, branch, left, act=True)
+    if left:
+        places = " and ".join("on GitHub" if ref.startswith(REMOTE) else "in the main checkout" for ref in left)
+        return [*settled, (f"keep branch {branch} of #{issue}: it appeared {places} during cleanup", True)]
     done = f"bundled {branch} of #{issue} to {path} and deleted it" if path else f"deleted {branch} of #{issue}"
     return [*settled, (f"{done} {count}", False)]
 

@@ -70,16 +70,31 @@ def unique_commits(root, base, heads):
     return count(*heads.values()), {ref: sha for ref, sha in heads.items() if count(sha)}
 
 
-def verify_bundle(root, path, heads):
+def prerequisites(path):
+    with path.open("rb") as bundle:
+        for line in bundle:
+            if not line.strip():
+                return
+            if line.startswith(b"-"):
+                yield line[1:].split()[0].decode()
+
+
+def descends(root, base, commit):
+    return not cleanup_git(root, "merge-base", "--is-ancestor", commit, base)[0]
+
+
+def verify_bundle(root, path, base, heads):
     checked_git(root, "the bundle does not verify", "bundle", "verify", str(path))
     listed = checked_git(root, "cannot list the bundle heads", "bundle", "list-heads", str(path)).splitlines()
     for ref, sha in heads.items():
         if f"{sha} {ref}" not in listed:
             raise GitHubError(f"the bundle does not list {sha[:10]} as {ref}")
+    if not all(descends(root, base, commit) for commit in prerequisites(path)):
+        raise GitHubError("the bundle needs commits that are not on the current base")
 
 
-def bundle_path(root, issue, heads):
-    """The first free bundle name, or the bundle that already holds these heads."""
+def bundle_path(root, base, issue, heads):
+    """The first free bundle name, or the bundle that restores these heads from the base."""
     folder, number = Path(root) / "roadmap" / "tickets" / str(issue), 1
     if linked(root, folder):
         raise OSError(f"refusing to use {folder}: a link redirects it")
@@ -88,14 +103,14 @@ def bundle_path(root, issue, heads):
         if not os.path.lexists(path):
             return path, False
         try:
-            verify_bundle(root, path, heads)
+            verify_bundle(root, path, base, heads)
             return path, True
         except GitHubError:
             number += 1
 
 
 def save_bundle(root, base, issue, branch, heads):
-    path, saved = bundle_path(root, issue, heads)
+    path, saved = bundle_path(root, base, issue, heads)
     if saved:
         return path
     if REMOTE + branch in heads:
@@ -105,7 +120,7 @@ def save_bundle(root, base, issue, branch, heads):
     partial = path.with_name(f"{path.name}.partial")
     try:
         checked_git(root, "cannot write the bundle", "bundle", "create", str(partial), *heads, f"^{base}")
-        verify_bundle(root, partial, heads)
+        verify_bundle(root, partial, base, heads)
         partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
@@ -114,8 +129,8 @@ def save_bundle(root, base, issue, branch, heads):
 
 def delete_branch(root, branch, heads):
     local, ref = heads.get(LOCAL + branch), LOCAL + branch
-    if local_branches(root, branch).get(branch) != local:
-        raise GitHubError("the local branch moved during cleanup")
+    if branch_heads(root, branch) != heads:
+        raise GitHubError("the branch moved during cleanup")
     if sha := heads.get(REMOTE + branch):
         delete_remote(root, branch, branch, sha)
     if local:

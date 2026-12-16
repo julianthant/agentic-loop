@@ -194,12 +194,12 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.assertIn("keep worktree /runner/finish: host wsl is unavailable", out)
         self.assertFalse([argv for argv in self.orca.calls if "Runner" in argv or "path:/runner/finish" in argv])
 
-    def abandon(self, *, state="closed", head=None):
+    def abandon(self, *, state="closed", head=None, at=None):
         self.tracking = FakeTracking(state=state)
         self.tracking.lease = False
-        self.path = self.enterContext(tempfile.TemporaryDirectory())
-        self.command("init", at=self.path)
-        self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
+        self.path = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "checkout")
+        self.command("worktree", "add", "--detach", self.path, at or self.sha)
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, at or self.sha)])
         with open_project(self.database, accounts={}) as store:
             store.own_worktree(15, "mac", self.path, self.branch, head or self.sha)
 
@@ -281,8 +281,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.command("push", "origin", "main")
         self.command("branch", "-f", self.branch, head)
         self.command("reset", "--hard", self.sha)
-        self.abandon(head=head)
-        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        self.abandon(head=head, at=head)
         code, out, err = self.cleanup()
         self.assertEqual((code, err), (0, ""))
         self.assertIn(f"would remove worktree {self.path}", out)

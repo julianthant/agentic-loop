@@ -2,7 +2,7 @@ import re
 from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
-from fleet.loop.escalation import trusted
+from fleet.loop.escalation import timestamp, trusted
 from fleet.ticket_contract import acceptance_items
 
 EVIDENCE = re.compile(r"\(evidence:\s*([a-z0-9][a-z0-9-]*)\)")
@@ -36,6 +36,26 @@ def evidence_problem(worktree, issue, sha):
         return (f"no evidence posted for {', '.join(missing)}: post one issue comment each, starting "
                 f"'Evidence: <name>' and naming {sha} or a commit with the same tree")
     return None
+
+
+def diagnosis_problem(worktree, issue, sha, base):
+    code, output = git(worktree, "log", "--format=%ct", f"{base}..{sha}")
+    if code or not output.split():
+        raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
+    started = min(int(value) for value in output.split())
+    for row in trusted(issue.get("comments") or []):
+        match = POSTED.match(row["body"].lstrip().lstrip("#").lstrip())
+        if (match and match[1] == "diagnosis" and 0 < timestamp(row.get("created_at")) <= started
+                and any(in_history(worktree, token, base) and in_history(worktree, token, sha)
+                        for token in COMMIT.findall(row["body"]))):
+            return None
+    return ("no diagnosis was recorded before the first commit: the issue needs a trusted comment, posted before the "
+            f"fix, that starts 'Evidence: diagnosis' and names a commit of {base} in this branch's history. "
+            "If the fix came first, use fleet ask")
+
+
+def in_history(worktree, token, head):
+    return git(worktree, "merge-base", "--is-ancestor", token, head)[0] == 0
 
 
 def tree_of(worktree, commit):
@@ -85,7 +105,7 @@ def summary(text, limit=160):
 def mapped(worktree, target, sha):
     if any(usable_link(link) for link in LINK.findall(target)):
         return True
-    return any(git(worktree, "merge-base", "--is-ancestor", token, sha)[0] == 0 for token in COMMIT.findall(target))
+    return any(in_history(worktree, token, sha) for token in COMMIT.findall(target))
 
 
 def usable_link(link):

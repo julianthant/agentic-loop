@@ -14,6 +14,8 @@ from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_se
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.followups import is_investigation
+from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.restart import clear_replacement_decisions, report_replacement, seat_refused
 from fleet.loop.run.seating import seatable
@@ -60,6 +62,8 @@ def run(args, c):
 
 def ticket(c, number, role, dispatch, handoff):
     _, info = find_ticket(c, number)
+    if role == "coder" and is_investigation(info.body):
+        _, info = read_ticket(c.tracking.fresh_issue(c.project.repository, number), c.machine["tiers"])
     lock = replacement_lock(c.project.database, number, role) if role == "coder" else nullcontext()
     with lock:
         return transfer(c, info, number, role, dispatch, handoff)

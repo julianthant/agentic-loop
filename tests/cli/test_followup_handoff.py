@@ -1,20 +1,20 @@
 import unittest
 from unittest.mock import patch
 
-from tests.cli.test_handoff import HandoffTest as Handoff
+from tests.cli import test_handoff
 from tests.loop.run.test_followups import BODY, GRANT, ruling
 
 
 class FollowUpHandoffTest(unittest.TestCase):
-    setUp = Handoff.setUp
-    allow_successor = Handoff.allow_successor
-    orca_at = Handoff.orca_at
-    read_usage = Handoff.read_usage
-    fleet = Handoff.fleet
-    leases = Handoff.leases
-    starts = Handoff.starts
-    handoff = Handoff.handoff
-    coder = Handoff.coder
+    setUp = test_handoff.HandoffTest.setUp
+    allow_successor = test_handoff.HandoffTest.allow_successor
+    orca_at = test_handoff.HandoffTest.orca_at
+    read_usage = test_handoff.HandoffTest.read_usage
+    fleet = test_handoff.HandoffTest.fleet
+    leases = test_handoff.HandoffTest.leases
+    starts = test_handoff.HandoffTest.starts
+    handoff = test_handoff.HandoffTest.handoff
+    coder = test_handoff.HandoffTest.coder
 
     def test_a_handoff_reads_the_grant_the_issue_list_does_not_carry(self):
         self.allow_successor()

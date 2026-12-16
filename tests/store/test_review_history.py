@@ -1,10 +1,13 @@
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from fleet.store import LeaseSession, StoreError, coder_sessions, open_project, record_session_base
 from fleet.store.accounts import AccountsStore
 from fleet.store.authors import history_gap
+from fleet.store.database import connect
 from fleet.store.review_history import Proof, recover_bases
 from tests.cli.test_review_history import ReviewHistoryCase
 
@@ -198,6 +201,35 @@ class RecoveryProvenanceTest(ReviewHistoryCase):
         for undo in restore:
             undo()
         self.assertEqual(self.proof(), proof)
+
+    def test_a_fresh_process_cannot_restore_a_lost_start_before_judging_it(self):
+        def saved(statement):
+            with closing(connect(self.database, read_only=True)) as connection:
+                return connection.execute(statement).fetchall()
+
+        lost = "SELECT * FROM outcome_sessions WHERE dispatch = 'ctx_three'"
+        proof = self.proof()
+        self.project_sql("DELETE FROM outcome_sessions WHERE dispatch = 'ctx_three'")
+
+        with patch.dict("fleet.store._initialized", clear=True):
+            code, _, error = self.repair(proof)
+
+        self.assertEqual(code, 1)
+        self.assertIn("coder session 3 of 3 has conflicting start records", error)
+        self.assertEqual(saved(lost), [])
+        self.assertEqual(saved("SELECT * FROM base_recoveries"), [])
+        self.assertEqual(saved("SELECT base FROM coder_sessions ORDER BY rowid"), [(self.base,), (None,), (self.second,)])
+
+        with patch.dict("fleet.store._initialized", clear=True), open_project(self.database):
+            pass
+        self.assertEqual(len(saved(lost)), 1)
+
+    def test_repair_works_in_a_fresh_process(self):
+        proof = self.proof()
+        with patch.dict("fleet.store._initialized", clear=True):
+            code, _, error = self.repair(proof)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(self.bases(), [self.base, self.first, self.second])
 
 
 if __name__ == "__main__":

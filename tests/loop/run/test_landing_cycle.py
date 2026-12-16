@@ -99,9 +99,10 @@ class LandingCycleCase(BatchRedCase):
         if verb == "ready":
             pull["isDraft"] = False
             return
-        self.assertEqual(args, ("--merge", "--match-head-commit", self.store.landing_batch()["built_head"]))
+        with open_project(self.project.database) as store:
+            batch = store.landing_batch()
+        self.assertEqual(args, ("--merge", "--match-head-commit", batch["built_head"]))
         self.merges.append(number)
-        batch = self.store.landing_batch()
         sha = self.command("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "commit-tree",
                            batch["built_head"] + "^{tree}", "-p", batch["base"], "-p", batch["built_head"],
                            "-m", "Batch merge", path=self.remote)

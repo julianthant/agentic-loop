@@ -320,11 +320,45 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
         self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
 
-    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_a_tracked_change(self):
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_a_staged_file(self):
         self.abandon()
         (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
         self.command("add", "notes.txt", at=self.path)
         self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_an_unstaged_change(self):
+        self.abandon()
+        notes = Path(self.path) / "notes.txt"
+        notes.write_text("draft", encoding="utf-8")
+        self.command("add", "notes.txt", at=self.path)
+        self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost", "commit", "-m", "Notes", at=self.path)
+        notes.write_text("a longer draft", encoding="utf-8")
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_when_a_worktree_status_is_unavailable(self):
+        self.abandon()
+        with patch("fleet.finish.owned.STATUS", ("status", "--no-such-option")):
+            for args in ((), ("--act",)):
+                code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(f"keep worktree {self.path}: cannot read local changes", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        with open_project(self.database) as store:
+            self.assertEqual(len(store.owned(15)), 2)
+
+    def test_closes_the_terminal_and_removes_the_clean_worktree_of_a_closed_ticket(self):
+        self.abandon()
+        with open_project(self.database) as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("would remove terminal pane-one", out)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertLess(self.orca.verbs().index("terminal close"), self.orca.verbs().index("worktree rm"))
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), [])
 
     def test_keeps_every_resource_when_another_open_ticket_names_the_branch(self):
         self.abandon()

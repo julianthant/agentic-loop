@@ -192,6 +192,13 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
                                                "body": f"Outcome: save\nBranch: `{branch}`\n"}}
                     self.assert_kept(f"#16 names {branch} and is open or has a live lease")
 
+    def test_keeps_a_worktree_whose_branch_another_open_ticket_names_after_discovery(self):
+        def claim(path):
+            self.tracking.states[17] = "open"
+            self.tracking.rows = {17: {"title": "dashboard / save: keep edits", "body": "Branch: `task/16`"}}
+
+        self.assert_change_keeps_second_worktree(claim)
+
     def test_removes_a_branch_that_only_another_closed_ticket_names(self):
         self.tracking.states[16] = "closed"
         self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}

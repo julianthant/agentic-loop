@@ -99,6 +99,7 @@ class PublicationGh(FakeGh):
         self.labels = set()
         self.parent_type = "Feature"
         self.parent_state = "OPEN"
+        self.closed = set()
         self.permission = "WRITE"
         self.drift = {}
         self.brief = None
@@ -121,8 +122,10 @@ class PublicationGh(FakeGh):
             data["repository"] = {"viewerPermission": self.permission}
             for key, value in data.items():
                 if key.startswith("r") and value.get("issue"):
-                    value["issue"].update(state=self.parent_state if value["issue"]["id"] == "I9" else "OPEN",
-                                          issueType={"name": self.parent_type})
+                    issue = value["issue"]
+                    state = self.parent_state if issue["id"] == "I9" else "OPEN"
+                    issue.update(state="CLOSED" if issue["id"] in self.closed else state,
+                                 issueType={"name": self.parent_type})
             if self.resumed:
                 title, body = self.brief.split("\n", 1)
                 row = {"state": "OPEN", "title": title[2:], "body": body.strip() + "\n",

@@ -1,5 +1,6 @@
 import json
 import unittest
+from pathlib import Path
 
 from tests.cli.test_ticket import BODY, PublicationGh, TicketInvocation
 
@@ -16,6 +17,27 @@ BUG = "Observed: Empty file\nExpected: One row\nReproduction: Download report 7\
 
 class ManualPublicationTest(TicketInvocation, unittest.TestCase):
     body = BODY
+
+    def test_documented_manual_briefs_publish(self):
+        docs = Path(__file__).parents[2] / "docs"
+        for file, headings, level in (("tickets.md", ("Task", "Standalone", "Feature"), "###"),
+                                      ("ticket-authoring.md", ("Feature", "Task", "Bug"), "##")):
+            text = (docs / file).read_text(encoding="utf-8")
+            for heading in headings:
+                with self.subTest(file=file, heading=heading):
+                    section = text.split(f"{level} {heading}\n", 1)[1]
+                    brief = section.split("```text\n", 1)[1].split("```", 1)[0]
+                    role = "Task" if heading == "Standalone" else heading
+                    code, _, err = self.invoke(brief, PublicationGh(), "--type", role)
+                    self.assertEqual(code, 0, err)
+
+    def test_closed_blocker_stops_publication_before_writes(self):
+        for blocker in ("I3", "I4"):
+            gh = PublicationGh()
+            gh.closed.add(blocker)
+            code, _, err = self.invoke(self.body, gh)
+            self.assertEqual((code, gh.names()), (1, ["Resolve"]), err)
+            self.assertIn("Blocked by must name open issues", err)
 
     def test_feature_and_bug(self):
         for role, brief in (("Feature", FEATURE), ("Bug", self.body + BUG)):
@@ -68,7 +90,11 @@ class ManualPublicationTest(TicketInvocation, unittest.TestCase):
             self.assertNotIn("AddCard", gh.names())
 
     def test_retry_checks_identity_links_and_status_and_replays_without_writes(self):
-        for drift in ({}, {"title": "Other"}, {"body": "Edited"}, {"state": "CLOSED"},
+        card = {"id": "CARD", "project": {"id": "BOARD"}, "isArchived": False, "status": {"name": "Todo"}}
+        partial = [{key: {"nodes": [], "pageInfo": {"hasNextPage": True}}}
+                   for key in ("labels", "blockedBy", "projectItems")]
+        for drift in ({}, *partial, {"projectItems": {"nodes": [card | {"isArchived": True}]}},
+                      {"projectItems": {"nodes": [card, card | {"id": "SECOND"}]}}, {"title": "Other"}, {"body": "Edited"}, {"state": "CLOSED"},
                       {"issueType": {"name": "Bug"}}, {"parent": {"id": "other"}},
                       {"blockedBy": {"nodes": [{"id": "extra"}]}}, {"milestone": {"number": 8}},
                       {"labels": {"nodes": [{"name": "tier:hard"}]}}, {"status": "In Progress"}):

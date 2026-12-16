@@ -126,8 +126,47 @@ class AttentionTest(TestCase):
         self.ask("first")
         self.store.question_delivered("first", "worker")
         self.assertEqual(self.attention()["state"], "answered")
+        self.resume_after_wake()
+        [lease] = self.store.list_leases()
+        self.assertIsNone(lease.wake)
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
         self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
         self.assertEqual(self.attention()["state"], "operator")
+
+    def resume_after_wake(self):
+        [lease] = self.store.list_leases()
+        token = self.store.claim_answer_prompt(lease)
+        self.assertIsNotNone(token)
+        self.store.finish_answer_prompt(token, sent=True)
+        self.assertEqual(self.attention()["delivery"], "sent")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane",
+                                event={"kind": "tool-start", "id": "read", "timeout": 60})
+
+    def test_ruling_stays_answered_while_the_worker_acts_on_it(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+        [lease] = self.store.list_leases()
+        with self.store.question_admission():
+            self.store.queue_ruling(lease, 123)
+        self.resume_after_wake()
+        self.assertEqual(self.attention()["state"], "answered")
+
+    def test_repeated_step_for_the_same_answer_does_not_hide_a_new_question(self):
+        self.card["stage"]["name"] = "Waiting"
+        with patch.object(self.store, "_clock", return_value=100):
+            self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+            self.ask("first", link=True)
+            self.store.hold_answer("first", "worker", "Use the first option")
+        with patch.object(self.store, "_clock", return_value=177):
+            self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+            self.assertEqual(self.tracking.waiting(REPO)[7]["questions"], [])
+            self.assertEqual(self.attention()["delivery"], "saved")
+            self.assertEqual(self.attention()["decisions"], [])
+            self.store.question_delivered("first", "worker")
+            self.assertEqual(self.attention()["state"], "answered")
+            self.ask("second", link=True)
+            self.assertEqual(self.attention()["decisions"], [{"id": "second", "text": "second?"}])
 
     def park(self, reason):
         self.card["stage"]["name"] = "Waiting"

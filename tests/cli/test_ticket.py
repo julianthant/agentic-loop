@@ -165,7 +165,7 @@ class TicketCommandTest(TicketInvocation, unittest.TestCase):
         self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/labels/tier%3Anormal",
                                       "GET repos/team/project/labels/kind%3Abackend", "POST repos/team/project/issues", "AddSubIssue", "AddBlockedBy",
-                                      "AddBlockedBy", "Resolve", "AddCard", "CardField", "CardField", "SetCardField", "Resolve"])
+                                      "AddBlockedBy", "Resolve", "AddCard", "CardField", "SetCardField", "Resolve"])
         created = gh.calls[3][1]
         self.assertEqual(created["labels"], ["tier:normal", "kind:backend"])
         self.assertEqual((created["title"], created["milestone"], created["type"]),
@@ -281,7 +281,7 @@ class TicketCommandTest(TicketInvocation, unittest.TestCase):
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41",
                                       "GET repos/team/project/labels/kind%3Abackend", "GET repos/team/project/labels/tier%3Anormal",
                                       "POST repos/team/project/issues/41/labels", "AddBlockedBy", "Resolve", "AddCard", "CardField",
-                                      "CardField", "SetCardField", "Resolve"])
+                                      "SetCardField", "Resolve"])
         self.assertEqual(gh.calls[5][1], {"issue": "I41", "blocker": "I4"})
 
     def test_a_resumed_link_failure_keeps_the_card_out_of_todo(self):

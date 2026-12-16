@@ -84,7 +84,7 @@ class ManualPublicationTest(TicketInvocation, unittest.TestCase):
     def test_status_change_on_last_card_read_is_preserved(self):
         class Started(PublicationGh):
             def graphql(self, name, variables):
-                if name == "CardField" and self.names().count(name) == 2:
+                if name == "CardField":
                     self.status = "In Progress"
                 return super().graphql(name, variables)
 

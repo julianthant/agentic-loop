@@ -182,7 +182,6 @@ class EarlyRulingsTest(ParkedCase):
 
     def test_a_ruling_in_the_same_second_as_the_reply_prompt_does_not_wake_again_on_a_repark(self):
         self.clock.now = float(int(self.clock.now) + 1)
-        self.park()
         self.ask("msg_1", reply=False)
         self.event("stop")
         self.rule(after=2.2)

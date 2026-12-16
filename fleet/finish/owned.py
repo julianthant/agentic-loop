@@ -183,7 +183,7 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []
     branches = {owned_branch(row) for row in rows} - {None}
-    verified, retired, validated = set(), [], {}
+    verified, retired, validated, deleted = set(), [], {}, set()
     if retained := guard(verified) or retained_work(project, issue, rows, heads, orcas, validated):
         return retained
 
@@ -202,7 +202,9 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
             return None
         orca, expected = orcas[row.host], validated[row]
         if row.kind == "local_branch":
-            return None if local_head(project, orca, row) == expected else "its head moved"
+            if (head := local_head(project, orca, row)) is None:
+                return None if expected is None or (row.host, row.identity) in deleted else "it disappeared"
+            return None if head == expected else "its head moved"
         if expected is None:
             return "it appeared" if checkout_exists(orca, row.identity) else None
         code, head = host_git(project, orca, row.host, "-C", row.identity, "rev-parse", "--verify", "HEAD")
@@ -229,11 +231,11 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
         return name, heads.get(name)
 
     return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"},
-                       confirm=confirm, retired=retired)
+                       confirm=confirm, retired=retired, deleted=deleted)
 
 
 def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None, exact=False,
-                confirm=None, retired=None):
+                confirm=None, retired=None, deleted=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
@@ -265,7 +267,9 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
                 if act:
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
                     check = {"confirm": partial(confirm, row), "strict": True} if confirm else {}
-                    remove_one(project, orcas.get(row.host), target, *proof(row), **check)
+                    removed = remove_one(project, orcas.get(row.host), target, *proof(row), **check)
+                    if removed and deleted is not None:
+                        deleted.add((row.host, row.detail))
                     if retired is None:
                         store.forget_owned(row)
                     elif store.retire_owned(row):
@@ -292,7 +296,7 @@ def remove_one(project, orca, row, branch, sha, confirm=lambda: None, strict=Fal
         guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host,
                       confirm=confirm)
     elif row.kind == "worktree":
-        remove_worktree(orca, project.repository, row, branch, sha, confirm, strict)
+        return remove_worktree(orca, project.repository, row, branch, sha, confirm, strict)
     elif row.kind == "local_branch":
         delete_local(project, orca, row, branch, sha, confirm, strict)
     elif row.kind == "advisor":
@@ -305,22 +309,19 @@ def remove_worktree(orca, repo, row, branch, sha, confirm, strict=False):
     path, recorded_branch = row.identity, row.detail
     try:
         current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
+        if (current.get("isMainWorktree") or (current.get("projectId") or "").casefold() != f"github:{repo}".casefold()
+                or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
+                or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
+            raise OrcaError("worktree no longer matches the owned or finished head")
+        confirm()
+        orca.remove_unlaunched_worktree(path)
     except OrcaError as error:
         if error.code != "selector_not_found":
             raise
         if strict and checkout_exists(orca, path):
             raise OwnershipChanged(f"worktree {path} changed during cleanup: Orca no longer lists it") from error
-        return
-    if (current.get("isMainWorktree") or (current.get("projectId") or "").casefold() != f"github:{repo}".casefold()
-            or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
-            or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
-        raise OrcaError("worktree no longer matches the owned or finished head")
-    confirm()
-    try:
-        orca.remove_unlaunched_worktree(path)
-    except OrcaError as error:
-        if error.code != "selector_not_found":
-            raise
+        return False
+    return True
 
 
 def safe_ref(name, head, initial, merged_branch, merged_head):
@@ -362,6 +363,8 @@ def delete_local(project, orca, row, branch, sha, confirm, strict=False):
 
     head = local_head(project, orca, row)
     if head is None:
+        if strict:
+            confirm()
         return
     if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")

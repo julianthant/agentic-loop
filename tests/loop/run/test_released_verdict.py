@@ -4,6 +4,7 @@ from fleet.cli.release import release_ticket
 from fleet.cli.start import Controls, Refused
 from fleet.loop.run import reviews, rounds
 from fleet.orca import OrcaError
+from fleet.orca.adapter import retry_id
 from fleet.store import LeaseSession, open_project, seats
 
 from .support import REPO, ROUTE
@@ -120,6 +121,37 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
         self.assertNotEqual(self.reviewer().session.dispatch, old.dispatch)
         self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 2))
+
+    def test_release_keeps_a_lost_reviewer_start_until_the_loop_proves_its_exit(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def lost(**launch):
+            start(**launch)
+            raise OrcaError("start_worker failed: reply lost")
+
+        def attempt():
+            with open_project(self.project.database) as store:
+                return store.review_attempt(1)
+
+        with patch.object(orca, "start_worker", side_effect=lost):
+            self.green()
+        [worker] = orca.workers
+        [issued] = orca.starts
+        pending = attempt()
+        self.assertEqual((pending.phase, self.leases()), ("starting", []))
+        with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+            self.release()
+        self.assertEqual((attempt(), worker["state"]), (pending, "ready"))
+        orca.request_receipts[(None, retry_id(issued))] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": worker["dispatchId"], "accountId": worker["account"],
+                        "effects": [{"kind": "terminal", "role": "agent", "id": worker["terminal"]}]},
+        }
+        self.clock.now += 61
+        self.check()
+        self.assertEqual((attempt(), worker["state"]), (None, "stopped"))
+        self.release()
 
     def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}

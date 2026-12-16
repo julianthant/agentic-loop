@@ -31,7 +31,8 @@ def valid_pins(cutover):
     heads, generation = cutover["heads"], cutover["generation"]
     return (isinstance(heads, list) and bool(heads)
             and all(isinstance(pin, (list, tuple)) and len(pin) == 2 and type(pin[0]) is int and commit(pin[1]) for pin in heads)
-            and heads[0][1] == cutover["head"] and (generation is None or type(generation) is int))
+            and len({pin[0] for pin in heads}) == len(heads) and heads[0][1] == cutover["head"]
+            and (generation is None or type(generation) is int))
 
 
 def valid(record):
@@ -43,7 +44,7 @@ def valid(record):
     return (record["mode"] == "batch" and phase in ("steady", "draining", "cutover") and text(record.get("base"))
             and settings.get("landing_mode") == "batch"
             and text(settings.get("landing_batch_prefix")) and text(settings.get("landing_batch_workflow"))
-            and (valid_pins(cutover) if cutover is not None else phase != "cutover"))
+            and (phase != "cutover" if cutover is None else phase != "steady" and valid_pins(cutover)))
 
 
 def complete(repo, saved):

@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from fleet.finish import merged
@@ -10,7 +11,7 @@ from fleet.github.client import GitHubError
 from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
 from fleet.orca.advisor import ADVISOR_MARKER, remove_checkout
-from fleet.store import open_project
+from fleet.store import StoreError, open_project
 from fleet.store.authors import COMMIT
 
 HOSTLESS = {"pr", "remote_branch", "advisor"}
@@ -142,11 +143,11 @@ def retained_work(project, issue, rows, heads, orcas):
     return list(retained.values())
 
 
-def ledger_owners(project, issue, branches):
+def ledger_owners(project, issue, branches, validated=None):
     with open_project(project.database) as store:
         rows = [row for row in store.owned() if row.kind != "pr"]
         live = {lease.issue for lease in store.list_leases()}
-    held = {(row.kind, row.host, row.identity) for row in rows if row.issue == issue}
+    held = {(row.kind, row.host, row.identity) for row in validated or rows if row.issue == issue}
     return {row.issue for row in rows if row.issue != issue
             and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}, live
 
@@ -170,7 +171,7 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
         return retained
 
     def contested():
-        owners, live = ledger_owners(project, issue, branches)
+        owners, live = ledger_owners(project, issue, branches, rows)
         return bool(owners - cleared or (owners | {issue}) & live)
 
     with open_project(project.database) as store:
@@ -178,9 +179,18 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
     if changed or contested():
         return [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
 
-    def confirm():
-        if contested():
-            raise OrcaError("another ticket claimed it during cleanup")
+    def confirm(row):
+        reason = "another ticket claimed it during cleanup"
+        try:
+            with open_project(project.database) as store:
+                kept = row in rows and row in store.owned(issue)
+            if kept and not contested():
+                return
+        except StoreError as failure:
+            reason = f"cannot recheck its ownership: {failure}"
+        error = OrcaError(reason)
+        error.refused = True
+        raise error
 
     def published(row):
         name = row.detail if row.kind == "worktree" else row.identity
@@ -218,7 +228,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
             try:
                 if act:
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
-                    remove_one(project, orcas.get(row.host), target, *proof(row), **({"confirm": confirm} if confirm else {}))
+                    remove_one(project, orcas.get(row.host), target, *proof(row), **({"confirm": partial(confirm, row)} if confirm else {}))
                     store.forget_owned(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
@@ -233,7 +243,8 @@ def remove_one(project, orca, row, branch, sha, confirm=lambda: None):
 
     confirm()
     if row.kind == "terminal":
-        guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host)
+        guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host,
+                      confirm=confirm)
     elif row.kind == "worktree":
         remove_worktree(orca, project.repository, row, branch, sha, confirm)
     elif row.kind == "local_branch":

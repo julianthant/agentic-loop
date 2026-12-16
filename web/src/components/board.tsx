@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
 import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, Warnings, Who } from './details.tsx'
+import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, WaitsOn, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
 import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from './ui.tsx'
@@ -22,12 +22,10 @@ function Status({ m, row }: { m: Model; row: Row }) {
 }
 
 function Chain({ m, row }: { m: Model; row: Row }) {
-  const kind = kindOf(row)
-  const waits = kind === 'wait' || kind === 'blk' ? m.waitsText(row) : null
   const blocks = m.blocksText(row)
   return (
     <>
-      {waits && <p className="text-muted-foreground [overflow-wrap:anywhere]">{waits}</p>}
+      <WaitsOn m={m} row={row} />
       {blocks && <p className="[overflow-wrap:anywhere]">{blocks}</p>}
     </>
   )

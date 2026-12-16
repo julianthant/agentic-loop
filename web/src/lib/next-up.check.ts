@@ -29,3 +29,5 @@ assert.deepEqual(crowded.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Sha
 assert.deepEqual(nextUp([T(1, { sub_issues: [ref(2)], type: { name: 'Feature' } })]).waiting, [])
 assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Blocked by other/repo#2')
 assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')
+const settledCard = T(1, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } }, attention: { state: 'answered', decisions: [], blockers: [], delivery: null } })
+assert.equal(nextUp([settledCard]).waiting[0].reason, 'Fleet has not cleared the answered card', 'a settled card waits for Fleet, not for you')

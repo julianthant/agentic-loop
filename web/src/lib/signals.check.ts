@@ -39,11 +39,13 @@ assert.equal(statusOf(marked[2]).signal, 'Uncertain replacement (coder): replace
 assert.equal(statusOf(marked[1]).signal, undefined)
 assert.deepEqual(withSignals([R(1)], null, 'o/p').map((r) => r.signals), [undefined])
 
+const decisions = [{ id: 'msg_1', text: null }, { id: 'msg_2', text: 'May #546 edit model.ts?' }]
 const asking = R(5, {
+  attention: { state: 'operator', decisions, blockers: [], delivery: null },
   card: { status: { name: 'In Progress' }, stage: { name: 'Needs you' }, step: { text: 'Waiting on: operator' } },
   waiting: { questions: [{ id: 'msg_1', text: null }, { id: 'msg_2', text: 'May #546 edit model.ts?' }], question_hold: true },
 })
 assert.equal(statusOf(asking).label, 'Needs you')
 assert.equal(statusOf(asking).step, 'May #546 edit model.ts?')
-assert.equal(statusOf({ ...asking, waiting: { questions: [], question_hold: true } }).step, 'Waiting on: operator')
+assert.equal(statusOf({ ...asking, attention: { ...asking.attention!, decisions: [{ id: 'card', text: 'Waiting on: operator' }] }, waiting: { questions: [], question_hold: true } }).step, 'Waiting on: operator')
 console.log('signals ok')

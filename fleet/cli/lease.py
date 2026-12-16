@@ -59,10 +59,7 @@ def run_hook(_args):
                                                "ORCA_TERMINAL_HANDLE")):
         return 0
     try:
-        payload = json.load(sys.stdin)
-        if isinstance(payload, dict) and "agent_id" in payload:
-            return 0
-        event = lifecycle_event(payload)
+        event = lifecycle_event(json.load(sys.stdin))
         if event is None:
             return 0
         issue, role = _issue_number(os.environ["FLEET_ISSUE"]), _role(os.environ["FLEET_ROLE"])

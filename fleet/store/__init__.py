@@ -112,6 +112,8 @@ def valid_model_id(model):
 def validate_lease_event(event):
     if not isinstance(event, dict):
         raise ValueError("Expected a lifecycle event object")
+    if event == {"kind": "nested-tool"}:
+        return event
     model = event.get("model")
     if model is not None and not valid_model_id(model):
         raise ValueError("Expected a model identifier or null")

@@ -34,7 +34,9 @@ def lifecycle_event(payload):
         return None
     event = _event(payload)
     session = payload.get("session_id")
-    if event is None or "agent_id" in payload or not isinstance(session, str) or not session:
+    if "agent_id" in payload:
+        return {"kind": "nested-tool"} if event and event["kind"] in ("tool-start", "tool-end") else None
+    if event is None or not isinstance(session, str) or not session:
         return event
     event["session_id"] = session
     if "transcript_path" in payload or "model" in payload:
@@ -52,7 +54,6 @@ def lifecycle_event(payload):
 
 def completed_tools(lines, session):
     completed = set()
-    # The final fragment may still be in the process of being written.
     for line in reversed(lines[:-1]):
         if b'"tool_result"' not in line:
             continue

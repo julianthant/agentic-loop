@@ -138,11 +138,14 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
         previous = harness.get("turn", {})
         session = event.get("session_id")
         lead = harness.get("model_session_id")
-        if session and lead and session != lead:
-            return
-        if previous.get("tools") and session != previous.get("session_id", lead) and event["kind"].startswith("tool-"):
-            return
         kind, now = event["kind"], self._clock()
+        if kind == "nested-tool" or (session and lead and session != lead):
+            if kind in ("nested-tool", "tool-start", "tool-end"):
+                harness["turn"] = {"tools": {}} | previous | {"phase": "generating", "at": now}
+                self._change(issue, role, "harness = ?, updated_at = ?, prompted_at = NULL", (json.dumps(harness), now))
+            return
+        if previous.get("tools") and session != previous.get("session_id", lead) and kind.startswith("tool-"):
+            return
         ended = harness.get("ended_tools", [])
         turn, recent = next_turn(previous, event, now, ended)
         if recent != ended:

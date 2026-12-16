@@ -92,7 +92,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
         *session_lines(),
     ])
     started, _ = launch_with_base(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
-                                  brief=brief, title=f"#{number} coder", request=key, prepare=lambda: None,
+                                  brief=brief, title=f"#{number} coder", request=key,
                                   environment=lease_environment(repo, number, "coder", args.db))
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))

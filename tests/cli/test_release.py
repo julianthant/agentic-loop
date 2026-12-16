@@ -58,7 +58,7 @@ class ReleaseTest(ControlsCase):
                     if coding:
                         store.open_round_lease(store.ticket_round(REPO, 7),
                                                replace(coder.session, dispatch="retry", terminal="retry-pane"),
-                                               managed=False, base=None)
+                                               managed=False, base="a" * 40)
                 def handoff_during_release(*_args):
                     with open_project(self.database) as store, self.assertRaisesRegex(RoundConflict, "being released"):
                         store.complete_round(REPO, 7, dispatch="retry", terminal="retry-pane",

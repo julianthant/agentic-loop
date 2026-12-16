@@ -9,6 +9,7 @@ from . import events, submissions
 from .activity import next_turn
 from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
+from .authors import record_session_base
 from .columns import known
 from .conflicts import ConflictRounds
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
@@ -90,7 +91,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
             events.write(self._connection, self._clock(), issue, role, session, log)
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False,
-                   log=None, same_model_fallback=False):
+                   log=None, same_model_fallback=False, base=None):
         self._validate_account(session)
         now = self._clock()
         with self._transaction():
@@ -109,6 +110,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
             if role == "coder":
                 self.clear_blocked_handoff(repository, issue)
+                if base is not None and not record_session_base(self, issue, session.dispatch, base):
+                    raise SessionMismatch("could not record the coder's starting commit")
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._write_event(issue, role, session, log)

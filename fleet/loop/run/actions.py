@@ -26,7 +26,7 @@ from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as cl
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
-from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
+from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
 from fleet.store.authors import COMMIT
 from fleet.store.events import by_hand
@@ -182,12 +182,16 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 raise
         if record.get("prepare_base"):
             base = prepare() if prepare else None
+            if not COMMIT.fullmatch(base or ""):
+                error = OrcaError(f"cannot verify destination HEAD on {seat.host}; check the checkout and retry")
+                error.refused = True
+                raise error
             if workspace and workspace.created:
                 record = record | {"created_worktree": workspace.created}
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
-        elif restart and prepare and not COMMIT.fullmatch(base or ""):
-            raise OrcaError("reserved replacement has no verified destination HEAD; cannot replay")
+        elif prepare and not COMMIT.fullmatch(base or ""):
+            raise OrcaError("reserved launch has no verified destination HEAD; cannot replay")
         fresh = prior is None
         prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
         check_launch(safe_to_retire=bool(record.get("prepare_base")))
@@ -265,16 +269,12 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         brief = describe(remote_worktree=path if remote else None)
 
     def prepare():
-        if action.kind != "restart":
-            return worktree_head(orca, workspace.path if workspace else path)
-        fenced()
+        if action.kind == "restart":
+            fenced()
         try:
-            if orca.worktree_branch(path) != info.branch:
+            if action.kind == "restart" and orca.worktree_branch(path) != info.branch:
                 raise OrcaError(f"cannot verify destination HEAD on {info.branch} after stopping the coder")
-            head = worktree_head(orca, path)
-            if not COMMIT.fullmatch(head or ""):
-                raise OrcaError(f"cannot verify destination HEAD on {seat.host} for {info.branch}; retry restart")
-            return head
+            return worktree_head(orca, workspace.path if workspace else path)
         except (OSError, OrcaError, GitTimeout) as error:
             if isinstance(error, OrcaError):
                 error.refused = True
@@ -342,15 +342,13 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
+                             session=session, base=base, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
                              log=by_hand("started", f"forced over a {previous.state} round") if forced else log)
         except LeaseExists:
             lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
                            for row in store.list_leases())
         else:
             lost = False
-        if not lost:
-            record_session_base(store, action.issue, session.dispatch, base)
     if lost:
         stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
         raise RuntimeError("another start holds this ticket's lease; its worker was stopped or stays reserved")

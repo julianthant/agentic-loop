@@ -68,6 +68,9 @@ in a [private operator shell](#resource-custody), supply the exact saved `round.
 For example, run `fleet redirect-wait 42 --expected "Waiting on: operator to choose a window" --dependency 57`.
 The receipt is `{"issue": 42, "blocked": "Waiting on: issue:57", "changed": true}`. Repeat after a lost reply.
 `changed: false` means the round already waits on that dependency. Fleet rechecks both issues and the link.
+If the linked blocker has already closed as completed, add `--completed`. Fleet then requires one closed link, a completed
+issue with a closure time and, when the round saved a head, the same branch head. It reads GitHub twice, four seconds apart. It refuses an open, reopened or not planned blocker.
+Other open blockers still hold the ticket. If the loop resumed the round before a retry, the retry is refused and changes nothing.
 A changed hold, lease, claim, pending start, release or open question prevents the redirect.
 The next loop check updates the card and retires the old decision. Counters and evidence survive. Any gate still requires proof.
 

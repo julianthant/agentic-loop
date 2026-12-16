@@ -221,10 +221,11 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
             reason = f"cannot recheck {row.kind} {row.identity}: {failure}"
         raise OwnershipChanged(reason)
 
-    def checked(row):
-        return (row.detail if row.kind == "worktree" else row.identity), validated.get(row)
+    def published(row):
+        name = row.detail if row.kind == "worktree" else row.identity
+        return name, heads.get(name)
 
-    return remove_rows(project, issue, checked, orcas, down, act=act, keep={"remote_branch", "pr"}, exact=True,
+    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"},
                        confirm=confirm, retired=retired)
 
 

@@ -20,6 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_re
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info
+from fleet.loop.run.log import UNVERIFIED_HEAD
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
                                     off_loop_host, read_claim as read_claim, request_key, saved_seat as saved_seat)
@@ -183,7 +184,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         if record.get("prepare_base"):
             base = prepare() if prepare else None
             if not COMMIT.fullmatch(base or ""):
-                error = OrcaError(f"cannot verify destination HEAD on {seat.host}; check the checkout and retry")
+                error = OrcaError(UNVERIFIED_HEAD)
                 error.refused = True
                 raise error
             if workspace and workspace.created:
@@ -276,10 +277,10 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                 raise OrcaError(f"cannot verify destination HEAD on {info.branch} after stopping the coder")
             return worktree_head(orca, workspace.path if workspace else path)
         except (OSError, OrcaError, GitTimeout) as error:
-            if isinstance(error, OrcaError):
+            if action.kind == "restart" and isinstance(error, OrcaError):
                 error.refused = True
                 raise
-            refusal = OrcaError(f"destination HEAD lookup failed: {error}")
+            refusal = OrcaError(UNVERIFIED_HEAD)
             refusal.refused = True
             raise refusal from error
 

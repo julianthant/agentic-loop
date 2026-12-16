@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { activeView, boardStatus } from './active.ts'
-import type { Ref, Row } from './model.ts'
+import type { Attention, Ref, Row } from './model.ts'
 
 const REPO = 'o/p'
 const A = { number: 1, title: 'A' }
@@ -10,6 +10,8 @@ const R = (number: number, status: string | null, o: Partial<Row> = {}): Row => 
   number, title: `t${number}`, state: 'open', milestone: A, parent: null, sub_issues: [], type: { name: 'Task' },
   card: status ? { status: { name: status } } : null, leases: [], blocked_by: [], labels: [], ...o,
 })
+const attention = (state: Attention['state'], o: Partial<Attention> = {}) => ({ attention: { state, decisions: [], blockers: [], delivery: null, ...o } })
+const decides = (...decisions: Attention['decisions']) => attention('operator', { decisions })
 const label = (...names: string[]) => names.map((name) => ({ name }))
 
 const rows: Row[] = [
@@ -19,10 +21,10 @@ const rows: Row[] = [
   R(13, 'Todo'),
   R(14, 'Blocked', { blocked_by: [ref(13), ref(5, 'CLOSED')] }),
   R(15, 'Waiting', { labels: label('wait:ci'), card: { status: { name: 'Waiting' }, step: { text: 'Waiting on: ci' } } }),
-  R(16, 'Waiting', { labels: label('wait:operator'), card: { status: { name: 'Waiting' }, step: { text: 'Waiting on: operator' } } }),
+  R(16, 'Waiting', { ...decides({ id: 'wait:Waiting on: operator', text: 'Waiting on: operator' }), labels: label('wait:operator'), card: { status: { name: 'Waiting' }, step: { text: 'Waiting on: operator' } } }),
   R(17, 'Held', { labels: label('held') }),
   R(18, 'Done', { state: 'closed' }),
-  R(19, 'Todo', { waiting: { questions: [{ id: 'q1', text: 'Pick the schema' }], question_hold: true } }),
+  R(19, 'Todo', { ...decides({ id: 'q1', text: 'Pick the schema' }), waiting: { questions: [{ id: 'q1', text: 'Pick the schema' }], question_hold: true } }),
   R(20, 'Todo', { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } }),
   R(21, 'Held', { labels: label('later'), card: { status: { name: 'Held' }, stage: { name: 'Needs you' } } }),
   R(22, 'Active', { type: { name: 'Feature' }, sub_issues: [ref(11)] }),
@@ -49,9 +51,38 @@ assert.deepEqual(listed('Todo').map(([n]) => n), [13, 19, 20, 23])
 assert.ok(listed('Todo').every(([, reason]) => typeof reason === 'string' && reason.length > 0), 'a Todo ticket says why it is or is not next')
 
 assert.deepEqual(view.needsYou.map((e) => [e.row.number, e.reason]), [[16, 'Waiting on: operator'], [19, 'Pick the schema']],
-  'Needs you lists only wait:operator tickets and open decisions')
+  'Needs action lists only the decisions tracking confirms')
 assert.deepEqual(activeView([R(30, 'Done', { state: 'closed', labels: label('wait:operator') })], REPO).needsYou, [], 'a closed ticket never needs you')
 assert.deepEqual(activeView([R(31, 'Blocked', { blocked_by: [{ number: 4, state: 'OPEN', repository: { nameWithOwner: 'x/y' } }] })], REPO).counts.Blocked[0].reason,
   'Blocked by x/y#4', 'a blocker in another project keeps its project name')
 assert.deepEqual(activeView([], REPO), { groups: [], active: 0, counts: { Todo: [], Blocked: [], Waiting: [], Held: [] }, needsYou: [] })
+
+const needs = (...list: Row[]) => activeView(list, REPO).needsYou
+const operatorCard = { status: { name: 'Waiting' }, stage: { name: 'Needs you' }, step: { text: 'Waiting on: operator' } }
+const old = { labels: label('wait:operator'), card: operatorCard }
+const asks = { waiting: { questions: [{ id: 'm1', text: 'May I edit a.py?' }], question_hold: false } }
+for (const state of ['none', 'answered', 'orchestrator', 'waiting', 'unknown'] as const)
+  assert.deepEqual(needs(R(40, 'Waiting', { ...old, ...attention(state) })), [], `an old operator label and card ask nobody while tracking says ${state}`)
+assert.deepEqual(needs(R(40, 'Active', { ...asks, ...attention('orchestrator') })), [], 'a worker question stays with Fleet')
+
+const gate = { id: 'gate:g', text: 'gate pending: copy proof' }
+const linked = { id: 'm2', text: 'Keep A or B?\n\nRecommendation: keep A. It is stored.' }
+const [both, ...rest] = needs(R(41, 'Blocked', { blocked_by: [ref(13)], ...attention('operator', { decisions: [linked, gate, linked], blockers: [{ repository: REPO, number: 13 }] }) }))
+assert.equal(rest.length, 0, 'a ticket has one row, so it offers one action')
+assert.deepEqual(both.decisions!.map((d) => [d.id, d.lead, d.recommendation]), [['m2', 'Keep A or B?', 'keep A. It is stored.'], ['gate:g', 'gate pending: copy proof', null]],
+  'one decision shows once and an independent gate stays, even on a blocked ticket')
+assert.equal(needs(R(42, 'Active', attention('stale', { decisions: [gate] }))).length, 1, 'a stale read keeps the last known decision')
+
+const first = R(43, 'Waiting', { ...old, ...decides({ id: 'm3', text: 'Use A?' }) })
+const answered = { ...first, ...attention('answered', { delivery: 'pending' }) }
+const again = { ...first, ...decides({ id: 'm4', text: 'Use A?' }) }
+assert.deepEqual([first, first, answered, again].map((row) => needs(row).flatMap((e) => e.decisions!.map((d) => d.id))), [['m3'], ['m3'], [], ['m4']],
+  'a refresh repeats nothing, an answer clears the row and a new question returns it')
+
+const waitingReason = (o: Partial<Row>) => activeView([R(44, 'Waiting', { ...old, ...o })], REPO).counts.Waiting[0].reason
+assert.equal(waitingReason(attention('waiting', { blockers: [{ repository: REPO, number: 13 }] })), 'Waiting for #13')
+assert.equal(waitingReason(attention('answered')), 'Answered')
+assert.equal(waitingReason({ ...asks, ...attention('orchestrator') }), 'Worker question')
+assert.equal(activeView([R(45, 'Blocked', attention('waiting', { blockers: [{ repository: 'x/y', number: 4 }] }))], REPO).counts.Blocked[0].reason, 'Blocked by x/y#4',
+  'a recorded dependency names the blocker without a GitHub link')
 console.log('active ok')

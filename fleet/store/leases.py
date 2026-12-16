@@ -23,12 +23,10 @@ CREATE_LEASES = """CREATE TABLE leases (
     stage TEXT NOT NULL, "commit" TEXT,
     dispatch TEXT NOT NULL CHECK (length(dispatch) > 0),
     terminal TEXT NOT NULL CHECK (length(terminal) > 0),
-    host TEXT NOT NULL,
-    account TEXT NOT NULL,
+    host TEXT NOT NULL, account TEXT NOT NULL,
     route TEXT NOT NULL, tier TEXT NOT NULL,
     restarts INTEGER NOT NULL DEFAULT 0,
-    started_at REAL NOT NULL, updated_at REAL NOT NULL,
-    prompted_at REAL,
+    started_at REAL NOT NULL, updated_at REAL NOT NULL, prompted_at REAL,
     PRIMARY KEY (issue, role)
 )
 """
@@ -192,7 +190,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks)).rowcount
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None,
-                        same_model_fallback=False):
+                        same_model_fallback=False, base=None):
         self._validate_account(session)
         kind = log if log is None or isinstance(log, str) else log[0]
         with self._transaction(immediate=True):
@@ -217,6 +215,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 "harness = NULL, same_model_fallback = ?, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
                 "WHERE issue = ? AND role = ?",
                 (*astuple(session), same_model_fallback, session.tier, self._clock(), issue, role))
+            if role == "coder" and base is not None and not record_session_base(self, issue, session.dispatch, base):
+                raise SessionMismatch("could not record the successor coder's starting commit")
             if previously is not None and current.dispatch == session.dispatch and kind == "rerouted":
                 _, reason = events.checked(log)
                 route = session.route if current.route != session.route else None

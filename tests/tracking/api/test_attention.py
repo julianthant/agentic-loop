@@ -333,6 +333,7 @@ class AttentionTest(TestCase):
         self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
 
     def defer(self, label="held", *, hold=True):
+        self.poller.cached_comments = lambda repository, number: []
         self.row["labels"] = [{"name": label}]
         self.card.update(status={"name": "Held"}, step={"text": "Waiting on: operator (deferred sign-off)"})
         self.store.delete_lease(7, "coder")

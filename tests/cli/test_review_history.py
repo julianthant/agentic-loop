@@ -106,6 +106,20 @@ class ReviewHistoryCase(ControlsCase):
             self.assertNotIn(private, error)
         self.assertEqual(self.bases(), [self.base, None, self.second])
 
+    def rewrite(self, name, change):
+        code, where = git(self.work, "rev-parse", "--path-format=absolute", "--git-path", f"logs/{name}")
+        self.assertEqual(code, 0)
+        log = Path(where)
+        saved = log.read_text(encoding="utf-8")
+        log.write_text("".join(change(saved.splitlines(keepends=True))), encoding="utf-8")
+        return lambda: log.write_text(saved, encoding="utf-8")
+
+    def assert_repair_refused(self, proof, reason):
+        self.assertIn(reason, self.repair(proof)[2])
+        with open_project(self.database) as store:
+            self.assertEqual(store._connection.execute("SELECT count(*) FROM base_recoveries").fetchone()[0], 0)
+        self.assertEqual(self.bases(), [self.base, None, self.second])
+
 
 class ReviewHistoryTest(ReviewHistoryCase):
     def test_inspection_proves_the_missing_start_and_writes_nothing(self):
@@ -229,12 +243,6 @@ class ReviewHistoryTest(ReviewHistoryCase):
         self.assertIn("changed since the inspection", self.repair(proof)[2])
         self.assertEqual(self.bases(), [self.base, None, self.second])
 
-    def assert_repair_refused(self, proof, reason):
-        self.assertIn(reason, self.repair(proof)[2])
-        with open_project(self.database) as store:
-            self.assertEqual(store._connection.execute("SELECT count(*) FROM base_recoveries").fetchone()[0], 0)
-        self.assertEqual(self.bases(), [self.base, None, self.second])
-
     def test_a_head_made_outside_its_authors_run_is_refused(self):
         proof = self.proof()
         for exited, reason in ((550, "the branch moved while no recorded session was running"),
@@ -316,14 +324,6 @@ class ReviewHistoryTest(ReviewHistoryCase):
         code, _, error = self.inspect()
         self.assertEqual(code, 1)
         self.assertIn("coder session 1 of 3 has no earlier known start", error)
-
-    def rewrite(self, name, change):
-        code, where = git(self.work, "rev-parse", "--path-format=absolute", "--git-path", f"logs/{name}")
-        self.assertEqual(code, 0)
-        log = Path(where)
-        saved = log.read_text(encoding="utf-8")
-        log.write_text("".join(change(saved.splitlines(keepends=True))), encoding="utf-8")
-        return lambda: log.write_text(saved, encoding="utf-8")
 
     def test_refuses_missing_discontinuous_or_conflicting_worktree_history(self):
         branch = "refs/heads/task/a"

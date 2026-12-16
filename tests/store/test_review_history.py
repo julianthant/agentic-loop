@@ -6,6 +6,7 @@ from fleet.store import LeaseSession, StoreError, coder_sessions, open_project, 
 from fleet.store.accounts import AccountsStore
 from fleet.store.authors import history_gap
 from fleet.store.review_history import Proof, recover_bases
+from tests.cli.test_review_history import ReviewHistoryCase
 
 REPO = "example/project"
 FIRST = LeaseSession("ctx_first", "first-pane", "mac", "", "codex/sol/medium", "normal")
@@ -69,6 +70,55 @@ class RecoverBasesTest(unittest.TestCase):
         with self.assertRaisesRegex(StoreError, "changed since the inspection"):
             self.recover(lambda history: Proof("other", {NEXT.dispatch: B, LAST.dispatch: B}, {}))
         self.assertEqual(self.bases(), [A, None, None])
+
+
+class RecoveryProvenanceTest(ReviewHistoryCase):
+    BRANCH = "refs/heads/task/a"
+
+    def retime(self, name, before, after):
+        return self.rewrite(name, lambda lines: [line.replace(f"> {self.origin + before} ", f"> {self.origin + after} ")
+                                                 for line in lines])
+
+    def test_a_head_made_before_its_author_had_started_is_refused(self):
+        proof = self.proof()
+        for at in (505, 510):
+            with self.subTest(at=at):
+                restore = [self.retime(name, 600, at) for name in ("HEAD", self.BRANCH)]
+                self.assert_refused("cannot be placed inside one session's run")
+                self.assert_repair_refused(proof, "cannot be placed inside one session's run")
+                for undo in restore:
+                    undo()
+        self.assertEqual(self.proof(), proof)
+
+    def test_a_session_that_ended_before_it_started_is_refused(self):
+        self.accounts_sql("UPDATE worker_exits SET exited_at = ? WHERE dispatch = 'ctx_three'", self.origin + 505.0)
+        self.assert_refused("coder session 3 of 3 ended before it started")
+
+    def test_worktree_and_branch_must_record_the_same_moves(self):
+        proof = self.proof()
+        for name, before, after in ((self.BRANCH, 600, 650), ("HEAD", 600, 650), (self.BRANCH, 200, 210)):
+            with self.subTest(name=name, before=before):
+                restore = self.retime(name, before, after)
+                self.assert_refused("the worktree and branch histories disagree")
+                self.assert_repair_refused(proof, "the worktree and branch histories disagree")
+                restore()
+        self.assertEqual(self.proof(), proof)
+
+    def test_an_unresolved_replacement_terminal_is_refused(self):
+        proof, reason = self.proof(), "a worker's terminal was replaced or is still being watched"
+        watch = "INSERT INTO worker_exits VALUES (?, 7, ?, ?, 'mac', '', ?, ?)"
+        for dispatch, role, terminal, exited in (
+                ("ctx_two", "coder", "pane-replaced", None), ("ctx_two", "coder", "pane-replaced", self.origin + 490.0),
+                ("ctx_unknown", "reviewer", "pane-unknown", None)):
+            with self.subTest(dispatch=dispatch, exited=exited):
+                self.project_sql(watch, dispatch, role, terminal, NEXT.route, exited)
+                self.assert_refused(reason)
+                self.assert_repair_refused(proof, reason)
+                self.project_sql("DELETE FROM worker_exits")
+        self.project_sql(watch, "ctx_two", "coder", "pane-two", NEXT.route, None)
+        self.assertEqual(self.proof(), proof)
+        self.accounts_sql("INSERT INTO worker_exits VALUES ('ctx_two', 'mac', 'pane-replaced', ?)", self.origin + 490.0)
+        self.assert_refused(reason)
 
 
 if __name__ == "__main__":

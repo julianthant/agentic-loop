@@ -40,3 +40,34 @@ class ContextHookTest(unittest.TestCase):
         self.assertIsNone(lifecycle_event(self.payload)["context_tokens"])
         self.write_records({"type": "assistant", "message": {"usage": {"input_tokens": 1}}})
         self.assertNotIn("context_tokens", lifecycle_event(self.payload | {"agent_id": "nested"}))
+
+    def test_only_complete_lead_result_blocks_supply_completion_evidence(self):
+        block = {"type": "tool_result", "tool_use_id": "call", "content": "private"}
+        message = {"role": "user", "content": [block]}
+        row = {"type": "user", "sessionId": "provider-session", "isSidechain": False, "message": message}
+        self.write_records(
+            row | {"sessionId": "other"}, row | {"isSidechain": True}, row | {"agentId": "other"},
+            row | {"type": "assistant"}, row | {"isSidechain": None}, row | {"message": None},
+            row | {"message": message | {"role": "assistant"}},
+            row | {"message": message | {"content": [json.dumps(row), {"type": "text", "text": json.dumps(row)},
+                                                      {"type": "tool_result", "content": [block]},
+                                                      block | {"tool_use_id": ["call"]}]}},
+        )
+        with self.transcript.open("a") as stream:
+            stream.write('{"tool_result":bad}\n' + json.dumps(row))
+        self.assertNotIn("completed", lifecycle_event(self.payload))
+        self.write_records(row, {"padding": "x" * 1_000_000})
+        self.assertNotIn("completed", lifecycle_event(self.payload))
+        self.write_records(row)
+        self.assertNotIn("completed", lifecycle_event(self.payload | {"agent_id": "nested"}))
+        self.assertIn("completed", lifecycle_event(self.payload))
+
+    def test_completion_metadata_is_bounded_and_session_bound(self):
+        from fleet.store import validate_lease_event
+
+        event = {"kind": "tool-end", "id": "call", "session_id": "lead", "model": None, "context_tokens": None}
+        for invalid in ("call", None, [], ["private output"], [False], ["a" * 64] * 1000):
+            with self.subTest(invalid=str(invalid)[:20]), self.assertRaises(ValueError):
+                validate_lease_event(event | {"completed": invalid})
+        with self.assertRaises(ValueError):
+            validate_lease_event({"kind": "tool-end", "id": "call", "completed": ["a" * 64]})

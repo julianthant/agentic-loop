@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.loop.decide.liveness import liveness_action
-from fleet.store import LeaseSession, open_project
+from fleet.store import LeaseSession, SessionMismatch, open_project
+from fleet.tracking.api.leases import apply_lease, lease_arguments
+from fleet.tracking.api.state import Project, Tracking
 
 
 class LeaseCommandTest(unittest.TestCase):
@@ -102,6 +104,55 @@ class LeaseCommandTest(unittest.TestCase):
             lease = hook(name, "later")
             self.assertEqual(lease.harness["turn"]["tools"], {})
             self.assertIsNone(liveness_action(lease, deadline + 240, 600, 900))
+
+    def test_remote_hook_reconciles_only_lead_results_on_the_owned_roadmap_row(self):
+        self.add_leases()
+        repo = "example/project"
+        tracking = Tracking({repo: Project(self.path)}, None)
+        env = self.env | {"FLEET_REPO": repo, "FLEET_ISSUE": "42", "FLEET_ROLE": "coder", "FLEET_DB": "",
+                          "FLEET_API_URL": "https://tracking.example", "FLEET_API_TOKEN": "test-token"}
+        transcript = self.path.with_name("lead.jsonl")
+
+        def hook(call, **extra):
+            payload = {"hook_event_name": "PreToolUse", "session_id": "lead", "tool_use_id": call,
+                       "transcript_path": str(transcript)} | extra
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    patch("fleet.cli.track.urlopen") as send:
+                send.return_value.__enter__.return_value = io.StringIO("{}")
+                self.assertEqual(main(["lease", "hook"]), 0)
+                if not send.called:
+                    return
+                data = send.call_args.args[0].data
+                self.assertNotIn(b"private", data)
+                self.assertNotIn(bytes(str(transcript), "utf-8"), data)
+                body = json.loads(data)
+                action, role = lease_arguments(body)
+                with self.assertRaises(SessionMismatch):
+                    apply_lease(self.store, repo, 42, role, action, body | {"dispatch": "stale"})
+                apply_lease(self.store, repo, 42, role, action, body)
+
+        def tools():
+            return tracking.leases(repo)[0]["harness"]["turn"]["tools"]
+
+        hook("success")
+        hook("failure")
+        hook("parallel")
+        deadlines = tools()
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": "lead", "isSidechain": False,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "is_error": error, "content": "private"}
+                for call, error in [("success", False), ("failure", True), ("private-id", False)]
+            ]},
+        }) + "\n")
+        hook("parallel", agent_id="nested", hook_event_name="PostToolUse")
+        hook("parallel", session_id="other", hook_event_name="PostToolUse")
+        self.assertEqual(tools(), deadlines)
+        hook("parallel")
+        self.assertEqual(tools(), {"parallel": deadlines["parallel"]})
+        hook("success", hook_event_name="PostToolUse")
+        hook("failure")
+        self.assertEqual(tools(), {"parallel": deadlines["parallel"]})
 
     def test_native_claude_timeout_and_tool_failure_events(self):
         self.add_leases()

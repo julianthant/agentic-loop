@@ -1,6 +1,7 @@
+import shutil
 from unittest.mock import patch
 
-from fleet.finish.owned import host_git
+from fleet.finish.owned import host_git, local_head
 from fleet.loop.run import ownership
 from tests.cli.cleanup_support import ClosedCleanupCase
 
@@ -95,3 +96,78 @@ class CleanupFinalEvidenceTest(ClosedCleanupCase):
         self.assertEqual(sum("-d" in call.args for call in git.call_args_list), 1)
         self.assertEqual({row.kind for row in self.owned()}, {"local_branch"})
         self.assertEqual(self.command("rev-parse", self.branch), moved[0])
+
+    def mismatch(self):
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        with self.store() as store:
+            store.own_worktree(15, "mac", str(self.path), self.branch, "c" * 40)
+            store.record_owned(15, "terminal", "mac", "pane-one")
+        return head
+
+    def test_checks_the_recorded_or_published_head_before_any_action(self):
+        self.mismatch()
+        before = self.owned()
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (1, ""))
+            for kind, identity in (("worktree", self.path), ("local_branch", self.branch)):
+                self.assertIn(f"keep {kind} {identity}: its head is neither the recorded nor the published head", out)
+            self.assertNotIn("would remove", out)
+        self.assertEqual(self.owned(), before)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_removes_a_checkout_whose_head_matches_the_published_head(self):
+        self.tracking.heads[self.branch] = self.mismatch()
+        self.command("switch", "--detach", at=self.path)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn(f"removed local_branch {self.branch}", out)
+        self.assertEqual(self.owned(), [])
+
+    def test_stops_when_the_final_worktree_read_loses_or_changes_the_checkout(self):
+        changes = {"unlisted": lambda: self.orca.worktrees.pop(),
+                   "branch": lambda: self.orca.worktrees[1].update(branch="refs/heads/task/dashboard/other"),
+                   "head": lambda: self.orca.worktrees[1].update(head="d" * 40)}
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                self.listed()
+                self.own()
+                with self.closing(change), patch("fleet.finish.owned.host_git", side_effect=host_git) as run:
+                    code, out, err = self.cleanup("--act")
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(f"keep worktree {self.path}: ", out)
+                self.assertIn(f"keep local_branch {self.branch}: ", out)
+                self.assertEqual({row.kind for row in self.owned()}, {"worktree", "local_branch"})
+                self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+                self.assertNotIn("worktree rm", self.orca.verbs())
+                self.assertTrue(self.path.is_dir())
+
+    def test_stops_when_the_final_branch_read_changes_with_another_deletion_pending(self):
+        other = "task/dashboard/second"
+        self.command("branch", other, self.branch)
+        head = self.command("rev-parse", self.branch)
+        with self.store() as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            store.record_owned(15, "local_branch", "mac", self.branch, head=head)
+            store.record_owned(15, "local_branch", "mac", other, head=head)
+        reads = []
+
+        def read(project, orca, row):
+            if row.identity == self.branch and "closed" in reads:
+                reads.append(row.identity)
+                if reads.count(self.branch) == 2:
+                    return "d" * 40
+            return local_head(project, orca, row)
+
+        with (self.closing(lambda: reads.append("closed")),
+              patch("fleet.finish.owned.local_head", side_effect=read),
+              patch("fleet.finish.owned.host_git", side_effect=host_git) as run):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep local_branch {other}: ", out)
+        self.assertEqual(sorted(row.identity for row in self.owned()), sorted([self.branch, other]))
+        self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+        self.assertEqual(self.command("rev-parse", other), head)

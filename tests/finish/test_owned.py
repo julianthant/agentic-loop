@@ -75,6 +75,18 @@ class RemovalTest(TestCase):
             self.assertEqual(command.call_count, 1)
             self.assertEqual(len(store.owned(1)), 1)
 
+    def test_merged_cleanup_never_retries_a_refused_branch_deletion(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "project.sqlite3"
+        project = SimpleNamespace(database=database, base_branch="main")
+        with open_project(database) as store:
+            store.record_owned(1, "local_branch", "mac", "task/a", head="a" * 40)
+        with patch("fleet.finish.owned.host_git", side_effect=[(0, "a" * 40), (1, "not fully merged")]) as command:
+            results = remove_rows(project, 1, lambda row: ("task/a", "a" * 40), {"mac": object()}, set(), act=True)
+        self.assertEqual(results, [("keep local_branch task/a: local branch cleanup failed: not fully merged", True)])
+        self.assertEqual(command.call_count, 2)
+        with open_project(database) as store:
+            self.assertEqual(len(store.owned(1)), 1)
+
 
 class CheckoutProbeTest(TestCase):
     def test_a_paired_host_reports_whether_the_checkout_exists(self):

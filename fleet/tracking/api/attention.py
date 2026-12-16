@@ -29,6 +29,8 @@ def question_sample(store, leases, decisions, now):
     except AccountsStoreError:
         mail = {}
     by_issue = defaultdict(Questions)
+    for issue in store.answered_parks():
+        by_issue[issue].settled = True
     for owner in store.attention_holds():
         item = by_issue[owner["issue"]]
         item.hold = owner

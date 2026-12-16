@@ -86,6 +86,10 @@ class AnswerPrompts:
                                      (f"question:{question}", sender))
         return updated.rowcount
 
+    def answered_parks(self):
+        return {row[0] for row in self._connection.execute(
+            f"SELECT DISTINCT w.issue FROM answer_wakes w JOIN leases ON {CURRENT}")}
+
     def ruling_ids(self, lease):
         return {json.loads(row[0].removeprefix("ruling:")) for row in self._connection.execute(
             f"""SELECT source FROM answer_wakes w JOIN leases ON {CURRENT}

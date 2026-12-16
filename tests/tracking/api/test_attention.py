@@ -1,8 +1,11 @@
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from unittest import TestCase
+from unittest.mock import patch
 
+from fleet.loop.run.backstop import publish_backstop, round_waits
 from fleet.store import Decision, LeaseSession, open_project
 from fleet.tracking.api import Project, Tracking
 
@@ -115,3 +118,47 @@ class AttentionTest(TestCase):
         self.assertEqual(self.attention()["state"], "answered")
         self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
         self.assertEqual(self.attention()["state"], "operator")
+
+    def park(self, reason):
+        self.card["stage"]["name"] = "Waiting"
+        self.store.complete_round(REPO, 7, dispatch="worker", terminal="pane", branch="task/x", worktree="work",
+                                  blocked=reason)
+
+    def test_only_the_settled_round_and_step_match_the_backstop_receipt(self):
+        self.park("Waiting on: operator")
+        state = self.store.ticket_round(REPO, 7)
+        waits = round_waits([self.row | {"card": self.card}], {7: state}, [])
+        flag = {"issue": 7, "tier": state.tier, "condition": "ci-round", "reason": state.blocked, "at": state.updated_at}
+        publish_backstop(self.tracking.accounts, REPO, [flag], waits=waits)
+        [decision] = self.tracking.decisions.list_decisions()
+        self.tracking.decisions.settle_stranded({decision.message_id: None}, time())
+        self.block()
+        self.assertEqual(self.attention()["state"], "waiting")
+        self.card["step"]["text"] = "Waiting on: operator to choose a new base"
+        self.assertEqual(self.attention()["state"], "operator")
+
+    def test_only_fresh_tracked_dependencies_can_confirm_a_saved_wait(self):
+        self.park("Waiting on: ticket:9")
+        self.row["labels"] = []
+        self.card["step"]["text"] = "Waiting on: ticket:9"
+        self.assertEqual(self.attention()["state"], "unknown")
+        self.sources["issues"]["data"][9] = {"number": 9, "state": "open"}
+        with patch.object(self.poller, "issue", side_effect=AssertionError("unexpected network read")):
+            self.assertEqual(self.attention()["blockers"], [{"repository": REPO, "number": 9}])
+            self.sources["issues"]["data"][9]["state"] = "closed"
+            self.assertEqual(self.attention()["blockers"], [])
+            self.sources["issues"]["data"][9]["state"] = "open"
+            self.sources["issues"]["stale"] = True
+            self.sources["issues"]["restored"] = True
+            self.assertEqual(self.attention()["state"], "unknown")
+
+    def test_stale_links_and_unknown_mail_are_not_confirmation(self):
+        self.block()
+        self.card["stage"]["name"] = "Waiting"
+        self.card["step"]["text"] = "Waiting for #9"
+        self.assertEqual(self.attention()["state"], "waiting")
+        self.detail["blocked_by_stale"] = True
+        self.assertEqual(self.attention()["state"], "unknown")
+        self.detail["blocked_by_stale"] = False
+        self.store.open_question("missing", "worker")
+        self.assertEqual(self.attention()["state"], "unknown")

@@ -269,3 +269,15 @@ class AttentionTest(TestCase):
         self.assertIsNone(self.store.claim_answer_prompt(lease))
         self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
         self.assertEqual(self.attention()["state"], "operator")
+
+    def test_closed_link_still_identifies_the_escalation_when_the_step_is_repeated(self):
+        with patch.object(self.store, "_clock", return_value=100):
+            self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+            self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
+            self.ask("escalation", link=True)
+            self.store.question_delivered("escalation", "worker")
+            self.assertEqual(self.tracking.waiting(REPO)[7]["questions"], [])
+            self.assertEqual(self.attention()["delivery"], "pending")
+        with patch.object(self.store, "_clock", return_value=177):
+            self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
+        self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})

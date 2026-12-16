@@ -227,8 +227,8 @@ class LeaseCommandTest(unittest.TestCase):
         for nested in ({"agent_id": "child"}, {"session_id": "other"}):
             with self.subTest(nested=nested):
                 hook("UserPromptSubmit")
-                hook("PreToolUse", "agent")
-                hook("PostToolUse", "agent")
+                hook("PreToolUse", f"agent-{now}")
+                hook("PostToolUse", f"agent-{now}")
                 hook("Stop")
                 self.store.mark_prompted(42, "coder")
                 for minute in range(24):

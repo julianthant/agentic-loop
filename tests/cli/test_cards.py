@@ -149,6 +149,22 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(self.migrate(tracking)[0], 0)
         self.assertEqual(tracking.cards, [(1, "status", "Waiting")])
 
+    def test_migrate_keeps_a_wait_on_another_pull_request(self):
+        harness = {"turn": {"phase": "generating", "at": time.time(), "tools": {}}}
+        rows = []
+        for number, name in enumerate(("PR #90", "PR #91 before #90 can merge", "pull request #91",
+                                       f"https://github.com/{REPO}/pull/91"), 1):
+            ticket = row(number, "Waiting") | {
+                "labels": [{"name": "wait:evidence"}],
+                "pull_request": {"number": 90, "state": "open", "head": {"sha": "a" * 40}},
+                "leases": [{"role": "reviewer", "stage": "Reviewing", "commit": "a" * 40, "harness": harness}]}
+            ticket["card"]["step"] = {"text": f"Waiting on: review of {name}"}
+            rows.append(ticket)
+        tracking = FakeTracking(rows)
+        self.assertEqual(self.migrate(tracking)[::2], (0, ""))
+        self.assertEqual(tracking.cards, [(1, "status", "Active")])
+        self.assertEqual([{"name": "wait:evidence"} in ticket["labels"] for ticket in rows], [False, True, True, True])
+
     def test_a_second_process_reading_the_same_sample_reports_and_mutates_nothing(self):
         names = ("later", "tier:normal", "kind:backend", "wait:ci")
         ticket = row(1, "Held") | {"labels": [{"name": name} for name in names]}

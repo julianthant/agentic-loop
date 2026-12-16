@@ -96,6 +96,7 @@ class ControlsCase(unittest.TestCase):
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.database.parent.mkdir()
         Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path).register_projects()
+        self.enterContext(patch("fleet.loop.run.actions.git", return_value=(0, "1" * 40)))
         self.orca = ProvableOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))

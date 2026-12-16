@@ -5,6 +5,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+from .authors import record_session_base
+from .lease_rows import SessionMismatch
+
 
 PUBLICATION_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS restart_publications (
@@ -16,6 +19,13 @@ PUBLICATION_SCHEMA = (
        WHEN (OLD.host, OLD.terminal, OLD.dispatch) != (NEW.host, NEW.terminal, NEW.dispatch)
        BEGIN DELETE FROM restart_publications WHERE (host, terminal, dispatch) = (OLD.host, OLD.terminal, OLD.dispatch); END""",
 )
+
+
+def stage_publication(store, lease, session, values, run, base):
+    if lease.role == "coder" and not record_session_base(store, lease.issue, session.dispatch, base):
+        raise SessionMismatch("could not record the replacement coder's starting commit")
+    store._connection.execute("INSERT INTO restart_publications VALUES (?, ?, ?, ?, ?)",
+                              (*session.worker_identity, json.dumps(values), run))
 
 
 def pending_workers(store):

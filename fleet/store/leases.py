@@ -5,7 +5,7 @@ from functools import cached_property
 
 from fleet.config.machine import load_machine
 
-from . import events
+from . import events, submissions
 from .activity import next_turn
 from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
@@ -316,9 +316,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
             )
             if result.rowcount == 1:
                 if publication is not None:
-                    values, run = publication
-                    self._connection.execute("INSERT INTO restart_publications VALUES (?, ?, ?, ?, ?)",
-                                             (*session.worker_identity, json.dumps(values), run))
+                    submissions.stage_publication(self, lease, session, *publication)
                 self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 

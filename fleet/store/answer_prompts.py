@@ -57,6 +57,16 @@ def migrate_wakes(db):
 
 
 class AnswerPrompts:
+    def attention_holds(self):
+        return [dict(row) for row in self._connection.execute("""
+            WITH pending AS (SELECT DISTINCT issue FROM hold_operations)
+            SELECT COALESCE(h.issue, p.issue) AS issue, h.kind, h.op, h.question, c.id IS NOT NULL AS closed,
+                   l.dispatch IS NOT NULL AS current_owner, p.issue IS NOT NULL AS unsettled
+            FROM hold_owners h FULL JOIN pending p USING (issue)
+            LEFT JOIN closed_questions c ON c.id = h.question
+            LEFT JOIN leases l ON l.issue = h.issue AND l.role = h.role AND l.dispatch = h.dispatch
+        """)]
+
     def note_step(self, issue, role, dispatch, terminal, text):
         step = {"id": uuid4().hex, "text": text, "at": self._clock()}
         with self._transaction():
@@ -71,10 +81,16 @@ class AnswerPrompts:
         updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",
                                            (self._clock(), sender))
         if wake:
-            self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
-                SELECT issue, {PARK}, ? FROM leases WHERE {ASKER} AND role = 'coder' AND {IDLE}""",
+            self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source, state, active)
+                SELECT issue, {PARK}, ?, CASE WHEN {IDLE} THEN 'pending' ELSE 'sent' END, {IDLE}
+                FROM leases WHERE {ASKER} AND role = 'coder' AND
+                    ({IDLE} OR (json_extract(harness, '$.turn.phase') = 'generating' AND {PARK} != 'initial'))""",
                                      (f"question:{question}", sender))
         return updated.rowcount
+
+    def answered_parks(self):
+        return {row[0] for row in self._connection.execute(
+            f"SELECT DISTINCT w.issue FROM answer_wakes w JOIN leases ON {CURRENT}")}
 
     def ruling_ids(self, lease):
         return {json.loads(row[0].removeprefix("ruling:")) for row in self._connection.execute(
@@ -113,3 +129,9 @@ class AnswerPrompts:
             else:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 1, claim = NULL
                     WHERE claim = ? AND state = 'claimed'""", (token,))
+
+
+def settled_waits(decisions, since, now):
+    with decisions._connect(write=False) as connection:
+        return {row["settle_key"]: row["wait"] for row in connection.execute(
+            "SELECT settle_key, wait FROM backstop_settlements WHERE settled_at > ? AND settled_at <= ?", (since, now))}

@@ -319,6 +319,78 @@ class EarlyRulingsTest(ParkedCase):
         self.park_idle()
         self.expect_wakes(2)
 
+    def test_two_questions_are_answered_in_either_order_across_a_restart(self):
+        for first, second in (("msg_1", "msg_2"), ("msg_4", "msg_3")):
+            with self.subTest(first=first):
+                before = len(self.wakes())
+                for question in sorted((first, second)):
+                    self.ask(question)
+                self.park_idle(f"Waiting on: operator for {first}")
+                self.rule(f"Ruling: proceed with {first}.")
+                self.expect_wakes(before + 1)
+                self.event("prompt")
+                self.rule(f"Ruling: proceed with {second}.")
+                self.restart_loop()
+                self.park_idle(f"Waiting on: operator for {second}")
+                self.assertEqual(self.listed(), [f"Waiting on: operator for {second} (asked in {second})"])
+                self.expect_wakes(before + 2)
+                self.assertEqual(self.listed(), [])
+                self.rule(f"Ruling: {second} may also merge.")
+                self.expect_wakes(before + 3)
+                self.event("prompt")
+
+    def test_an_unnamed_wait_does_not_fall_back_to_a_question_passed_over(self):
+        self.ask("msg_1")
+        self.ask("msg_2")
+        self.park_idle("Waiting on: operator for msg_2")
+        self.rule("Ruling: proceed with msg_2.")
+        self.expect_wakes(1)
+        self.event("prompt")
+        self.rule()
+        self.park_idle()
+        self.expect_wakes(1)
+        self.assertEqual(self.listed(), ["Waiting on: operator"])
+        self.event("prompt")
+        self.park("Applying the answer to msg_2")
+        self.park_idle("Waiting on: operator for msg_1")
+        self.expect_wakes(2)
+
+    def test_an_unnamed_answer_settles_the_question_of_its_wait(self):
+        self.ask("msg_1")
+        self.park_idle("Waiting on: operator for msg_1")
+        self.rule("Ruling: proceed.")
+        self.expect_wakes(1)
+        self.rule("Ruling: msg_1 is off, stop instead.")
+        self.expect_wakes(2)
+        self.event("prompt")
+        self.rule("Ruling: msg_1 is on again.")
+        self.park_idle()
+        self.restart_loop()
+        self.expect_wakes(2)
+        self.assertEqual(self.listed(), ["Waiting on: operator"])
+
+    def test_an_unnamed_ruling_does_not_settle_a_question_asked_after_it(self):
+        self.park()
+        self.rule("Ruling: proceed.")
+        self.ask("msg_1")
+        self.event("stop")
+        self.expect_wakes(1)
+        self.event("prompt")
+        self.rule()
+        self.park_idle()
+        self.expect_wakes(2)
+
+    def test_a_wait_that_names_an_answered_question_takes_a_fresh_ruling(self):
+        self.ask("msg_1")
+        self.park_idle()
+        self.rule()
+        self.expect_wakes(1)
+        self.event("prompt")
+        self.park_idle("Waiting on: operator for msg_1")
+        self.expect_wakes(1)
+        self.rule("Ruling: msg_1 covers the follow-up too.")
+        self.expect_wakes(2)
+
     def test_a_ruling_that_cites_a_message_answers_a_wait_without_a_question(self):
         self.park_idle()
         self.rule("Ruling: proceed as in msg_9.")

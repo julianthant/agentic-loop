@@ -1,5 +1,6 @@
 import json
 
+from .authors import COMMIT
 from .errors import StoreError
 
 GATE_ROUND = "Gate round: "
@@ -16,12 +17,41 @@ def switched(record):
     return record["mode"] == "batch" or record["phase"] != "steady"
 
 
-def complete(repo, text):
+def text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def commit(value):
+    return isinstance(value, str) and bool(COMMIT.fullmatch(value))
+
+
+def valid_pins(cutover):
+    if not isinstance(cutover, dict) or not {"head", "heads", "generation"} <= cutover.keys():
+        return False
+    heads, generation = cutover["heads"], cutover["generation"]
+    return (isinstance(heads, list) and bool(heads)
+            and all(isinstance(pin, (list, tuple)) and len(pin) == 2 and type(pin[0]) is int and commit(pin[1]) for pin in heads)
+            and heads[0][1] == cutover["head"] and (generation is None or type(generation) is int))
+
+
+def valid(record):
+    settings, phase, cutover = record["settings"], record["phase"], record["cutover"]
+    if type(record["revision"]) is not int or not isinstance(settings, dict):
+        return False
+    if record["mode"] == "serial":
+        return phase in ("steady", "draining") and cutover is None
+    return (record["mode"] == "batch" and phase in ("steady", "draining", "cutover") and text(record.get("base"))
+            and settings.get("landing_mode") == "batch"
+            and text(settings.get("landing_batch_prefix")) and text(settings.get("landing_batch_workflow"))
+            and (valid_pins(cutover) if cutover is not None else phase != "cutover"))
+
+
+def complete(repo, saved):
     try:
-        record = json.loads(text)
+        record = json.loads(saved)
     except ValueError:
         record = None
-    if not isinstance(record, dict) or not SERIAL.keys() <= record.keys() or not isinstance(record["settings"], dict):
+    if not isinstance(record, dict) or not SERIAL.keys() <= record.keys() or not valid(record):
         raise StoreError(f"the saved landing mode of {repo} is corrupt")
     return record
 

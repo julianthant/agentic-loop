@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fleet.cli.force_land import require_operator
 from fleet.cli.lease import _issue_number
+from fleet.cli.loop import check_saved_owners
 from fleet.cli.start import Refused, add_common
 from fleet.loop.run import landing_switch
 from fleet.loop.run.batch_admission import add_pull
@@ -61,6 +62,7 @@ def require_only_lander(controls):
     if not landing_switch.lands_alone(controls.project):
         raise Refused("this checkout must be the only project the running loop lands for its repository, with the repository "
                       "name and base branch it started with. Fix the loop's project roots or fleet.toml, or restart it")
+    check_saved_owners([controls.project])
 
 
 def change_mode(args, controls):

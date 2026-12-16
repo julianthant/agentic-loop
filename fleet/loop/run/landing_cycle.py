@@ -4,7 +4,7 @@ from functools import partial
 from fleet.github.batch import contains_member
 from fleet.github.checkout import ensure_commit
 from fleet.loop.decide.landing_mode import closed_work, may_prepare, mode_problem, paused_work
-from fleet.loop.run import batch_landing, landing, landing_tracking, rounds
+from fleet.loop.run import batch_landing, landing, landing_tracking, metadata, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.metadata import configured
 from fleet.loop.run.settlement import fresh_head
@@ -93,9 +93,9 @@ def may_cut(loop, project, store, mode):
     if mode["phase"] == "draining":
         return False
     if mode["phase"] == "steady":
-        return not loop.paused and configured(project) == mode["settings"]
+        return not loop.paused and metadata.may_cut(replace(project, landing=mode))
     if not mode["cutover"]["generation"]:
-        return configured(project) is not None
+        return metadata.may_cut(replace(project, landing=mode))
     base, head = fresh_head(project.repository, project.base_branch), mode["cutover"]["head"]
     if (ensure_commit(project.root, base) and contains_member(project.root, head, base)
             and configured(project) == mode["settings"]):

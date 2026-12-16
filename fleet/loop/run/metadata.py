@@ -28,6 +28,11 @@ def configured(project):
     return batch_settings(config) if live == (project.repository, project.base_branch) else None
 
 
+def may_cut(project):
+    live, mode = configured(project), project.landing
+    return live is not None and (mode["phase"] == "cutover" or live == mode["settings"])
+
+
 def run_id(row):
     found = re.search(r"/actions/runs/([0-9]+)(?:/|$)", row.get("link") or "")
     return int(found[1]) if found else None

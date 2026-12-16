@@ -60,7 +60,8 @@ def cut(loop, project, store, config):
     if any(held for *_, held in store.landing_slot()):
         return
     base = fresh_head(project.repository, project.base_branch)
-    if members := chosen(project.landing, candidates(loop, project, store, base)):
+    members = chosen(project.landing, candidates(loop, project, store, base))
+    if members and (project.landing is None or metadata.may_cut(project)):
         store.start_batch(project.repository, base, members, uuid4().hex,
                           workflow=config["landing_batch_workflow"], mode=project.landing)
 

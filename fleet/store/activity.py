@@ -1,6 +1,34 @@
+from hashlib import sha256
 from os import environ
 
 HARNESS_FRESH = 3 * 60
+MAX_COMPLETIONS = 128
+
+
+def tool_digest(ident):
+    return sha256(ident.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def next_turn(previous, event, now):
+    kind = event["kind"]
+    tools = {}
+    if kind in ("tool-start", "tool-end"):
+        pending = previous.get("tools", {})
+        tools = pending.copy()
+        if kind == "tool-start":
+            tools.setdefault(event["id"], now + event["timeout"])
+        else:
+            tools.pop(event["id"], None)
+        if event.get("completed"):
+            completed = set(event["completed"])
+            tools = {key: deadline for key, deadline in tools.items() if tool_digest(key) not in completed}
+        if tools == pending:
+            return None
+    turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
+    interrupted = previous.get("interrupted_at")
+    if interrupted is not None and any(deadline <= interrupted for deadline in tools.values()):
+        turn["interrupted_at"] = interrupted
+    return turn
 
 
 def lease_activity(harness, now, generating_cap=None):

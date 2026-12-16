@@ -3,9 +3,11 @@ import os
 import shlex
 import signal
 import subprocess
-from pathlib import Path, PurePath
+from pathlib import PurePath
 
-from .harness import _recent_lines, reported_model
+from fleet.store.activity import MAX_COMPLETIONS, tool_digest
+
+from .harness import reported_model, transcript_lines
 
 DEFAULT_TOOL_TIMEOUT = 120
 MAX_TOOL_TIMEOUT = 24 * 3600
@@ -32,26 +34,52 @@ def lifecycle_event(payload):
         return None
     event = _event(payload)
     session = payload.get("session_id")
-    if (event is not None and "agent_id" not in payload and isinstance(session, str) and session
-            and ("transcript_path" in payload or "model" in payload)):
-        event["model"] = reported_model(payload)
-        event["session_id"] = session
+    if event is None or "agent_id" in payload or not isinstance(session, str) or not session:
+        return event
+    event["session_id"] = session
+    if "transcript_path" in payload or "model" in payload:
+        lines = transcript_lines(payload.get("transcript_path"))
+        event["model"] = reported_model(payload, lines)
         if "transcript_path" in payload:
-            event["context_tokens"] = transcript_context(payload["transcript_path"])
+            event["context_tokens"] = next((n for line in reversed(lines)
+                                            if (n := context_record(line)) is not None), None)
+            if event["kind"] in ("tool-start", "tool-end"):
+                completed = completed_tools(lines, session)
+                if completed:
+                    event["completed"] = completed
     return event
 
 
-def transcript_context(path):
-    if not isinstance(path, str) or not path:
-        return None
-    try:
-        with Path(path).open("rb") as stream:
-            for line in _recent_lines(stream):
-                if (tokens := context_record(line)) is not None:
-                    return tokens
-    except (OSError, ValueError):
-        pass
-    return None
+def completed_tools(lines, session):
+    completed = set()
+    # The final fragment may still be in the process of being written.
+    for line in reversed(lines[:-1]):
+        if b'"tool_result"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (not isinstance(row, dict) or row.get("type") != "user" or row.get("sessionId") != session
+                or row.get("isSidechain") is not False or "agentId" in row or "agent_id" in row):
+            continue
+        message = row.get("message")
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if (not isinstance(block, dict) or block.get("type") != "tool_result"
+                    or not isinstance(block.get("content"), (str, list))
+                    or not isinstance(block.get("is_error", False), bool)):
+                continue
+            ident = block.get("tool_use_id")
+            if isinstance(ident, str) and 0 < len(ident) <= 256 and ident.isascii() and ident.isprintable():
+                completed.add(tool_digest(ident))
+                if len(completed) == MAX_COMPLETIONS:
+                    return sorted(completed)
+    return sorted(completed)
 
 
 def context_record(line):

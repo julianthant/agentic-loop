@@ -153,6 +153,62 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertEqual((attempt(), worker["state"]), (None, "stopped"))
         self.release()
 
+    def test_release_recovers_a_lost_goal_first_start_through_its_original_operation(self):
+        def reused():
+            with open_project(self.project.database) as store:
+                store.own_worktree(1, "mac", str(self.dir / "another"), "task/another")
+
+        self.recover_goal_first_release(reused)
+
+    def test_a_release_saved_without_its_worktree_recovers_from_the_one_the_ticket_owns(self):
+        def forgotten():
+            with open_project(self.project.database) as store, store._transaction(immediate=True):
+                store._connection.execute("UPDATE release_operations SET holds = json_remove(holds, '$.worktree')")
+
+        self.recover_goal_first_release(forgotten)
+
+    def recover_goal_first_release(self, change):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        replies = [OrcaError("lost launch reply", "runtime_timeout"), OrcaError("lost replay reply", "runtime_timeout")]
+
+        def launch(**fields):
+            started = start(**fields) | {"pane": "tab:leaf", "execution_host": "local"}
+            if "reviewer" in fields["title"] and replies:
+                raise replies.pop(0)
+            return started
+
+        def commands(*args, **_):
+            if args[:2] != ("terminal", "close"):
+                raise OrcaError("unavailable")
+            orca.close_terminal(args[3])
+            return {}
+
+        def attempt():
+            with open_project(self.project.database) as store:
+                return store.review_attempt(1)
+
+        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", side_effect=commands):
+            self.green()
+            [worker], [original], pending = orca.workers, self.reviewers(), attempt()
+            self.assertEqual((pending.phase, bool(original["operation"])), ("starting", True))
+            with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+                self.release()
+            change()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual((replies, attempt(), worker["state"]), ([], pending, "ready"))
+            with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+                self.release()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual((attempt(), worker["state"]), (None, "stopped"))
+            self.release()
+        self.assertEqual([(fields["operation"], fields["worktree"]) for fields in self.reviewers()],
+                         [(original["operation"], str(self.worktree))] * 3)
+        self.assertFalse([lease for lease in self.leases() if lease.role == "reviewer"])
+
     def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
         self.green()

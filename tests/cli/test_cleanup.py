@@ -196,6 +196,9 @@ class OwnedCleanupCommandTest(unittest.TestCase):
 
     def abandon(self, *, state="closed", head=None):
         self.tracking = FakeTracking(state=state)
+        self.path = self.enterContext(tempfile.TemporaryDirectory())
+        self.command("init", at=self.path)
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
         with open_project(self.database, accounts={}) as store:
             store.own_worktree(15, "mac", self.path, self.branch, head or self.sha)
 
@@ -298,3 +301,33 @@ class OwnedCleanupCommandTest(unittest.TestCase):
             self.assertNotIn("remove", out)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.command("rev-parse", self.branch), self.sha)
+
+    def assert_all_kept(self, reason):
+        with open_project(self.database) as store:
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            before = store.owned(15)
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (1, ""))
+            self.assertEqual(out, f"{reason}\n")
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), before)
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_an_untracked_file(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_of_a_ticket_whose_worktree_has_a_tracked_change(self):
+        self.abandon()
+        (Path(self.path) / "notes.txt").write_text("draft", encoding="utf-8")
+        self.command("add", "notes.txt", at=self.path)
+        self.assert_all_kept(f"keep worktree {self.path}: it has local changes")
+
+    def test_keeps_every_resource_when_another_open_ticket_names_the_branch(self):
+        self.abandon()
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        self.assert_all_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")

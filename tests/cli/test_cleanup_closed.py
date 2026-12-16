@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet.cli.cleanup import decision_issue
+from fleet.cli.cleanup import TrackingError, decision_issue
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import REPO, FakeOrcaCli, FakeTracking, invoke, pull, worktree
@@ -179,6 +179,27 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
         body = f"Outcome: audit\nBranch: `{self.branch}`\n"
         with patch("fleet.cli.cleanup.decision_issue", return_value=ticket | {"body": body}):
             self.assertEqual(self.cleanup("--act"), (0, f"removed {self.path} and branch {self.branch}\n", ""))
+
+    def test_keeps_a_branch_another_open_or_leased_ticket_names(self):
+        for branch in (self.branch, "task/15"):
+            if branch != self.branch:
+                self.command("branch", "-m", branch, at=self.path)
+                self.listed(branch)
+            for state, leases in (("open", []), ("closed", [{"role": "coder"}])):
+                with self.subTest(branch=branch, state=state):
+                    self.tracking.states[16] = state
+                    self.tracking.rows = {16: {"title": "dashboard / save: keep edits", "leases": leases,
+                                               "body": f"Outcome: save\nBranch: `{branch}`\n"}}
+                    self.assert_kept(f"#16 names {branch} and is open or has a live lease")
+
+    def test_removes_a_branch_that_only_another_closed_ticket_names(self):
+        self.tracking.states[16] = "closed"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        self.assertEqual(self.cleanup("--act"), (0, f"removed {self.path} and branch {self.branch}\n", ""))
+
+    def test_keeps_a_worktree_while_the_open_tickets_cannot_be_read(self):
+        with patch("fleet.cli.cleanup.other_owner", side_effect=TrackingError("issues are not available from tracking yet")):
+            self.assert_kept("issues are not available from tracking yet")
 
     def assert_change_keeps_second_worktree(self, change):
         other = self.path.parent / "other"

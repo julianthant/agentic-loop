@@ -37,6 +37,7 @@ class FakeTracking:
         self.states = {15: state}
         self.titles = {}
         self.fail_lookup = None
+        self.rows = {}
         self.pull = pull or {}
         self.dispatch = dispatch
         self.heads = heads or {}
@@ -71,8 +72,8 @@ class FakeTracking:
             leases.append(self.advisor)
         if route == "leases":
             return reply(leases)
+        query = dict(parse_qsl(urlsplit(request.full_url).query))
         if route == "issue-lookup":
-            query = dict(parse_qsl(urlsplit(request.full_url).query))
             if self.fail_lookup is not None and query.get("prefix") == self.fail_lookup:
                 raise OSError("connection reset")
             if "number" in query:
@@ -80,7 +81,11 @@ class FakeTracking:
                 return reply({"number": number, "state": self.states.get(number, "open")})
             return reply([{"number": number, "title": title, "state": self.states.get(number, "open")}
                           for number, title in self.titles.items() if title.startswith(query["prefix"])])
-        number = int(dict(parse_qsl(urlsplit(request.full_url).query)).get("number", 15))
+        if route == "issues" and "number" not in query:
+            rows = [{"number": number, "state": state, "body": "", "leases": []} | self.rows.get(number, {})
+                    for number, state in self.states.items()]
+            return reply({"data": rows, "stale": False})
+        number = int(query.get("number", 15))
         issue = {"number": number, "state": self.states.get(number, "open"), "pull_request": self.pull, "leases": leases}
         data = {"issues": issue,
                 "pulls": {"40": self.pull} if self.pull.get("head") else {}, "heads": self.heads}[route]

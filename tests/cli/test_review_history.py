@@ -1,9 +1,12 @@
+import io
 import json
+from contextlib import redirect_stderr
 from hashlib import sha256
 from pathlib import Path
 from time import time
 from unittest.mock import patch
 
+from fleet.cli import main
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, coder_sessions, open_project
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
@@ -165,7 +168,7 @@ class ReviewHistoryTest(ReviewHistoryCase):
             "another host": ("UPDATE seat_reservations SET host = 'pc' WHERE dispatch = 'ctx_two'",
                              "ran on another host, worktree or route"),
             "unconfirmed exit": ("DELETE FROM worker_exits WHERE dispatch = 'ctx_one'",
-                                 "an earlier worker has no confirmed exit"),
+                                 "a worker has no confirmed exit"),
             "exit after the next commit": ("UPDATE worker_exits SET exited_at = exited_at + 100 WHERE dispatch = 'ctx_one'",
                                            "the branch moved while coder session 2 of 3 was starting"),
             "uncertain launch": ("UPDATE seat_reservations SET uncertain = 'stop' WHERE dispatch = 'ctx_three'",
@@ -187,7 +190,69 @@ class ReviewHistoryTest(ReviewHistoryCase):
 
     def test_an_unlisted_worker_in_the_gap_needs_its_own_exit(self):
         self.session("extra", OPUS, 250, None, exited=None, listed=False)
-        self.assert_refused("an earlier worker has no confirmed exit")
+        self.assert_refused("a worker has no confirmed exit")
+
+    def test_every_possible_writer_needs_a_confirmed_exit(self):
+        for name, at in (("early", 20), ("middle", 350)):
+            with self.subTest(name):
+                self.session(name, OPUS, at, None, exited=None, listed=False)
+                self.assert_refused("a worker has no confirmed exit")
+                self.accounts_sql("DELETE FROM seat_reservations WHERE dispatch = ?", f"ctx_{name}")
+        self.accounts_sql("DELETE FROM worker_exits WHERE dispatch = 'ctx_three'")
+        self.assert_refused("a worker has no confirmed exit")
+
+    def test_an_unlisted_worker_may_not_overlap_a_commit(self):
+        self.session("middle", OPUS, 350, None, exited=450, listed=False)
+        self.assert_refused("the branch moved while an unrecorded worker was running")
+        self.accounts_sql("UPDATE worker_exits SET exited_at = ? WHERE dispatch = 'ctx_middle'", self.origin + 380.0)
+        self.proof()
+
+    def test_an_earlier_worker_may_not_outlive_a_known_start_across_a_commit(self):
+        self.accounts_sql("UPDATE worker_exits SET exited_at = ? WHERE dispatch = 'ctx_two'", self.origin + 650.0)
+        self.assert_refused("the branch moved while a worker from before coder session 3 of 3 was running")
+
+    def test_a_worker_arriving_after_the_inspection_stops_the_repair(self):
+        proof = self.proof()
+        self.session("late", OPUS, 750, None, exited=None, listed=False)
+        self.assertIn("a worker has no confirmed exit", self.repair(proof)[2])
+        self.assertEqual(self.bases(), [self.base, None, self.second])
+
+    def test_losing_decisive_evidence_invalidates_the_proof(self):
+        start = {"host": "mac", "route": OPUS, "run": "run_fleet"}
+        self.accounts.record_check("worker_start:two", start | {"checked_at": time(), "base": self.first})
+        proof = self.proof()
+        self.accounts.record_check("worker_start:two", start | {"checked_at": time() + 1, "base": None})
+        self.assertIn("changed since the inspection", self.repair(proof)[2])
+        proof = self.proof()
+        self.accounts_sql("UPDATE worker_exits SET exited_at = exited_at + 1 WHERE dispatch = 'ctx_three'")
+        self.assertIn("changed since the inspection", self.repair(proof)[2])
+        self.assertEqual(self.bases(), [self.base, None, self.second])
+
+    def test_a_recreated_branch_does_not_cover_the_first_session(self):
+        def recreated(at):
+            return lambda lines: [f"{'0' * 40} {self.first} Fleet Tests <fleet@localhost> {self.origin + at} +0000\t"
+                                  "branch: Created from HEAD\n", *lines[2:]]
+
+        for at in (250, 310):
+            with self.subTest(at=at):
+                restore = self.rewrite("refs/heads/task/a", recreated(at))
+                self.assert_refused("the branch history does not cover coder session 1 of 3")
+                restore()
+
+    def test_inspection_creates_no_directories(self):
+        self.proof()
+        self.assertFalse((self.root / "roadmap" / "tickets").exists())
+        empty, config = self.root.parent / "empty", self.root.parent / "absent"
+        empty.mkdir()
+        for name in ("fleet.toml", ".gitignore"):
+            (empty / name).write_text((self.root / name).read_text(encoding="utf-8"), encoding="utf-8")
+        for settings in (config, self.config):
+            with self.subTest(settings.name), patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(settings)}), \
+                    redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(["review-history", "inspect", "7", self.head, "--project", str(empty)]), 1)
+                self.assertIn("no saved Fleet records", error.getvalue())
+        self.assertEqual((sorted(path.name for path in empty.iterdir()), config.exists()),
+                         ([".gitignore", "fleet.toml"], False))
 
     def test_another_ticket_in_the_worktree_is_branch_reuse(self):
         self.session("other", OPUS, 20, None, exited=30, issue=8, listed=False)

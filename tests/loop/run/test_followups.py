@@ -79,6 +79,7 @@ class WorkerBriefTest(FollowUpCase):
     def test_an_ambiguous_grant_is_read_only(self):
         for body in (GRANT.replace("#1", "#2"), GRANT.replace("#1", "other/app#1"), GRANT.replace("#1", "this ticket"),
                      GRANT.replace("Outcome: the reader closes its file\n", ""),
+                     GRANT + "\nRuling: withdrawn. Do not edit.", GRANT + "\nOnly after Friday.",
                      GRANT + "\nOwned paths: src/other.py", GRANT + "\nOutcome: something else",
                      GRANT.split("Owned paths:")[0] + "Owned paths: none",
                      GRANT.split("Owned paths:")[0] + "Owned paths: the reader and its tests"):
@@ -88,7 +89,10 @@ class WorkerBriefTest(FollowUpCase):
     def test_a_changed_or_withdrawn_grant_is_read_only(self):
         self.assert_read_only(self.brief(ruling(GRANT, edited="2026-12-10T11:00:00Z")), "edited")
         for later in ("Ruling: withdraw the follow-up for #1.", "Ruling: leave src/reader.py alone.",
-                      "Ruling: leave src/reader.py alone.\nResets: FIX count"):
+                      "Ruling: leave src/reader.py alone.\nResets: FIX count",
+                      "Ruling: stop the fix.\nFollow-up: unchanged",
+                      "Ruling: follow-up for #1 unchanged.\nStop the fix.",
+                      "Ruling: follow-up for #2 unchanged."):
             with self.subTest(later=later):
                 self.assert_read_only(
                     self.brief(ruling(GRANT), ruling(later, "2026-12-10T12:00:00Z", number=2)), "https://github.test/c/2")
@@ -100,12 +104,20 @@ class WorkerBriefTest(FollowUpCase):
     def test_unrelated_rulings_leave_the_grant_in_place(self):
         later = "2026-12-10T12:00:00Z"
         for other in (ruling("Ruling: measure first.", "2026-12-10T09:00:00Z", number=2),
-                      ruling("Ruling: one more round.\nResets: FIX count\nFollow-up: unchanged", later, number=2),
+                      ruling("Ruling: follow-up for #1 unchanged.\nResets: FIX count", later, number=2),
                       ruling(f"Ruling: operator approved {'a' * 40}.", later, number=2),
                       ruling("Ruling: stop the fix.", later, association="NONE", number=2),
                       ruling("The fix looks small.", later, number=2)):
             with self.subTest(body=other["body"]):
                 self.assertIn(PUSH, self.brief(ruling(GRANT), other))
+
+    def test_an_exact_continuation_restores_a_grant_after_another_ruling_but_never_an_invalid_one(self):
+        other = ruling("Ruling: measure on a quiet host.", "2026-12-10T12:00:00Z", number=2)
+        kept = ruling("Ruling: follow-up for #1 unchanged.", "2026-12-10T13:00:00Z", number=3)
+        self.assertIn(PUSH, self.brief(ruling(GRANT), other, kept))
+        self.assert_read_only(self.brief(ruling(GRANT, edited="2026-12-10T11:00:00Z"), kept), "edited")
+        self.assert_read_only(self.brief(ruling(GRANT), other, kept | {"updated_at": "2026-12-10T14:00:00Z"}))
+        self.assert_read_only(self.brief(kept), "no follow-up grant")
 
     def test_a_newer_grant_replaces_the_older_scope(self):
         newer = GRANT.replace("src/reader.py", "src/writer.py")
@@ -141,6 +153,27 @@ class WorkerBriefTest(FollowUpCase):
         for value in ("none (read-only)", "none.", "None until a defect names them."):
             with self.subTest(value=value):
                 self.assertTrue(is_investigation(BODY.replace("Owned paths: none", f"Owned paths: {value}")))
+
+    def stop_when(self, text):
+        return BODY.replace("Post a diagnosis and hand it over with fleet ask. No empty push.", text)
+
+    def test_a_stop_line_that_only_mentions_a_push_is_an_investigation(self):
+        for text in ("Report why the pushed head failed CI.", "Explain why fleet done --pushed refuses the head.",
+                     "Find out which commit is merged.", "The report names the merged head.",
+                     "Post the findings. Do not run fleet done --pushed.", "Post the findings. #15 is merged separately."):
+            with self.subTest(text=text):
+                self.assert_read_only(self.brief(body=self.stop_when(text)))
+
+    def test_an_explicit_handback_is_an_implementation(self):
+        for text in ("Hand the pushed head to Fleet with `fleet done --pushed <sha>` for CI, review and landing.",
+                     "The completed scope is pushed and handed back with `fleet done --pushed <sha>`.",
+                     "Hand the completed fix to Fleet with fleet done --pushed after copy proof.",
+                     "Post the diagnosis, then hand the fix over with fleet done --pushed.",
+                     "the last batch is merged."):
+            with self.subTest(text=text):
+                brief = self.brief(body=self.stop_when(text))
+                self.assertIn(PUSH, brief)
+                self.assertNotIn("read-only investigation", brief)
 
     def test_a_returned_round_without_a_current_grant_gives_no_push_instruction(self):
         state = SimpleNamespace(worktree=str(self.root), source="review", state="fix", head_sha="1" * 40,

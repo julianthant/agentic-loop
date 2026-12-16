@@ -147,25 +147,33 @@ class FollowUpScopeTest(unittest.TestCase):
         self.grant = ruling("Ruling: approved follow-up for #7\nOutcome: a.ts reads once\nOwned paths: src/a.ts, tests/")
         self.evidence = ruling(f"Evidence: diagnosis\nRead at {self.base}.", BEFORE)
 
-    def hand_back(self, files, *comments):
+    def hand_back(self, files, *comments, body=INVESTIGATION):
         sha = commit(self.worktree, files, "change")
         args = SimpleNamespace(repo="team/app", issue=7, pushed=sha)
         with redirect_stderr(io.StringIO()):
             return scope_problem(self.project, self.ticket, self.worktree, args,
-                                 {"body": INVESTIGATION, "comments": list(comments)})
+                                 {"body": body, "comments": list(comments)})
 
     def test_the_approved_fix_is_handed_back(self):
         self.assertIsNone(self.hand_back({"src/a.ts": "A", "tests/a.test.ts": "t"}, self.grant, self.evidence))
 
     def test_a_push_without_a_current_grant_is_refused(self):
         stop = ruling("Ruling: leave src/a.ts alone.", "2026-01-02T00:00:00Z")
+        kept = ruling("Ruling: stop the fix.\nFollow-up: unchanged", "2026-01-02T00:00:00Z")
+        withdrawn = ruling(self.grant["body"] + "\nRuling: withdrawn. Do not edit.")
         for comments in ((), (self.evidence,), (ruling("Ruling: approved, fix src/a.ts."), self.evidence),
-                         (self.grant, self.evidence, stop)):
+                         (self.grant, self.evidence, stop), (self.grant, self.evidence, kept),
+                         (withdrawn, self.evidence)):
             with self.subTest(comments=comments):
                 (self.ticket / "pr-body.md").write_text("Edits `src/a.ts` because of the diagnosis.\n")
                 problem = self.hand_back({"src/a.ts": f"A{len(comments)}{comments}"}, *comments)
                 self.assertIn("read-only investigation", problem)
                 self.assertIn("fleet ask --findings", problem)
+
+    def test_a_stop_line_that_only_mentions_a_push_still_needs_a_grant(self):
+        (self.ticket / "pr-body.md").write_text("Edits `src/a.ts` because of the diagnosis.\n")
+        body = INVESTIGATION.replace("Post a diagnosis and send it with fleet ask.", "Report why the pushed head failed CI.")
+        self.assertIn("read-only investigation", self.hand_back({"src/a.ts": "A"}, body=body))
 
     def test_a_path_beyond_the_grant_is_refused_even_when_named_or_always_allowed(self):
         (self.ticket / "pr-body.md").write_text("Edits `src/b.ts` and AGENTS.md because the import moved.\n")
@@ -189,9 +197,31 @@ class FollowUpScopeTest(unittest.TestCase):
         stale = [(), (ruling(self.evidence["body"], AFTER),), (ruling("Evidence: diagnosis\nI read the code.", BEFORE),),
                  (ruling(f"Evidence: diagnosis\nRead at {unrelated}.", BEFORE),),
                  (ruling(f"Evidence: diagnosis\nRead at {fix}.", BEFORE),),
+                 (self.evidence | {"updated_at": AFTER},),
                  (self.evidence | {"author_association": "NONE"},)]
         for number, comments in enumerate(stale):
             with self.subTest(comments=comments):
                 problem = self.hand_back({"src/a.ts": str(number)}, self.grant, *comments)
                 self.assertIn("no diagnosis was recorded before the first commit", problem)
         self.assertIsNone(self.hand_back({"src/a.ts": "done"}, self.grant, self.evidence))
+
+    def move_base(self, files):
+        run(self.worktree, "checkout", "-q", "development")
+        moved = commit(self.worktree, files, "base moves")
+        run(self.worktree, "push", "-q", "origin", "development")
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        run(self.worktree, "merge", "-q", "--no-edit", "development")
+        return moved
+
+    def test_a_diagnosis_from_before_a_base_change_to_the_granted_files_is_refused(self):
+        moved = self.move_base({"src/a.ts": "rewritten on the base"})
+        problem = self.hand_back({"src/a.ts": "fixed"}, self.grant, self.evidence)
+        self.assertIn("no diagnosis was recorded before the first commit", problem)
+        self.assertIsNone(self.hand_back({"src/a.ts": "fixed again"}, self.grant, self.evidence,
+                                         ruling(f"Evidence: diagnosis\nRead at {moved}.", BEFORE)))
+
+    def test_a_diagnosis_survives_an_unrelated_base_change_and_one_merged_after_the_fix_began(self):
+        self.move_base({"README.md": "unrelated"})
+        self.assertIsNone(self.hand_back({"src/a.ts": "fixed"}, self.grant, self.evidence))
+        self.move_base({"tests/new.test.ts": "added on the base"})
+        self.assertIsNone(self.hand_back({"src/a.ts": "fixed again"}, self.grant, self.evidence))

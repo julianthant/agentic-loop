@@ -1,6 +1,7 @@
 import os
 import shlex
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from time import time
 
@@ -10,11 +11,14 @@ from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
 from fleet.github.checkout import GitTimeout
+from fleet.loop.issue import decision_issue
 from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.followups import carries_authority, is_investigation
+from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.restart import clear_replacement_decisions, held_predecessor, report_replacement, seat_refused
 from fleet.loop.run.seating import seatable
@@ -61,10 +65,20 @@ def run(args, c):
 
 
 def ticket(c, number, role, dispatch, handoff):
-    _, info = find_ticket(c, number)
-    lock = replacement_lock(c.project.database, number, role) if role == "coder" else nullcontext()
-    with lock:
-        return transfer(c, info, number, role, dispatch, handoff)
+    if role != "coder":
+        return transfer(c, find_ticket(c, number)[1], number, role, dispatch, handoff)
+    with replacement_lock(c.project.database, number, role):
+        return transfer(c, current_ticket(c, number), number, role, dispatch, handoff)
+
+
+def current_ticket(c, number):
+    row = decision_issue(c.tracking, c.project.repository, number)
+    current, info = read_ticket(row, c.machine["tiers"])
+    if not current.open:
+        raise Refused(f"#{number} is not an open issue in {c.project.repository}")
+    if is_investigation(info.body) and not isinstance(row.get("comments"), list):
+        raise Refused(f"tracking has no fresh comments for #{number}, so its follow-up grant cannot be read")
+    return info
 
 
 def transfer(c, info, number, role, dispatch, handoff):
@@ -130,7 +144,7 @@ def transfer(c, info, number, role, dispatch, handoff):
         if role != "coder":
             return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
         return launch_with_base(orca, c.accounts, c.machine, seat, **launch, replacement_locked=True,
-                                prepare=prepare)
+                                authority=partial(carries_authority, c.project, info), prepare=prepare)
 
     with (report_replacement(c.accounts, c.project.database, lease, request),
           open_project(c.project.database) as store):

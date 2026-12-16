@@ -131,6 +131,7 @@ def note_brief(accounts, terminal, dispatch, *, sent):
 def recovered_session(loop, project, state, orca, request, issued, saved, found):
     from fleet.loop.run.actions import MANAGED_LEASE_ROUTES
     from fleet.loop.run.briefs import round_brief
+    from fleet.loop.run.followups import outdated_brief
     from fleet.loop.run.conflicts import brief_outstanding, holds_dispatch, receipt_account
     from fleet.loop.run.inputs import TrackingError, read_ticket
 
@@ -157,21 +158,20 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
         return "unresolved", None
     outstanding = brief_outstanding(loop.accounts.check_state(f"worker_brief:{session.terminal}")["result"],
                                     session.dispatch)
-    if not held or outstanding:
-        try:
-            _, info = read_ticket(decision_issue(loop.tracking, project.repository, state.issue), loop.machine["tiers"])
-            brief = saved.get("brief") or round_brief(orca, project, info, state, remote=remote)
+    try:
+        _, info = read_ticket(decision_issue(loop.tracking, project.repository, state.issue), loop.machine["tiers"])
+        outdated = outdated_brief(project, info, saved)
+        if not held or outstanding or outdated:
+            brief = (not outdated and saved.get("brief")) or round_brief(orca, project, info, state, remote=remote)
             note_brief(loop.accounts, session.terminal, session.dispatch, sent=False)
             if not held:
                 values = lease_environment(project.repository, state.issue, "coder", project.database,
-                                           remote_worktree=worktree if remote else None,
-                                           tracking_url=loop.tracking.url if remote else None)
-                run = saved.get("run") if launched(session.dispatch) else None
-                publish_environment(orca, loop.accounts, session, values, run=run)
+                                           remote_worktree=worktree if remote else None, tracking_url=loop.tracking.url if remote else None)
+                publish_environment(orca, loop.accounts, session, values, run=saved.get("run") if launched(session.dispatch) else None)
             orca.send_text(session.terminal, brief)
             note_brief(loop.accounts, session.terminal, session.dispatch, sent=True)
-        except (OrcaError, OSError, ValueError, StoreError, AccountsStoreError, TrackingError):
-            return "unresolved", None
+    except (OrcaError, OSError, ValueError, StoreError, AccountsStoreError, TrackingError):
+        return "unresolved", None
     with open_project(project.database, accounts=loop.machine["accounts"]) as store:
         owned = store.open_round_lease(state, session, base=saved.get("base"),
                                         managed=session.route.startswith(MANAGED_LEASE_ROUTES))

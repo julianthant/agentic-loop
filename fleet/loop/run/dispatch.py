@@ -2,6 +2,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from time import time
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
@@ -98,6 +99,21 @@ def defer_for_custody(work):
         return work()
     except actions.HostQuiet as error:
         return f"waiting: {error}"
+
+
+def count_unproven_pane(accounts, issued):
+    previous = accounts.check_state(f"pane:{issued}")["result"] or {}
+    accounts.record_check(f"pane:{issued}", {"checked_at": time(), "count": previous.get("count", 0) + 1})
+
+
+def check_saved_launch(accounts, request, issued, saved, run, host, authority):
+    if (saved["run"], saved["host"]) != (run, host):
+        raise OrcaError("this worker request belongs to a different Run or host")
+    if authority and saved.get("brief") and not authority(saved["brief"]):
+        if saved.get("prepare_base") is True and note_worker_refusal(accounts, request, issued):
+            raise OrcaError("the follow-up grant changed before this launch was sent; the next check starts with the current brief")
+        count_unproven_pane(accounts, issued)
+        raise OrcaError("the follow-up grant changed after this launch was sent; it stays held and is not replayed")
 
 
 def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire, retry=None):

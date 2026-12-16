@@ -3,8 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fleet.cli.cleanup import decision_issue
 from fleet.github.checkout import git
-from fleet.store import open_project
+from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import REPO, FakeOrcaCli, FakeTracking, invoke, pull, worktree
 from tests.config import write_workflows
 
@@ -60,7 +61,8 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
             self.assertEqual((code, err), (1, ""))
             self.assertIn(f"keep {self.path}: ", out)
             self.assertIn(reason, out)
-        self.assertEqual(set(self.orca.verbs()), {"worktree list"})
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertNotIn("terminal close", self.orca.verbs())
 
     def assert_ignored(self):
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
@@ -68,7 +70,7 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
 
     def test_removes_a_clean_worktree_behind_the_base_and_leaves_its_terminals_to_orca(self):
         self.assertEqual(self.cleanup(), (0, f"would remove {self.path} and branch {self.branch}\n", ""))
-        self.assertEqual(self.orca.verbs(), ["worktree list"])
+        self.assertEqual(self.orca.verbs(), ["worktree list", "worktree show"])
         self.assertEqual(self.cleanup("--act"), (0, f"removed {self.path} and branch {self.branch}\n", ""))
         self.assertEqual(self.orca.calls[-1][1:6],
                          ["worktree", "rm", "--worktree", f"path:{self.path}", "--delete-branch"])
@@ -91,7 +93,7 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
     def test_keeps_a_branch_commit_that_a_detached_head_hides(self):
         self.commit("Unique", at=self.path)
         self.command("checkout", "--detach", "HEAD~1", at=self.path)
-        self.assert_kept("1 commit beyond origin/main")
+        self.assert_kept(f"cannot confirm it is on {self.branch}")
 
     def test_keeps_local_changes(self):
         (self.path / "notes.txt").write_text("draft", encoding="utf-8")
@@ -99,7 +101,7 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
 
     def test_keeps_a_worktree_git_cannot_read(self):
         (self.path / ".git").write_text("gitdir: /missing\n", encoding="utf-8")
-        self.assert_kept("cannot compare")
+        self.assert_kept("cannot confirm it is on")
 
     def test_reports_a_removal_orca_refuses(self):
         self.listed(refuse_rm="a terminal is still running")
@@ -112,9 +114,15 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
         self.tracking.states[15] = "open"
         self.assert_ignored()
 
-    def test_leaves_the_worktree_of_a_ticket_with_a_live_lease(self):
+    def test_keeps_the_worktree_of_a_ticket_with_a_live_lease(self):
         self.tracking.lease = True
-        self.assert_ignored()
+        self.assert_kept("#15 is open or has a live lease")
+
+    def test_keeps_the_worktree_of_a_ticket_with_a_lease_only_in_the_project_store(self):
+        with self.store() as store:
+            coder = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/sol/medium", "normal")
+            store.open_lease(15, "coder", repository=REPO, stage="Coding", session=coder)
+        self.assert_kept("#15 is open or has a live lease")
 
     def test_leaves_a_worktree_whose_title_matches_two_tickets(self):
         self.tracking.states[16] = "open"
@@ -126,12 +134,93 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
         self.tracking.pull = request | {"state": "open", "head": request["head"] | {"ref": self.branch}}
         self.assert_ignored()
 
-    def test_leaves_a_worktree_the_ledger_records_for_an_open_ticket(self):
+    def store(self):
+        (self.root / "roadmap").mkdir(exist_ok=True)
+        return open_project(self.root / "roadmap" / "project.sqlite3", accounts={})
+
+    def test_leaves_a_branch_the_ledger_records_for_an_open_ticket(self):
         self.tracking.states[16] = "open"
-        (self.root / "roadmap").mkdir()
-        with open_project(self.root / "roadmap" / "project.sqlite3", accounts={}) as store:
-            store.own_worktree(16, "mac", str(self.path), self.branch)
+        with self.store() as store:
+            store.own_worktree(16, "mac", "/elsewhere", self.branch)
         self.assert_ignored()
+
+    def test_leaves_a_path_the_ledger_records_on_another_branch_of_an_open_ticket(self):
+        self.tracking.states[16] = "open"
+        with self.store() as store:
+            store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
+        self.assert_ignored()
+
+    def assert_change_keeps_second_worktree(self, change):
+        other = self.path.parent / "other"
+        self.command("worktree", "add", "-b", "task/16", str(other), "main")
+        self.tracking.states[16] = "closed"
+        self.orca.worktrees.append(worktree(str(other), "task/16"))
+        reads = []
+
+        def read(tracking, repo, number):
+            issue = decision_issue(tracking, repo, number)
+            reads.append(number)
+            if number == 16:
+                change(other)
+            return issue
+
+        with patch("fleet.cli.cleanup.decision_issue", side_effect=read):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(reads, [15, 16])
+        self.assertIn(f"removed {self.path} and branch {self.branch}", out)
+        self.assertIn(f"keep {other}: ", out)
+        removed = [argv[4] for argv in self.orca.calls if argv[1:3] == ["worktree", "rm"]]
+        self.assertEqual(removed, [f"path:{self.path}"])
+
+    def test_keeps_a_worktree_that_gains_a_commit_after_discovery(self):
+        self.assert_change_keeps_second_worktree(lambda path: self.commit("Unique", at=path))
+
+    def test_keeps_a_worktree_that_switches_branch_after_discovery(self):
+        self.assert_change_keeps_second_worktree(lambda path: self.command("switch", "-c", "task/17", at=path))
+
+    def test_keeps_a_worktree_orca_lists_on_another_branch_or_project_after_discovery(self):
+        for field, value in (("branch", "refs/heads/task/17"), ("projectId", "github:team/other"),
+                             ("isMainWorktree", True)):
+            with self.subTest(field=field):
+                self.listed()
+
+                def change(tracking, repo, number, field=field, value=value):
+                    issue = decision_issue(tracking, repo, number)
+                    self.orca.worktrees[1][field] = value
+                    return issue
+
+                with patch("fleet.cli.cleanup.decision_issue", side_effect=change):
+                    code, out, _ = self.cleanup("--act")
+                self.assertEqual(code, 1)
+                self.assertIn("Orca no longer lists it", out)
+                self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_a_worktree_the_ledger_records_after_discovery(self):
+        def claim(path):
+            with self.store() as store:
+                store.own_worktree(17, "mac", str(path), "task/17")
+
+        self.assert_change_keeps_second_worktree(claim)
+
+    def test_keeps_a_worktree_whose_ticket_is_leased_after_discovery(self):
+        def lease(path):
+            with self.store() as store:
+                coder = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/sol/medium", "normal")
+                store.open_lease(16, "coder", repository=REPO, stage="Coding", session=coder)
+
+        self.assert_change_keeps_second_worktree(lease)
+
+    def test_keeps_a_worktree_whose_branch_gets_an_open_pull_request_after_discovery(self):
+        def propose(path):
+            request = pull(merged=False)
+            self.tracking.pull = request | {"state": "open", "head": request["head"] | {"ref": "task/16"}}
+
+        self.assert_change_keeps_second_worktree(propose)
+
+    def test_keeps_a_ticket_reopened_since_the_lookup(self):
+        with patch("fleet.cli.cleanup.decision_issue", return_value={"state": "open", "leases": []}):
+            self.assert_kept("#15 is open or has a live lease")
 
     def test_one_failed_ticket_read_keeps_only_its_worktree(self):
         other = self.path.parent / "other"

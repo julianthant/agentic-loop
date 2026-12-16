@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 from fleet.config.machine import WSL_HOST, config_dir, load_machine, orca_target
-from fleet.config.project import ConfigError, load_project
+from fleet.config.project import ConfigError, check_landing_owners, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.binding import bind
@@ -31,14 +31,16 @@ def add_parser(verbs):
 def projects_at(roots, machine):
     local_host = machine["accounts"].get("local_host", "local")
     known_hosts = {local_host, WSL_HOST, *machine["hosts"]}
-    projects = []
+    projects, configs = [], []
     for root in roots:
         root = root.resolve()
         config = load_project(root, known_hosts=known_hosts)
+        configs.append(config)
         hosts = {name: str(root) if name == local_host else host["checkout"]
                  for name, host in config["hosts"].items() if name != WSL_HOST}
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
                                 config["base_branch"], hosts, config.get("work_dir")))
+    check_landing_owners(configs)
     return projects
 
 

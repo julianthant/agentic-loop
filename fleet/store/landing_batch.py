@@ -5,6 +5,7 @@ from contextlib import closing
 from .authors import COMMIT, NOW
 from .database import connect
 from .errors import StoreError
+from .landing_mode import read_mode, undrained
 
 BATCH_SCHEMA = """CREATE TABLE IF NOT EXISTS landing_batches (
     generation INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
@@ -90,7 +91,7 @@ class LandingBatches:
     def batch_pulls(self, repo, generation=None):
         return saved_pulls(self._connection, generation, repo)
 
-    def start_batch(self, repository, base, members, request, workflow=None):
+    def start_batch(self, repository, base, members, request, workflow=None, *, mode=None):
         if (not isinstance(repository, str) or not repository.strip() or not isinstance(request, str)
                 or not request.strip() or not isinstance(base, str) or not COMMIT.fullmatch(base)
                 or not isinstance(members, list) or not members):
@@ -114,6 +115,8 @@ class LandingBatches:
                 if prior[1] == snapshot and active and active["generation"] == prior[0]:
                     return active
                 return None
+            if mode is not None and not self.cut_allowed(repository, mode):
+                return None
             if db.execute("SELECT 1 FROM landing_slot WHERE held = 1").fetchone():
                 return None
             if len({m["head"] for m in members}) != len(members):
@@ -133,6 +136,8 @@ class LandingBatches:
                            [(generation, repository, m["pull"]) for m in added])
             db.execute("INSERT INTO landing_slot(repository, issue, ready_at, held, held_at) "
                        f"VALUES ('', ?, {NOW}, 1, {NOW})", (-generation,))
+            if mode is not None and mode["cutover"]:
+                self.change_landing_mode(mode, repository, idle=False, cutover=mode["cutover"] | {"generation": generation})
             return self.landing_batch()
 
     def update_batch(self, current, **changes):
@@ -296,6 +301,10 @@ def landing_status(path):
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "landing_slot" not in tables:
                 return view
+            if "landing_modes" in tables:
+                for (repo,) in db.execute("SELECT repository FROM landing_modes").fetchall():
+                    view["landing"] = {"repository": repo} | read_mode(db, repo)
+                    view["undrained"] = undrained(db, repo, view["landing"]["mode"])
             if "batch_pulls" in tables:
                 queued = saved_pulls(db, None)
                 if queued:

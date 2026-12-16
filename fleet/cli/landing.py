@@ -5,7 +5,8 @@ from pathlib import Path
 
 from fleet.cli.force_land import require_operator
 from fleet.cli.lease import _issue_number
-from fleet.cli.start import add_common
+from fleet.cli.start import Refused, add_common
+from fleet.loop.run import landing_switch
 from fleet.loop.run.batch_admission import add_pull
 from fleet.store import StoreError, open_project
 from fleet.store.landing_batch import landing_status
@@ -13,11 +14,23 @@ from fleet.store.landing_batch import landing_status
 
 def add_parser(verbs):
     parser = verbs.add_parser("landing", help="inspect the project landing slot")
-    status = parser.add_subparsers(required=True).add_parser("status", help="show saved landing progress")
+    actions = parser.add_subparsers(required=True)
+    status = actions.add_parser("status", help="show saved landing progress")
     source = status.add_mutually_exclusive_group()
     source.add_argument("--db", type=Path)
     source.add_argument("--project", type=Path)
     status.set_defaults(run_control=run)
+    drain = actions.add_parser("drain", help="operator: finish active landing work and start none")
+    drain.add_argument("--abandon", type=_issue_number, metavar="GENERATION", help="close this unmerged batch")
+    switch = actions.add_parser("switch", help="operator: change the landing mode after a drain")
+    switch.add_argument("mode", choices=("serial", "batch"))
+    switch.add_argument("--head", help="reviewed head that carries the new settings")
+    switch.add_argument("--cutover", type=_issue_number, metavar="ISSUE", help="ticket that owns --head")
+    switch.add_argument("--with", dest="others", type=_issue_number, action="append", default=[], metavar="ISSUE",
+                        help="another ticket for the first batch, repeat for each")
+    for verb, action in ((drain, start_drain), (switch, change_mode)):
+        add_common(verb, action)
+        verb.set_defaults(operator_shell=True)
 
     batch = verbs.add_parser("batch", help="operator: manage batch membership")
     add = batch.add_subparsers(required=True).add_parser("add-pr", help="queue a reviewed non-ticket pull")
@@ -27,6 +40,24 @@ def add_parser(verbs):
     add.add_argument("--head", required=True)
     add.add_argument("--scope", required=True, action="append", help="allowed pathspec, repeat for each path")
     add_common(add, queue_pull)
+
+
+def require_paused(controls):
+    with open_project(controls.project.database) as store:
+        require_operator(store)
+    checked = controls.accounts.check_state("loop")["result"] or {}
+    if not controls.machine["paused"] or checked.get("paused") is not True:
+        raise Refused("set loop.paused = true in the machine config and wait for the next loop check")
+
+
+def start_drain(args, controls):
+    require_paused(controls)
+    return landing_switch.drain(controls.project, abandon=args.abandon)
+
+
+def change_mode(args, controls):
+    require_paused(controls)
+    return landing_switch.switch(controls.project, args.mode, head=args.head, cutover=args.cutover, others=args.others)
 
 
 def queue_pull(args, controls):

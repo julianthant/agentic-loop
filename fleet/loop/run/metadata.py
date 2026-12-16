@@ -2,13 +2,16 @@ import json
 import re
 
 from fleet.config.project import load_project
+from fleet.loop.decide.landing_mode import with_settings
 from fleet.loop.escalation import RED
 from fleet.loop.run import rounds
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs
 
 
 def configuration(project):
-    return load_project(project.root) if (project.root / "fleet.toml").is_file() else {}
+    config = load_project(project.root) if (project.root / "fleet.toml").is_file() else {}
+    saved = getattr(project, "landing", None)
+    return with_settings(config, saved["settings"]) if saved else config
 
 
 def run_id(row):

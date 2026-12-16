@@ -1,0 +1,51 @@
+import json
+
+MODE_SCHEMA = "CREATE TABLE IF NOT EXISTS landing_modes (repository TEXT PRIMARY KEY, record TEXT NOT NULL)"
+SERIAL = {"revision": 0, "mode": "serial", "phase": "steady", "settings": {}, "cutover": None, "at": None}
+
+
+def read_mode(db, repo):
+    row = db.execute("SELECT record FROM landing_modes WHERE repository = ?", (repo,)).fetchone()
+    return json.loads(row[0]) if row else dict(SERIAL)
+
+
+def undrained(db, repo, mode):
+    held = [(name, issue) for name, issue in db.execute("SELECT repository, issue FROM landing_slot WHERE held = 1")]
+    work = [f"{name}#{issue} holds the landing slot" if name else f"batch generation {-issue} is active"
+            for name, issue in held]
+    if mode == "serial":
+        work += [f"#{issue} is still landing" for (issue,) in db.execute(
+            "SELECT issue FROM tickets WHERE repository = ? AND blocked IS NULL "
+            "AND state IN ('landing', 'landing_check') ORDER BY issue", (repo,)) if (repo, issue) not in held]
+    return work
+
+
+class LandingModes:
+    def landing_mode(self, repo):
+        return read_mode(self._connection, repo)
+
+    def undrained(self, repo):
+        return undrained(self._connection, repo, self.landing_mode(repo)["mode"])
+
+    def serial_landing(self, repo):
+        return self.landing_mode(repo)["mode"] == "serial" and not self.landing_batch()
+
+    def blocks_landing(self, state):
+        batch = self.landing_batch()
+        if not batch or self.landing_mode(state.repository)["mode"] == "serial":
+            return bool(batch)
+        return any(member["issue"] == state.issue for half in (batch["members"], *batch["pending_halves"]) for member in half)
+
+    def change_landing_mode(self, current, repo, *, idle=True, **changes):
+        with self._transaction(immediate=True):
+            if self.landing_mode(repo) != current or idle and self.undrained(repo):
+                return None
+            record = current | changes | {"revision": current["revision"] + 1, "at": self._clock()}
+            self._connection.execute("INSERT OR REPLACE INTO landing_modes VALUES (?, ?)", (repo, json.dumps(record)))
+            if record["mode"] == "batch":
+                self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND held = 0", (repo,))
+            return record
+
+    def cut_allowed(self, repo, mode):
+        return (self.landing_mode(repo) == mode and mode["mode"] == "batch" and mode["phase"] != "draining"
+                and not (mode["cutover"] or {}).get("generation"))

@@ -18,6 +18,7 @@ REQUIRED = {
 
 
 PATHSPEC = re.compile(r"[\w+.*?/\[\]-]+")
+TASK_PREFIXES = ("task/", "feasibility/")
 WORKFLOW_FILE = re.compile(r"[\w.-]+\.ya?ml")
 
 
@@ -100,7 +101,19 @@ def _check_release_workflows(path, root, workflows):
             raise ConfigError(f"{path}: 'release_workflow' names {name!r}, which is not a file in .github/workflows")
 
 
+def check_landing_owners(configs):
+    batch = {config["repository"].casefold() for config in configs if config.get("landing_mode") == "batch"}
+    repos = [config["repository"].casefold() for config in configs]
+    if taken := next((repo for repo in repos if repo in batch and repos.count(repo) > 1), None):
+        raise ConfigError(f"more than one project lands {taken}. A repository in batch mode needs exactly one")
+
+
 def _check_batch(path, root, config):
+    mode = config.get("landing_mode", "serial")
+    if mode not in ("serial", "batch"):
+        raise ConfigError(f"{path}: 'landing_mode' must be \"serial\" or \"batch\"")
+    if mode == "batch" and not {"landing_batch_prefix", "landing_batch_workflow"} <= config.keys():
+        raise ConfigError(f"{path}: 'landing_mode' batch needs 'landing_batch_prefix' and 'landing_batch_workflow'")
     if "landing_batch_prefix" not in config and "landing_batch_workflow" not in config:
         if "landing_batch_extra_workflows" in config:
             raise ConfigError(f"{path}: 'landing_batch_extra_workflows' needs both batch settings")
@@ -110,6 +123,9 @@ def _check_batch(path, root, config):
             or ".." in prefix or any(not part or part.startswith(".") or part.endswith((".", ".lock"))
                                      for part in prefix.removesuffix("/").split("/"))):
         raise ConfigError(f"{path}: 'landing_batch_prefix' must be a branch prefix paired with 'landing_batch_workflow'")
+    branches = (*TASK_PREFIXES, config["base_branch"], config["staging_branch"], config["production_branch"])
+    if mode == "batch" and (prefix.startswith(TASK_PREFIXES) or any(name.startswith(prefix) for name in branches)):
+        raise ConfigError(f"{path}: 'landing_batch_prefix' overlaps a task, base, staging or production branch")
     workflow = config.get("landing_batch_workflow")
     if (not isinstance(workflow, str) or not WORKFLOW_FILE.fullmatch(workflow)
             or not (root / ".github" / "workflows" / workflow).is_file()):

@@ -190,6 +190,18 @@ class AttentionTest(TestCase):
         self.assertEqual(self.attention(), {"state": "operator", "blockers": [], "delivery": None, "decisions": [
             {"id": "wait:Waiting on: operator", "text": "Waiting on: operator (asked in msg_2)"}]})
 
+    def test_a_wait_shows_the_question_it_names(self):
+        self.card["stage"]["name"] = "Waiting"
+        self.own_question("msg_1")
+        self.own_question("msg_2")
+        for named, shown in (("msg_1 and msg_2", ""), ("msg_9", ""), ("msg_1", " (asked in msg_1)"),
+                             ("msg_2", " (asked in msg_2)")):
+            with self.subTest(named=named):
+                step = f"Waiting on: operator for {named}"
+                self.card["step"]["text"] = step
+                self.store.note_step(7, "coder", "worker", "pane", step)
+                self.assertEqual(self.attention()["decisions"], [{"id": f"wait:{step}", "text": step + shown}])
+
     def test_repeated_step_for_the_same_answer_does_not_hide_a_new_question(self):
         self.card["stage"]["name"] = "Waiting"
         with patch.object(self.store, "_clock", return_value=100):

@@ -220,6 +220,7 @@ class EarlyRulingsTest(ParkedCase):
         self.park_idle("Waiting on: operator for `msg_1`")
         self.expect_wakes(0)
         self.rule("Ruling: proceed with msg_2 today.")
+        self.rule("Ruling: proceed with msg_1 and msg_2.")
         self.expect_wakes(0)
         self.event("prompt")
         self.rule()
@@ -227,6 +228,7 @@ class EarlyRulingsTest(ParkedCase):
         self.expect_wakes(1)
         self.event("prompt")
         self.park_idle("Waiting on: operator for msg_2")
+        self.check_repeatedly()
         self.expect_wakes(3)
 
     def test_a_wait_that_names_the_forwarded_copy_takes_the_ruling_for_its_question(self):

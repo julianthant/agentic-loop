@@ -1,4 +1,5 @@
 import json
+import re
 from functools import partial
 from hashlib import sha256
 from math import floor
@@ -21,6 +22,7 @@ from fleet.store import Decision, DecisionsStore, StoreError, open_project
 STUCK_SECONDS = 3 * 3600
 SETTLED_WAIT_SECONDS = 7 * 24 * 3600
 FIX_LIMIT = 3
+QUESTION_ID = re.compile(r"\bmsg_\w+")
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
@@ -178,7 +180,9 @@ def _wait_state(previous, issue, round_state, lease, now):
     if PERSON_STEP.match(reason):
         step = (lease.harness or {}).get("step") or {}
         since = round_state.updated_at if blocked else step.get("at", lease.tier_started_at or lease.started_at)
-        return {"reason": reason, "owner": owner, "park": lease.park_id, "since": since}
+        wait = {"reason": reason, "owner": owner, "park": lease.park_id, "since": since}
+        asked = None if blocked else step.get("questions")
+        return wait | {"questions": asked} if asked else wait
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
         return saved
     turn = (lease.harness or {}).get("turn") or {}
@@ -190,19 +194,38 @@ def _reason(text):
     return (text or "").replace("`", " ").strip()
 
 
-def _pending_rulings(wait, comments, recorded):
+def _seen_answers(store, lease):
+    return store.ruling_ids(lease), store.prompted_questions(lease)
+
+
+def _answered_questions(body, at, questions):
+    asked = [question for question, asked_at in questions if floor(asked_at) <= at]
+    if named := QUESTION_ID.findall(body):
+        return [question for question in asked if question in named]
+    return asked if len(asked) == 1 else []
+
+
+def _early_answer(wait, body, at, prompted):
+    if body.splitlines()[1:2] and body.splitlines()[1].startswith("Resets:"):
+        return False
+    return any(floor(prompted.get(question, 0)) <= at
+               for question in _answered_questions(body, at, wait.get("questions", [])))
+
+
+def _pending_rulings(wait, comments, seen):
     start = floor(wait["since"])
-    return sorted((timestamp(row.get("created_at")), row["id"]) for row in comments
+    recorded, prompted = seen
+    return sorted((at, row["id"], row["body"]) for row in comments
                   if row["body"].startswith("Ruling:") and row.get("id") is not None and row["id"] not in recorded
-                  and timestamp(row.get("created_at")) >= start)
+                  and ((at := timestamp(row.get("created_at"))) >= start or _early_answer(wait, row["body"], at, prompted)))
 
 
-def _wake_candidate(wait, repo, snapshots, comments, lease, recorded):
+def _wake_candidate(wait, repo, snapshots, comments, lease, seen):
     reason = wait["reason"]
     if PERSON_STEP.match(reason):
         if lease.wake and lease.wake["state"] != "sent":
             return False
-        return bool(_pending_rulings(wait, comments, recorded))
+        return bool(_pending_rulings(wait, comments, seen))
     refs = dependency_refs(reason, repo, lease.issue)
     return not wait["notified"] and refs and all(snapshots.get(ref) != "open" for ref in refs)
 
@@ -232,9 +255,10 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             step = (current.harness or {}).get("step")
             if step and _reason(step["text"]) != wait["reason"]:
                 return
-            pending = _pending_rulings(wait, trusted(row.get("comments") or []), store.ruling_ids(current))
-            for _, ruling in pending:
-                store.queue_ruling(current, ruling)
+            asked = store.coder_questions(issue, lease.session.dispatch, lease.session.terminal)
+            for at, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []),
+                                                     _seen_answers(store, current)):
+                store.queue_ruling(current, ruling, _answered_questions(body, at, asked))
             return
     if not refs or ticket.open_blockers:
         return
@@ -256,10 +280,10 @@ def _reset(previous, lease, head, ruling, now):
     return max(ruling, lease.escalated_at or 0, head_at, since), head_at
 
 
-def _needs_comments(previous, lease, head, runs, branch, workflow, now, recorded, comments):
+def _needs_comments(previous, lease, head, runs, branch, workflow, now, seen, comments):
     comments = trusted(comments)
     wait = previous.get("wait")
-    if wait and PERSON_STEP.match(wait["reason"]) and _pending_rulings(wait, comments, recorded):
+    if wait and PERSON_STEP.match(wait["reason"]) and _pending_rulings(wait, comments, seen):
         return True
     tier = lease.session.tier
     (ruling, fix_ruling), fixes, failed = evidence(
@@ -282,8 +306,8 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
         try:
             with open_project(project.database) as store:
                 saved = store.backstop(lease.issue, lease.session.tier)
-                recorded = store.ruling_ids(lease)
-            screen = partial(_needs_comments, saved, lease, heads.get(branch), runs.values(), branch, workflow, now, recorded)
+                seen = _seen_answers(store, lease)
+            screen = partial(_needs_comments, saved, lease, heads.get(branch), runs.values(), branch, workflow, now, seen)
             issue = decision_issue(tracking, repo, lease.issue, screen=screen)
             comments = trusted(issue["comments"]) if issue.get("comments") is not None else None
             card_stage = ((issue.get("card") or {}).get("stage") or {}).get("name") or lease.stage
@@ -302,7 +326,7 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                     store.save_backstop(lease, state)
             if not (orca := orcas.get(lease.session.host)):
                 continue
-            if wait and _wake_candidate(wait, repo, snapshots, comments or [], lease, recorded):
+            if wait and _wake_candidate(wait, repo, snapshots, comments or [], lease, seen):
                 wake(project, lease, orca, wait)
             elif state.get("progress_prompt_due"):
                 prompt(project, lease, orca, _generation(state), now, log)

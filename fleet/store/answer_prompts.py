@@ -1,7 +1,7 @@
 import json
 from uuid import uuid4
 
-from .questions import ASKER
+from .questions import ASKER, PROVISIONAL
 
 PARK = "COALESCE(json_extract(leases.harness, '$.step.id'), 'initial')"
 IDLE = "json_extract(leases.harness, '$.turn.phase') = 'idle'"
@@ -69,13 +69,34 @@ class AnswerPrompts:
 
     def note_step(self, issue, role, dispatch, terminal, text):
         step = {"id": uuid4().hex, "text": text, "at": self._clock()}
+        waiting = text.replace("`", " ").strip().casefold().startswith("waiting on:")
         with self._transaction():
+            if role == "coder" and waiting and (asked := self.coder_questions(issue, dispatch, terminal)):
+                step["questions"] = asked
             written = self._connection.execute(
                 """UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.step', json(?))
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?""",
                 (json.dumps(step), issue, role, dispatch, terminal))
             if written.rowcount and role == "coder":
                 self._connection.execute("DELETE FROM answer_wakes WHERE issue = ? AND state != 'sent'", (issue,))
+                if not waiting:
+                    self._connection.execute("""DELETE FROM coder_questions WHERE issue = ? AND dispatch = ? AND terminal = ?
+                        AND id IN (SELECT id FROM closed_questions)""", (issue, dispatch, terminal))
+
+    def track_question(self, question, issue, dispatch, terminal):
+        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL)",
+                                 (question, issue, dispatch, terminal, self._clock()))
+
+    def settle_sent_question(self, question, sent):
+        if sent:
+            self._connection.execute("UPDATE OR REPLACE coder_questions SET id = ? WHERE id = ?", (sent, question))
+        else:
+            self._connection.execute("DELETE FROM coder_questions WHERE id = ?", (question,))
+
+    def coder_questions(self, issue, dispatch, terminal):
+        return [list(row) for row in self._connection.execute(
+            """SELECT id, asked_at FROM coder_questions WHERE issue = ? AND dispatch = ? AND terminal = ?
+               AND id NOT LIKE ? ORDER BY asked_at, id""", (issue, dispatch, terminal, PROVISIONAL))]
 
     def note_answer(self, sender, question, *, wake=True):
         updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",
@@ -94,14 +115,23 @@ class AnswerPrompts:
 
     def ruling_ids(self, lease):
         return {json.loads(row[0].removeprefix("ruling:")) for row in self._connection.execute(
-            f"""SELECT source FROM answer_wakes w JOIN leases ON {CURRENT}
-                WHERE leases.issue = ? AND source LIKE 'ruling:%'""", (lease.issue,))}
+            f"""SELECT source FROM answer_wakes w JOIN leases ON leases.role = 'coder' AND leases.issue = w.issue
+                WHERE leases.issue = ? AND source LIKE 'ruling:%' AND (w.park = {PARK} OR w.state = 'sent')""",
+            (lease.issue,))}
 
-    def queue_ruling(self, lease, ruling):
+    def prompted_questions(self, lease):
+        return {row["source"].removeprefix("question:"): row["at"] for row in self._connection.execute(
+            """SELECT source, MAX(sent_at) AS at FROM answer_wakes WHERE issue = ? AND source LIKE 'question:%'
+               AND sent_at IS NOT NULL GROUP BY source""", (lease.issue,))}
+
+    def queue_ruling(self, lease, ruling, questions=()):
+        source = f"ruling:{json.dumps(ruling)}"
+        self._connection.executemany("UPDATE coder_questions SET ruling = ? WHERE id = ? AND issue = ?",
+                                     ((source, question, lease.issue) for question in questions))
         self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
             SELECT issue, {PARK}, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ?
             AND terminal = ? AND {IDLE} AND {PARK} = ?""",
-            (f"ruling:{json.dumps(ruling)}", lease.issue, lease.session.dispatch, lease.session.terminal, lease.park_id))
+            (source, lease.issue, lease.session.dispatch, lease.session.terminal, lease.park_id))
 
     def claim_answer_prompt(self, lease):
         if lease.role != "coder":
@@ -126,6 +156,8 @@ class AnswerPrompts:
             if sent:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'sent', sent_at = ?
                     WHERE claim = ? AND state = 'claimed'""", (self._clock(), token))
+                self._connection.execute("""DELETE FROM coder_questions WHERE (issue, ruling) IN
+                    (SELECT issue, source FROM answer_wakes WHERE claim = ? AND state = 'sent')""", (token,))
             else:
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 1, claim = NULL
                     WHERE claim = ? AND state = 'claimed'""", (token,))

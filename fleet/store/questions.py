@@ -23,6 +23,10 @@ QUESTIONS_SCHEMA = (
     )""",
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS retired_questions (id TEXT PRIMARY KEY)",
+    """CREATE TABLE IF NOT EXISTS coder_questions (id TEXT PRIMARY KEY, issue INTEGER NOT NULL, dispatch TEXT NOT NULL,
+        terminal TEXT NOT NULL, asked_at REAL NOT NULL, ruling TEXT)""",
+    """CREATE TRIGGER IF NOT EXISTS release_coder_questions AFTER DELETE ON leases WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM coder_questions WHERE issue = OLD.issue; END""",
     "CREATE TABLE IF NOT EXISTS question_deliveries (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS question_sends (
         id TEXT PRIMARY KEY, dispatch TEXT NOT NULL, terminal TEXT NOT NULL, host TEXT NOT NULL,
@@ -359,6 +363,8 @@ class QuestionLeases(Releases):
             self._connection.execute("INSERT INTO questions (id, issue, role, dispatch, asked_at) VALUES (?, ?, ?, ?, ?)",
                                      (question, issue, role, dispatch, self._clock()))
             self._connection.execute("INSERT INTO question_receipts VALUES (?, ?)", (question, terminal))
+            if role == "coder":
+                self.track_question(question, issue, dispatch, terminal)
             return True
 
     def finish_owned_question(self, question, issue, role, dispatch, terminal, sent):
@@ -367,6 +373,7 @@ class QuestionLeases(Releases):
                     "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
                     (issue, role, dispatch, terminal)).fetchone():
                 return False
+            self.settle_sent_question(question, sent)
             if sent:
                 self._rename(question, sent)
             else:

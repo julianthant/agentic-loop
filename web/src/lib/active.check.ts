@@ -85,4 +85,8 @@ assert.equal(waitingReason(attention('answered')), 'Answered')
 assert.equal(waitingReason({ ...asks, ...attention('orchestrator') }), 'Worker question')
 assert.equal(activeView([R(45, 'Blocked', attention('waiting', { blockers: [{ repository: 'x/y', number: 4 }] }))], REPO).counts.Blocked[0].reason, 'Blocked by x/y#4',
   'a recorded dependency names the blocker without a GitHub link')
+for (const hold of ['held', 'later']) {
+  const waits = activeView([R(46, 'Todo', { labels: label(hold) })], REPO)
+  assert.deepEqual([waits.counts.Todo.length, waits.counts.Held.map((e) => e.reason)], [0, [`Labelled ${hold}`]], `a Todo ticket labelled ${hold} is held`)
+}
 console.log('active ok')

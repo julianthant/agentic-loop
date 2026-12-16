@@ -20,7 +20,7 @@ assert.equal(kindOf(T(1, { leases: [lease('Coding')] })), 'run')
 for (const card of [{ status: { name: 'In Progress' } }, { status: { name: 'In Progress' }, stage: { name: 'Coding' } }]) {
   assert.equal(kindOf(T(1, { card })), 'ready', 'a card with no round and no lease is not running')
 }
-assert.equal(kindOf(T(1, { labels: [{ name: 'later' }], blocked_by: [ref(2)] })), 'held')
+for (const name of ['later', 'held']) assert.equal(kindOf(T(1, { labels: [{ name }], blocked_by: [ref(2)] })), 'held')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2)] })), 'wait')
 assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waiting for other/repo#2')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { explain, readableTitle } from './explain.ts'
-import { apply, emptyStore, type Row } from './model.ts'
+import { explain, placementOf, readableTitle } from './explain.ts'
+import { activeView } from './active.ts'
+import { apply, emptyStore, isOpen, type Contract, type Milestone, type Ref, type Row } from './model.ts'
 import { build } from './roadmap.ts'
 
 const R = (number: number, title: string, body: string | null | undefined, o: Partial<Row> = {}): Row => ({
@@ -69,4 +70,76 @@ assert.deepEqual([open(store, 'o/p'), open(store, 'o/q')].map((e) => [e.title, e
 store = apply(store, 'issues', 'o/p', [R(7, 'a / b: one', brief('Reports can be shared.'))])
 assert.deepEqual(open(store, 'o/p').bullets, ['Reports can be shared.'], 'a changed brief replaces the old text')
 assert.deepEqual(open(store, 'o/q').bullets, ['Invoices can be printed.'])
+
+const REPO = 'o/p'
+const contract = (record: string, status: Contract['parent']['status'] = 'none', o: Partial<Contract> = {}): Contract =>
+  ({ record, stale: [], summary: [], parent: { status, issue: null }, findings: [], ...o })
+const link = (number: number, repo = REPO, state = 'OPEN'): Ref => ({ number, state, repository: { nameWithOwner: repo } })
+
+const told = R(7, 'a / b: save a report', brief('Reports can be saved.'), { contract: contract('task', 'ok', { summary: ['`Teams` keep a copy.', 'See web/src/lib/a.ts for the format.'] }) })
+assert.deepEqual(explain(told).bullets, ['Teams keep a copy.', 'See web/src/lib/a.ts for the format.'], 'the tracked summary is shown as written, whatever the body says elsewhere')
+assert.equal(explain({ ...told, contract: contract('task', 'ok', { summary: ['One.', 'Two.', 'Three.', 'Four.'] }) }).bullets.length, 3)
+assert.deepEqual(explain({ ...told, contract: contract('task', 'ok') }).bullets, ['Reports can be saved.'], 'an older brief with no summary falls back to its body')
+assert.match(explain(R(7, 'a / b: tidy up', null, { contract: contract('task', 'ok') })).bullets[0], /no description/)
+let edited = apply(emptyStore, 'issues', REPO, [told])
+edited = apply(edited, 'issues', REPO, [{ ...told, contract: contract('task', 'ok', { summary: ['Teams share one copy.'] }) }])
+assert.deepEqual(open(edited, REPO).bullets, ['Teams share one copy.'], 'an edited summary replaces the old one')
+
+const A = { number: 1, title: 'A' }
+const work = (number: number, c: Contract | undefined, o: Partial<Row> = {}) => R(number, `lane ${number}`, null, { milestone: A, contract: c, ...o })
+const finding = (field: string, code: string, conclusive = true, message = '') => ({ field, code, message, conclusive })
+const feature = (number: number, subs: number[], o: Partial<Row> = {}) =>
+  work(number, contract('feature'), { type: { name: 'Feature' }, sub_issues: subs.map((n) => link(n)), ...o })
+const feed = [
+  feature(10, [11, 12, 27]), work(11, contract('task', 'ok'), { parent: link(10) }),
+  work(12, contract('bug', 'ok'), { parent: link(10), blocked_by: [link(11), link(30)] }),
+  feature(13, []),
+  work(20, contract('standalone')),
+  work(21, contract('task', 'missing')),
+  work(22, contract('task', 'missing', { findings: [finding('Standalone', 'untrusted', true, 'the issue author cannot approve a standalone ticket')] })),
+  work(23, contract('task', 'closed'), { parent: link(90, REPO, 'CLOSED') }),
+  work(24, contract('task', 'wrong-type'), { parent: link(21) }),
+  work(25, contract('task', 'unknown'), { parent: link(5, 'x/y') }),
+  work(26, contract('task', 'unknown')),
+  work(27, contract('unclassified', 'ok'), { parent: link(10), type: null }),
+  work(28, contract('task', 'missing', { stale: ['issue_details'], findings: [finding('Parent', 'missing', false)] })),
+  work(29, contract('task', 'ok'), { parent: link(6, 'o/q') }),
+  work(30, contract('coordination'), { sub_issues: [link(31)] }), work(31, contract('task', 'ok'), { parent: link(30) }),
+  work(32, undefined),
+  work(33, contract('task', 'missing'), { sub_issues: [link(34)] }), work(34, contract('task', 'closed'), { state: 'closed', parent: link(90) }),
+]
+const others = { 'o/q': [feature(6, [], { title: 'q / area: Shared reports' })] }
+const m = build(feed, [{ ...A, open_issues: 0, closed_issues: 0 }], REPO, [], others)
+const grouped = m.grid.filter((r) => !r.feature).map((r) => [r.group!.title, [...r.cells.values()].flatMap((c) => c.open.map((t) => t.number))])
+assert.deepEqual(grouped, [
+  ['Shared reports', [29]], ['Standalone', [20]], ['No parent', [21, 33]], ['No parent', [22]], ['No parent, last known', [28]],
+  ['Parent #90 is closed', [23]], ['Parent #21 is not a Feature', [24]], ['Parent x/y#5 is not confirmed', [25]], ['Parent not read yet', [26]],
+  ['Unclassified', [27]], ['Not classified yet', [32]],
+], 'each grouping problem has its own row, even when the parent is outside the feed')
+const why = (number: number) => m.placementOf(m.by.get(number)!)
+assert.equal(why(11), null)
+assert.match(why(22)!.reason, /^The issue author cannot approve/)
+assert.match(why(28)!.reason, /out of date/)
+assert.equal(why(25)!.url, 'https://github.com/x/y/issues/5', 'the parent stays one click away')
+assert.equal(why(20)!.repair, false)
+assert.equal(placementOf(work(1, contract('unclassified', 'none', { findings: [finding('Type', 'unclassified', false)] })), REPO, () => undefined)!.title, 'Unclassified, last known')
+
+assert.deepEqual(m.coordination.map((r) => r.number), [30])
+assert.deepEqual(m.idle.map((r) => r.number), [13])
+const headed = m.grid.flatMap((r) => (r.feature && !m.coordination.includes(r.feature) ? [r.feature.number] : []))
+const placed = m.grid.flatMap((r) => [...r.cells.values()].flatMap((c) => c.open.map((t) => t.number)))
+assert.deepEqual([...headed, ...placed, ...m.coordination.map((r) => r.number), ...m.idle.map((r) => r.number)].sort((a, b) => a - b),
+  feed.filter(isOpen).map((r) => r.number), 'every open record is on the roadmap once')
+assert.deepEqual(m.grid.filter((r) => r.feature).map((r) => r.number), [10, 30])
+assert.equal(m.overall.remaining, 14, 'Features and coordination records are not work')
+assert.equal(m.waveOf(m.by.get(12)!), 2, 'a coordination blocker adds no wave')
+const [view] = m.milestones
+assert.equal(view.open.remaining, 14)
+const listed = [...view.features.flatMap((f) => f.s.tickets.filter(isOpen)), ...view.groups.flatMap((g) => g.rows)].map((r) => r.number)
+assert.deepEqual(listed.sort((a, b) => a - b), [...placed].sort((a, b) => a - b), 'the Features view lists the same work once')
+const counts: Milestone = { ...A, open_issues: 0, closed_issues: 0, tickets: { open: 4, closed: 2 } }
+assert.equal(build([work(1, contract('coordination'))], [counts], REPO).milestones[0].total, 5, 'a coordination record typed Task leaves the milestone total')
+const asked = { state: 'operator', decisions: [{ id: 'd', text: 'Pick one' }], blockers: [], delivery: null } as const
+const strip = activeView([work(1, contract('coordination'), { attention: { ...asked, decisions: [...asked.decisions], blockers: [] } }), work(2, contract('task', 'missing'))], REPO)
+assert.deepEqual([strip.counts.Todo.map((e) => e.row.number), strip.needsYou.map((e) => e.row.number)], [[2], [1]], 'a coordination record is no work, but its decision still reaches the operator')
 console.log('explain ok')

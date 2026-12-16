@@ -179,12 +179,14 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
     if changed or contested():
         return [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
 
+    retired = []
+
     def confirm(row):
-        reason = "another ticket claimed it during cleanup"
+        reason = "its ownership changed during cleanup"
         try:
             with open_project(project.database) as store:
-                kept = row in rows and row in store.owned(issue)
-            if kept and not contested():
+                current = store.owned(issue)
+            if row in current and current == [item for item in rows if item not in retired] and not contested():
                 return
         except StoreError as failure:
             reason = f"cannot recheck its ownership: {failure}"
@@ -196,11 +198,12 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act, guard):
         name = row.detail if row.kind == "worktree" else row.identity
         return name, heads.get(name)
 
-    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"}, confirm=confirm)
+    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"},
+                       confirm=confirm, retired=retired)
 
 
 def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), reasons=None, exact=False,
-                confirm=None):
+                confirm=None, retired=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
@@ -228,8 +231,12 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
             try:
                 if act:
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
-                    remove_one(project, orcas.get(row.host), target, *proof(row), **({"confirm": partial(confirm, row)} if confirm else {}))
-                    store.forget_owned(row)
+                    check = {"confirm": partial(confirm, row)} if confirm else {}
+                    remove_one(project, orcas.get(row.host), target, *proof(row), **check)
+                    if retired is None or row in store.owned(issue):
+                        store.forget_owned(row)
+                    if retired is not None:
+                        retired.append(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
                 if row.kind == "terminal":

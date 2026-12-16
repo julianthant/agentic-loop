@@ -79,6 +79,15 @@ a restart after 15 quiet minutes from the single interrupt attempt, even if Orca
 has no Dispatch. A live coder queued for custody or waiting on an open question is left alone.
 Tickets using the existing workflow keep their coder lease until explicit handoff.
 
+A trusted `Ruling:` comment wakes a live coder that recorded `Waiting on: operator`, once per ruling. `fleet track`
+saves the session's outstanding `fleet ask` questions with that wait, so a ruling posted after the question and before
+the wait still counts. A question stops being outstanding when its ruling prompt is sent, or when the coder tracks a step
+that does not start with `Waiting on:` after the orchestrator replied. Rulings with a `Resets:` line count only after the wait.
+If an early ruling could answer more than one outstanding question, no prompt is sent and the wait stays in the operator's
+list. Post a new ruling after the wait, or include the question's message ID, such as `msg_1a2b`, in the ruling.
+A ruling that names only other message IDs does not count before the wait. While the question is still open in the
+orchestrator's list, the prompt waits for the orchestrator's reply.
+
 After more than 15 minutes without progress, `/api/loop` flags an open round with no lease, flag, open blocker,
 pending CI or landing wait, or planned action. Moving or leasing the round clears the flag. Operator waits keep their reason.
 

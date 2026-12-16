@@ -10,7 +10,7 @@ from .database import connect
 from .errors import StoreError
 from .ticket_row import TicketRound
 
-LAUNCHES = """SELECT request, slot, dispatch, host, terminal, worktree, route, reserved_at, settled_at, uncertain, exited_at,
+LAUNCHES = """SELECT request, slot, dispatch, host, terminal, worktree, pane, execution_host, agent, account, route, reserved_at, settled_at, uncertain, exited_at,
         (SELECT result FROM fleet_checks WHERE kind = request) AS start
     FROM seat_reservations LEFT JOIN worker_exits USING (dispatch, host, terminal) ORDER BY reserved_at"""
 CONTROLS = """SELECT 1 FROM review_attempts WHERE issue = :issue
@@ -24,11 +24,16 @@ class Unproven(StoreError):
 
 @dataclass(frozen=True)
 class Launch:
+    role: str
     request: str
     dispatch: str | None
     host: str | None
     terminal: str | None
     worktree: str | None
+    pane: str | None
+    execution_host: str | None
+    agent: str
+    account: str
     route: str
     reserved_at: float
     settled_at: float | None
@@ -72,10 +77,12 @@ def read_history(accounts, project, database, repo, issue):
     launches, shared = [], False
     for row in _rows(accounts, LAUNCHES):
         owner = _owner(row.pop("slot"))
-        if owner == (Path(database).resolve(), issue, "coder"):
-            launches.append(Launch(**row | {"start": json.loads(row["start"] or "null") or {}}))
-        elif (state and row["host"] == state.host and row["worktree"] and Path(row["worktree"]).resolve() == worktree
-              and (owner is None or owner[:2] != (Path(database).resolve(), issue))):
+        ours = owner is not None and owner[:2] == (Path(database).resolve(), issue)
+        here = bool(state and row["host"] in (None, state.host) and row["worktree"]
+                    and Path(row["worktree"]).resolve() == worktree)
+        if ours and (owner[2] == "coder" or here or not row["worktree"]):
+            launches.append(Launch(owner[2], **row | {"start": json.loads(row["start"] or "null") or {}}))
+        elif here and not ours:
             shared = True
     return History(
         tuple(_rows(project, "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY rowid",

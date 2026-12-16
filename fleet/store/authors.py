@@ -49,7 +49,7 @@ def legacy_coder_models(routes, session_route):
     return route_models((routes or [session_route])[-1])
 
 
-def head_author(sessions, contains):
+def head_session(sessions, contains):
     sessions = list(sessions or ())
     if not sessions or not all(entry.get("base") for entry in sessions):
         return None
@@ -57,7 +57,13 @@ def head_author(sessions, contains):
     lacking = inside.index(True) if True in inside else len(inside)
     if None in inside or lacking == 0 or any(not result for result in inside[lacking:]):
         return None
-    return sessions[lacking - 1]["route"]
+    return lacking - 1
+
+
+def head_author(sessions, contains):
+    sessions = list(sessions or ())
+    author = head_session(sessions, contains)
+    return None if author is None else sessions[author]["route"]
 
 
 def history_gap(sessions, contains):

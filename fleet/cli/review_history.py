@@ -23,7 +23,7 @@ from fleet.loop.run.log import failure_message
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
-from fleet.store.authors import COMMIT, history_gap
+from fleet.store.authors import COMMIT, head_session, history_gap
 from fleet.store.review_history import Proof, Unproven, inspect_history, recover_bases
 
 ZERO = "0" * 40
@@ -133,6 +133,7 @@ def prove(history, *, repo, commit, branch, host, source):
 
     logs = {"worktree": checkout.head_log, "branch": checkout.branch_log}
     check_writers(history, logs.values())
+    check_custody(history, launches, names)
 
     bases, windows, filled = {}, {}, [dict(entry) for entry in sessions]
     for index, (entry, launch, name) in enumerate(zip(sessions, launches, names)):
@@ -149,8 +150,10 @@ def prove(history, *, repo, commit, branch, host, source):
             bases[entry["dispatch"]] = filled[index]["base"] = found.pop()
         if launch.start.get("base") not in (None, filled[index]["base"]):
             raise Unproven(f"{name} has conflicting starting commits")
-    if gap := history_gap(filled, lambda base: contains_commit(checkout.top, base, commit)):
+    contains = partial(contains_commit, checkout.top, commit=commit)
+    if gap := history_gap(filled, contains):
         raise Unproven(gap)
+    check_authorship(launches, launches[head_session(filled, contains)], logs.values(), commit, contains)
     evidence = {"repository": repo, "issue": state.issue, "commit": commit, "branch": branch, "host": host,
                 "worktree": str(checkout.top), "sessions": sessions, "bases": bases, "windows": windows,
                 "launches": [launch_evidence(launch) for launch in history.launches],
@@ -188,7 +191,7 @@ def check_checkout(state, commit, source):
 
 def launch_of(history, entry, name, state):
     found = [launch for launch in history.launches if launch.dispatch == entry["dispatch"]]
-    if len(found) != 1 or not found[0].request.startswith("worker_start:") or not found[0].start:
+    if len(found) != 1 or found[0].role != "coder" or not found[0].request.startswith("worker_start:") or not found[0].start:
         raise Unproven(f"{name} has no single launch record")
     launch = found[0]
     if (launch.host != state.host or not launch.worktree
@@ -220,6 +223,31 @@ def check_writers(history, logs):
         raise Unproven("a worker has no confirmed exit")
     if any(worker.dispatch not in listed and moved(logs, worker.reserved_at, worker.exited_at) for worker in workers):
         raise Unproven("the branch moved while an unrecorded worker was running")
+
+
+def check_custody(history, launches, names):
+    for launch, name in zip(launches, names):
+        if launch.start.get("prepare_base") is not False:
+            raise Unproven(f"{name} has an unfinished launch record")
+    recorded = [{launch.execution_host, launch.start.get("execution_host")} - {None}
+                for launch in history.launches if launch.dispatch]
+    if any(len(hosts) > 1 for hosts in recorded) or len(
+            {host for launch in launches for host in (launch.execution_host, launch.start.get("execution_host")) if host}) > 1:
+        raise Unproven("the launch records have conflicting execution hosts")
+
+
+def check_authorship(launches, author, logs, commit, contains):
+    for log in logs:
+        for move in log:
+            if move.at >= floor(launches[0].reserved_at) and not any(
+                    floor(launch.reserved_at) <= move.at <= floor(launch.exited_at) for launch in launches):
+                raise Unproven("the branch moved while no recorded session was running")
+        reached = [index for index, move in enumerate(log) if move.new == commit]
+        at = log[reached[0]].at
+        active = [launch for launch in launches if floor(launch.reserved_at) <= at <= floor(launch.exited_at)]
+        if (len(reached) != 1 or active != [author] or not floor(author.reserved_at) < at < floor(author.exited_at)
+                or any(contains(head) is not False for head in {move.new for move in log[:reached[0]]})):
+            raise Unproven(f"{commit[:7]} cannot be placed inside one session's run")
 
 
 def check_known(entry, launch, name, logs, end):

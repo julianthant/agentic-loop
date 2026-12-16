@@ -128,6 +128,15 @@ def advisor_block(path):
     return "it has commits on no branch" if int(count) else None
 
 
+def advisor_head(path):
+    if not checkout_exists(None, path):
+        return None
+    code, head = cleanup_git(path, "rev-parse", "--verify", "HEAD")
+    if code or not COMMIT.fullmatch(head.strip()):
+        raise GitHubError("cannot read the advisor checkout head")
+    return head.strip()
+
+
 def retained_work(project, issue, rows, heads, orcas, validated=None):
     retained = {}
     for row in rows:
@@ -138,6 +147,8 @@ def retained_work(project, issue, rows, heads, orcas, validated=None):
             if row.kind == "advisor":
                 if reason := advisor_block(row.identity):
                     retained[row.identity, row.kind] = (f"keep advisor {row.identity}: {reason}", True)
+                elif validated is not None:
+                    validated[row] = advisor_head(row.identity)
                 continue
             head = branch_head(project, row, orcas, heads)
             if validated is not None:
@@ -195,15 +206,19 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     if not intact():
         return changed
 
+    def gone(row):
+        return None if validated[row] is None or (row.host, row.identity) in deleted else "it disappeared"
+
     def drift(row):
         if row.kind == "advisor":
-            return advisor_block(row.identity)
+            return advisor_block(row.identity) or (None if advisor_head(row.identity) == validated[row]
+                                                   else "its head moved")
         if row.kind not in ("worktree", "local_branch"):
             return None
         orca, expected = orcas[row.host], validated[row]
         if row.kind == "local_branch":
             if (head := local_head(project, orca, row)) is None:
-                return None if expected is None or (row.host, row.identity) in deleted else "it disappeared"
+                return gone(row)
             return None if head == expected else "its head moved"
         if expected is None:
             return "it appeared" if checkout_exists(orca, row.identity) else None
@@ -212,11 +227,11 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
             return "its head moved"
         return worktree_block(project, orca, row, True)
 
-    def confirm(row):
+    def confirm(row, absent=False):
         reason = "its ownership changed during cleanup"
         try:
             if row in rows and row not in retired:
-                if moved := drift(row):
+                if moved := gone(row) if absent else drift(row):
                     reason = f"{row.kind} {row.identity} changed during cleanup: {moved}"
                 elif intact():
                     return
@@ -302,6 +317,8 @@ def remove_one(project, orca, row, branch, sha, confirm=lambda: None, strict=Fal
     elif row.kind == "advisor":
         remove_checkout(Path(row.identity))
     elif row.kind == "remote_branch":
+        from fleet.finish.remote_branch import delete_remote
+
         delete_remote(project.root, row.identity, branch, sha)
 
 
@@ -364,7 +381,7 @@ def delete_local(project, orca, row, branch, sha, confirm, strict=False):
     head = local_head(project, orca, row)
     if head is None:
         if strict:
-            confirm()
+            confirm(absent=True)
         return
     if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")
@@ -380,19 +397,3 @@ def delete_local(project, orca, row, branch, sha, confirm, strict=False):
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")
 
-
-def delete_remote(root, branch, merged_branch, sha):
-    ref = f"refs/heads/{branch}"
-    code, output = cleanup_git(root, "ls-remote", "--refs", "origin", ref, authenticated=True)
-    if code:
-        raise GitHubError(f"remote branch proof failed: {output}")
-    if not output:
-        return
-    if branch != merged_branch:
-        raise GitHubError("the owned branch does not match the merged pull")
-    if output.split() != [sha, ref]:
-        raise GitHubError("remote branch moved after merge")
-    code, output = cleanup_git(root, "push", "--recurse-submodules=no", f"--force-with-lease={ref}:{sha}",
-                               "origin", f":{ref}", authenticated=True)
-    if code:
-        raise GitHubError(f"remote branch cleanup failed: {output}")

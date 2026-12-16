@@ -199,8 +199,9 @@ def _answers_wait(wait, body, at, questions):
     current, named = wait_question(wait["reason"], questions), named_questions(body, questions)
     matched = bool(named) and named == current
     if at >= floor(wait["since"]):
-        targeted = questions or MESSAGE_ID.search(wait["reason"])
-        return matched or not (targeted and MESSAGE_ID.search(body))
+        cited = set(MESSAGE_ID.findall(body))
+        known = {name for question in questions for name in (question["id"], question["forward_id"])}
+        return matched or not cited or not (current or MESSAGE_ID.search(wait["reason"]) or cited & known)
     return matched and floor(at) > floor(named[0]["prompted_at"])
 
 
@@ -247,8 +248,10 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             if step and _reason(step["text"]) != wait["reason"]:
                 return
             seen = _seen_answers(store, current)
-            for _, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []), seen):
-                store.queue_ruling(current, ruling, [question["id"] for question in named_questions(body, seen[1])])
+            for at, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []), seen):
+                store.queue_ruling(current, ruling, [
+                    question["id"] for question in wait_question(wait["reason"], seen[1])
+                    if named_questions(body, [question]) or floor(question["asked_at"]) < floor(at)])
             return
     if not refs or ticket.open_blockers:
         return

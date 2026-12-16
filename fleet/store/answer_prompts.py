@@ -67,7 +67,8 @@ def named_questions(text, questions):
 
 
 def wait_question(text, questions):
-    return named_questions(text, questions) if MESSAGE_ID.search(text or "") else questions[-1:]
+    return named_questions(text, questions) if MESSAGE_ID.search(text or "") else \
+        [question for question in questions if not question["passed"]][-1:]
 
 
 class AnswerPrompts:
@@ -94,17 +95,17 @@ class AnswerPrompts:
                     AND source NOT LIKE 'ruling:%'""", (issue,))
                 self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 0, claim = NULL
                     WHERE issue = ? AND state != 'sent'""", (issue,))
-                self._connection.execute("""DELETE FROM coder_questions WHERE issue = ? AND (issue, ruling) IN
+                self._connection.execute("""UPDATE coder_questions SET passed = 1 WHERE issue = ? AND (issue, ruling) IN
                     (SELECT issue, source FROM answer_wakes WHERE state = 'sent')""", (issue,))
                 if not waiting:
-                    self._connection.execute("""DELETE FROM coder_questions WHERE issue = ?
+                    self._connection.execute("""UPDATE coder_questions SET passed = 1 WHERE issue = ?
                         AND id IN (SELECT id FROM closed_questions)""", (issue,))
                 for question in waiting and wait_question(text, self.coder_questions(issue, dispatch, terminal)) or ():
-                    self._connection.execute("DELETE FROM coder_questions WHERE issue = ? AND rowid < ?",
+                    self._connection.execute("UPDATE coder_questions SET passed = 1 WHERE issue = ? AND rowid < ?",
                                              (issue, question["seq"]))
 
     def track_question(self, question, issue, dispatch, terminal):
-        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+        self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL, 0)",
                                  (question, issue, dispatch, terminal, self._clock()))
 
     def settle_sent_question(self, question, sent):
@@ -115,7 +116,7 @@ class AnswerPrompts:
 
     def coder_questions(self, issue, dispatch, terminal):
         return [dict(row) for row in self._connection.execute(
-            """SELECT rowid AS seq, id, forward_id, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
+            """SELECT rowid AS seq, id, forward_id, asked_at, passed, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
                    WHERE w.issue = q.issue AND w.source = 'question:' || q.id), 0) AS prompted_at
                FROM coder_questions q WHERE issue = ? AND dispatch = ? AND terminal = ? ORDER BY rowid""",
             (issue, dispatch, terminal))]

@@ -43,7 +43,7 @@ def question_sample(store, leases, decisions, now):
             item.delivery = "saved"
         for key in asked:
             message = mail.get(key)
-            if message and (message.kind != "question" or message.sender.removeprefix("dispatch:") not in
+            if message and (message.kind not in ("question", "stop") or message.sender.removeprefix("dispatch:") not in
                             (lease.session.dispatch, lease.session.terminal)):
                 message = None
             if message is None:

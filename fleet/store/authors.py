@@ -20,6 +20,9 @@ AUTHORS_SCHEMA = (
     "DROP TABLE IF EXISTS review_authors",
     """CREATE TABLE IF NOT EXISTS head_authors (
         issue INTEGER NOT NULL, "commit" TEXT NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, "commit"))""",
+    """CREATE TABLE IF NOT EXISTS base_recoveries (
+        issue INTEGER NOT NULL, dispatch TEXT NOT NULL, base TEXT NOT NULL, "commit" TEXT NOT NULL,
+        proof TEXT NOT NULL, evidence TEXT NOT NULL, recovered_at REAL NOT NULL, PRIMARY KEY (issue, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS release_head_authors AFTER DELETE ON leases WHEN OLD.role = 'reviewer'
     BEGIN DELETE FROM head_authors WHERE issue = OLD.issue; END""",
 )

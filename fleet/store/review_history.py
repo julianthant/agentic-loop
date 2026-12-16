@@ -10,9 +10,6 @@ from .database import connect
 from .errors import StoreError
 from .ticket_row import TicketRound
 
-RECEIPTS = """CREATE TABLE IF NOT EXISTS base_recoveries (
-    issue INTEGER NOT NULL, dispatch TEXT NOT NULL, base TEXT NOT NULL, "commit" TEXT NOT NULL,
-    proof TEXT NOT NULL, evidence TEXT NOT NULL, recovered_at REAL NOT NULL, PRIMARY KEY (issue, dispatch))"""
 LAUNCHES = """SELECT request, slot, dispatch, host, terminal, worktree, route, reserved_at, settled_at, uncertain, exited_at,
         (SELECT result FROM fleet_checks WHERE kind = request) AS start
     FROM seat_reservations LEFT JOIN worker_exits USING (dispatch, host, terminal) ORDER BY reserved_at"""
@@ -97,8 +94,6 @@ def inspect_history(accounts_path, database, repo, issue):
 
 
 def _recovered(connection, issue, commit, digest):
-    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'base_recoveries'").fetchone():
-        return False
     receipts = _rows(connection, """SELECT receipt.base AS filled, session.base FROM base_recoveries AS receipt
         LEFT JOIN coder_sessions AS session USING (issue, dispatch)
         WHERE issue = ? AND "commit" = ? AND proof = ?""", (issue, commit, digest))
@@ -115,7 +110,6 @@ def recover_bases(accounts, store, database, repo, issue, commit, expected, prov
         proof = prove(read_history(accounts, project, database, repo, issue))
         if proof.digest != expected:
             raise StoreError("the evidence changed since the inspection; inspect it again")
-        project.execute(RECEIPTS)
         for dispatch, base in proof.bases.items():
             if not record_session_base(store, issue, dispatch, base):
                 raise StoreError("a starting commit was recorded by someone else; inspect it again")

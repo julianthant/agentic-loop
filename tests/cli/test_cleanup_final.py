@@ -216,25 +216,40 @@ class CleanupFinalEvidenceTest(ClosedCleanupCase):
         other = "task/dashboard/second"
         self.command("branch", other, self.branch)
         head = self.command("rev-parse", self.branch)
-        with self.store() as store:
-            store.record_owned(15, "terminal", "mac", "pane-one")
-            store.record_owned(15, "local_branch", "mac", self.branch, head=head)
-            store.record_owned(15, "local_branch", "mac", other, head=head)
-        reads = []
+        for persistent in (False, True):
+            reads = []
 
-        def read(project, orca, row):
-            if row.identity == self.branch and "closed" in reads:
-                reads.append(row.identity)
-                if reads.count(self.branch) >= 2:
-                    return None
-            return local_head(project, orca, row)
+            def read(project, orca, row):
+                if row.identity == self.branch and "closed" in reads:
+                    reads.append(row.identity)
+                    if reads.count(self.branch) == 2 or persistent and reads.count(self.branch) > 2:
+                        return None
+                return local_head(project, orca, row)
 
-        with (self.closing(lambda: reads.append("closed")),
-              patch("fleet.finish.owned.local_head", side_effect=read),
-              patch("fleet.finish.owned.host_git", side_effect=host_git) as run):
+            with self.subTest(persistent=persistent):
+                shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                with self.store() as store:
+                    store.record_owned(15, "terminal", "mac", "pane-one")
+                    store.record_owned(15, "local_branch", "mac", self.branch, head=head)
+                    store.record_owned(15, "local_branch", "mac", other, head=head)
+                with (self.closing(lambda: reads.append("closed")),
+                      patch("fleet.finish.owned.local_head", side_effect=read),
+                      patch("fleet.finish.owned.host_git", side_effect=host_git) as run):
+                    code, out, err = self.cleanup("--act")
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(f"keep local_branch {self.branch}: local_branch {self.branch} changed during cleanup: "
+                              "it disappeared", out)
+                self.assertIn(f"keep local_branch {other}: ", out)
+                self.assertEqual(sorted(row.identity for row in self.owned()), sorted([self.branch, other]))
+                self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+                self.assertEqual(self.command("rev-parse", other), head)
+
+    def test_keeps_an_advisor_checkout_switched_to_another_commit_while_terminals_close(self):
+        path = self.advisor()
+        self.command("switch", "--detach", at=self.path)
+        with self.closing(lambda: self.command("switch", "--detach", "main", at=path)):
             code, out, err = self.cleanup("--act")
         self.assertEqual((code, err), (1, ""))
-        self.assertIn(f"keep local_branch {self.branch}: local_branch {self.branch} changed during cleanup", out)
-        self.assertIn(f"keep local_branch {other}: ", out)
-        self.assertEqual(sorted(row.identity for row in self.owned()), sorted([self.branch, other]))
-        self.assertFalse(any("-d" in call.args for call in run.call_args_list))
+        self.assert_stopped(out, f"advisor {path} changed during cleanup: its head moved",
+                            [("advisor", path), ("worktree", self.path), ("local_branch", self.branch)])
+        self.assertEqual(self.command("rev-parse", "HEAD", at=path), self.command("rev-parse", "main"))

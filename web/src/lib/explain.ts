@@ -1,7 +1,7 @@
 import { isTicket, type Ref, type Row } from './model.ts'
 
 export type Explanation = { title: string; bullets: string[] }
-type Context = { parent?: string | null; stale?: string | null }
+type Context = { stale?: string | null }
 
 const MOST = 3
 const LONGEST = 220
@@ -78,12 +78,10 @@ const sentencesOf = (unit: string) => unit.split(SENTENCE_END).map((text) => tex
 const ended = (text: string) => (/[\p{L}\p{N})]$/u.test(text) ? `${text}.` : text)
 const firstOf = (unit: string) => sentencesOf(unit).slice(0, 1)
 
-function missingText(body: string | null | undefined, parent: string | null | undefined) {
-  const why = body?.trim() ? 'The issue does not describe the work beyond its title.' : 'The issue has no description yet.'
-  return parent ? [why, `It is part of the Feature “${readableTitle(parent)}”.`] : [why]
-}
+const missingText = (body: string | null | undefined) =>
+  body?.trim() ? 'The issue does not describe the work beyond its title.' : 'The issue has no description yet.'
 
-export function explain(row: Pick<Row, 'title' | 'body' | 'contract'>, { parent, stale }: Context = {}): Explanation {
+export function explain(row: Pick<Row, 'title' | 'body' | 'contract'>, { stale }: Context = {}): Explanation {
   const title = readableTitle(row.title)
   const room = stale ? MOST - 1 : MOST
   const sections = sectionsOf(row.body ?? '')
@@ -105,7 +103,7 @@ export function explain(row: Pick<Row, 'title' | 'body' | 'contract'>, { parent,
     if (bullets.length < 2) take(purpose.flatMap(firstOf), MOST)
     if (!bullets.length) take([...purpose.flatMap(sentencesOf), ...work], MOST)
   }
-  if (!bullets.length) bullets.push(...missingText(row.body, parent).slice(0, room))
+  if (!bullets.length) bullets.push(missingText(row.body))
   if (stale) bullets.push(`This may be out of date. The issue was last read at ${stale}.`)
   return { title, bullets }
 }

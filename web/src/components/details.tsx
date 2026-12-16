@@ -175,9 +175,9 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
   )
 }
 
-export function Explanation({ m, row }: { m: Model; row: Row }) {
+export function Explanation({ row }: { row: Row }) {
   const stale = useContext(StaleSince)
-  const { title, bullets } = explain(row, { parent: m.find(row.parent)?.title, stale })
+  const { title, bullets } = explain(row, { stale })
   return (
     <>
       <h3 className="leading-5 font-semibold [overflow-wrap:anywhere]"><IssueLink row={row} className="underline decoration-faint hover:decoration-foreground">{title}</IssueLink></h3>
@@ -188,7 +188,7 @@ export function Explanation({ m, row }: { m: Model; row: Row }) {
   )
 }
 
-export function TicketName({ m, row, className, children }: { m: Model; row: Row; className?: string; children?: ReactNode }) {
+export function TicketName({ row, className, children }: { row: Row; className?: string; children?: ReactNode }) {
   const name = readableTitle(row.title)
   return (
     <Pop narrow label={`About #${row.number}`} trigger={
@@ -196,19 +196,24 @@ export function TicketName({ m, row, className, children }: { m: Model; row: Row
         className={cn('rounded-sm text-left decoration-faint underline-offset-3 [overflow-wrap:anywhere] hover:underline data-[state=open]:underline', className)}>
         {children ?? name}
       </button>
-    }><Explanation m={m} row={row} /></Pop>
+    }><Explanation row={row} /></Pop>
   )
 }
 
-export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
+export function Square({ row, wave }: { row: Row; wave: number }) {
   const kind = kindOf(row)
+  const name = readableTitle(row.title)
   return (
-    <Pop narrow label={`About #${row.number}`} trigger={
-      <button type="button" aria-label={`#${row.number} ${readableTitle(row.title)}, ${KIND_LABEL[kind]}, wave ${wave}`}
-        className="inline-flex h-7 items-center gap-1 rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground">
-        <Mark kind={kind} /><span aria-hidden>{row.number}</span>
-      </button>
-    }><Explanation m={m} row={row} /></Pop>
+    <li className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-start gap-x-1.5 text-xs leading-4">
+      <Mark kind={kind} className="mt-1.5" />
+      <IssueLink row={row} className="inline-flex min-h-7 items-start rounded-sm py-1.5 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11">#{row.number}</IssueLink>
+      <Pop narrow label={`About #${row.number}`} trigger={
+        <button type="button" title={name} aria-label={`#${row.number} ${name}, ${KIND_LABEL[kind]}, wave ${wave}`}
+          className="group flex min-h-7 items-start rounded-sm py-1.5 text-left decoration-faint underline-offset-3 hover:underline data-[state=open]:underline pointer-coarse:min-h-11">
+          <span className="line-clamp-2 [overflow-wrap:anywhere] group-focus-visible:line-clamp-none">{name}</span>
+        </button>
+      }><Explanation row={row} /></Pop>
+    </li>
   )
 }
 
@@ -233,7 +238,7 @@ export function TicketButton({ m, row, note, decisions }: { m: Model; row: Row; 
   return (
     <li className="grid grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 px-1.5 py-1.5 sm:grid-cols-[16px_minmax(0,1fr)_auto]">
       <Mark kind={kind} className="mt-0.5" />
-      <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName m={m} row={row} className="min-w-0 font-medium" /></span>
+      <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>
       <Evidence m={m} row={row} label={label || head.label} className="col-start-2 -mx-1 justify-self-start px-1 text-xs leading-5 text-muted-foreground hover:text-foreground sm:col-start-auto sm:mx-0">
         <span className="min-w-0 [overflow-wrap:anywhere] sm:max-w-[min(40vw,11rem)] sm:truncate">{label || (asks || decisions ? 'Full question' : 'Evidence')}</span>
       </Evidence>

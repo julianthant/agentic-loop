@@ -13,7 +13,7 @@ function Holder({ m, repo, entry, children }: { m: Model | null; repo: string; e
   return (
     <>
       <a className="hover:underline" href={`https://github.com/${repo}/issues/${entry.issue}`}>#{entry.issue}</a>{children}
-      <span className="block">{m && row ? <TicketName m={m} row={row} /> : entry.title}</span>
+      <span className="block">{m && row ? <TicketName row={row} /> : entry.title}</span>
     </>
   )
 }

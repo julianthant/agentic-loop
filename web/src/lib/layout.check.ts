@@ -35,7 +35,7 @@ assert.ok(cell.indexOf('<IssueLink') >= 0 && cell.indexOf('<IssueLink') < cell.i
 const info = part(details, 'export function Explanation', 'export function ')
 assert.match(info, /explain\(row/, 'the explanation is worked out from the current row on every render')
 assert.doesNotMatch(info, /useState|useMemo|useRef|StageTrack|Who|Warnings|Notes|StatusBadge|pull_request|dangerouslySetInnerHTML/, 'the explanation holds only the title and bullets')
-for (const name of ['export function TicketName', 'export function Square']) assert.match(part(details, name, '\nexport function '), /<Explanation m=\{m\} row=\{row\}/, `${name} opens the shared explanation`)
+for (const name of ['export function TicketName', 'export function Square']) assert.match(part(details, name, '\nexport function '), /<Explanation row=\{row\}/, `${name} opens the shared explanation`)
 const square = part(details, 'export function Square', '\nexport function ')
 assert.match(square, /<IssueLink row=\{row\}[\s\S]*#\{row\.number\}<\/IssueLink>[\s\S]*<Pop /, 'a wave number links to GitHub beside the title that opens the popover')
 assert.doesNotMatch(part(square, '<Pop ', '</Pop>'), /\{row\.number\}<|<IssueLink/, 'the number stays outside the popover trigger')

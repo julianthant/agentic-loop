@@ -37,7 +37,7 @@ const Title = ({ m, row }: { m: Model; row: Row }) => {
   return (
     <div className="grid min-w-0 justify-items-start gap-2">
       <IssueLink row={row} className="text-muted-foreground hover:text-foreground">#{row.number}</IssueLink>
-      <TicketName m={m} row={row} className="font-semibold" />
+      <TicketName row={row} className="font-semibold" />
       {parent && <p className="text-muted-foreground [overflow-wrap:anywhere]">{readableTitle(parent.title)}</p>}
       {place && <p title={place.reason} className="text-muted-foreground [overflow-wrap:anywhere]">{place.title}</p>}
     </div>
@@ -105,7 +105,7 @@ export function RoadmapGrid({ m }: { m: Model }) {
       <Records title="Coordination" note="Records that organise work and are not counted as tickets" rows={m.coordination}>
         {(row) => (
           <p className="flex min-w-0 items-start gap-1.5 px-1.5 py-1.5 text-[13px] leading-5">
-            <IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName m={m} row={row} className="min-w-0 font-medium" />
+            <IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" />
           </p>
         )}
       </Records>
@@ -166,7 +166,7 @@ function Waves({ m }: { m: Model }) {
       <div className="flex flex-wrap items-center justify-between gap-3">{filter}<Legend /></div>
       {!rows.length && <Empty>{titles.length ? `No open tickets in ${titles.join(', ')}.` : 'No open tickets to place on the graph.'}</Empty>}
       <div className={cn('overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]', !rows.length && 'hidden')}>
-        <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 200 + waves.length * 120 }}>
+        <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 260 + waves.length * 190 }}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
           <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
@@ -191,10 +191,10 @@ function Waves({ m }: { m: Model }) {
                     const c = r.cells.get(w)
                     return (
                       <td key={w} className={cn('px-1.5 py-2 align-top', band(w))}>
-                        {c && <span className="flex flex-wrap items-start gap-0.5">
-                          {c.done > 0 && <span className="mr-1 inline-flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
-                          {c.open.map((row) => <Square key={row.number} m={m} row={row} wave={w} />)}
-                        </span>}
+                        {c && <>
+                          {c.done > 0 && <span className="flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
+                          {c.open.length > 0 && <ul className="grid">{c.open.map((row) => <Square key={row.number} row={row} wave={w} />)}</ul>}
+                        </>}
                       </td>
                     )
                   })}

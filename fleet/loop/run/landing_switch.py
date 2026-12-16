@@ -10,9 +10,11 @@ from fleet.github.landing import LandingPulls
 from fleet.loop.decide.batch_admission import ready
 from fleet.loop.decide.batch_run import identity
 from fleet.loop.decide.landing_mode import batch_settings
+from fleet.loop.run import metadata
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.landing import LANDING_STATES
-from fleet.loop.run.landing_cycle import configured, landing_lock
+from fleet.loop.run.landing_cycle import landing_lock
+from fleet.loop.run.metadata import configured
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
@@ -156,6 +158,8 @@ def switch(project, target, *, head=None, cutover=None, others=()):
         else:
             heads = pinned(store.ticket_rounds(repo), head, cutover, others)
             settings = checked(settings_at(project, head))
+            if configured(project) is None:
+                raise RuntimeError(f"a cutover needs this checkout to match the running loop: {metadata.UNMATCHED}")
             changes = dict(mode="batch", phase="cutover", settings=settings,
                            cutover={"head": head, "heads": heads, "generation": None})
         if target == "batch":

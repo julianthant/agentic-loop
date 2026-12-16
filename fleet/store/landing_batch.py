@@ -321,5 +321,5 @@ def landing_status(path):
                 if batch:
                     return view | batch
             return dict(view, stage="interrupted", generation=-issue, blockers=["missing batch record"])
-    except (sqlite3.Error, ValueError, OSError) as error:
+    except (sqlite3.Error, ValueError, OSError, StoreError) as error:
         raise StoreError(f"Cannot read landing status: {error}") from error

@@ -12,6 +12,8 @@ def prepare(loop, project, state, store, row, info, git):
     pulls = LandingPulls(repo, state.branch, project.base_branch)
     pull = pulls.find()
     title, body = landing.landing_metadata(loop, project, state, None)
+    if metadata.configured(project) is None:
+        raise landing.LandingWait(f"{metadata.UNMATCHED}. Restore it before the pull request is prepared")
     number = (pull or pulls.create(title, body))["number"]
     store.record_owned(issue, "pr", "", str(number))
     loop.orcas[state.host].link_pr(state.worktree, number)

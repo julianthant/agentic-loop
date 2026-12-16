@@ -1,5 +1,7 @@
 import json
 
+from .errors import StoreError
+
 GATE_ROUND = "Gate round: "
 MODE_SCHEMA = "CREATE TABLE IF NOT EXISTS landing_modes (repository TEXT PRIMARY KEY, record TEXT NOT NULL)"
 SERIAL = {"revision": 0, "mode": "serial", "phase": "steady", "settings": {}, "cutover": None, "at": None}
@@ -7,7 +9,7 @@ SERIAL = {"revision": 0, "mode": "serial", "phase": "steady", "settings": {}, "c
 
 def read_mode(db, repo):
     row = db.execute("SELECT record FROM landing_modes WHERE repository = ?", (repo,)).fetchone()
-    return json.loads(row[0]) if row else dict(SERIAL)
+    return complete(repo, row[0]) if row else dict(SERIAL)
 
 
 def switched(record):
@@ -15,18 +17,24 @@ def switched(record):
 
 
 def complete(repo, text):
-    record = json.loads(text)
-    if not isinstance(record, dict) or not SERIAL.keys() <= record.keys():
-        raise ValueError(f"the saved landing mode of {repo} is corrupt")
-    return {"repository": repo} | record
+    try:
+        record = json.loads(text)
+    except ValueError:
+        record = None
+    if not isinstance(record, dict) or not SERIAL.keys() <= record.keys() or not isinstance(record["settings"], dict):
+        raise StoreError(f"the saved landing mode of {repo} is corrupt")
+    return record
 
 
 def saved_landing(db):
-    rows = [complete(repo, text) for repo, text in db.execute(
+    rows = [{"repository": repo} | complete(repo, text) for repo, text in db.execute(
         "SELECT repository, record FROM landing_modes ORDER BY repository")]
-    active = [row for row in rows if row["mode"] == "batch"] or [row for row in rows if switched(row)]
+    batches = [row for row in rows if row["mode"] == "batch"]
+    aliases = {row["repository"].casefold() for row in batches}
+    active = batches + [row for row in rows if row["mode"] != "batch" and switched(row)
+                        and row["repository"].casefold() not in aliases]
     if len(active) > 1:
-        raise ValueError("more than one saved landing mode is active: " + ", ".join(row["repository"] for row in active))
+        raise StoreError("more than one saved landing mode is active: " + ", ".join(row["repository"] for row in active))
     return next(iter(active or rows), None)
 
 

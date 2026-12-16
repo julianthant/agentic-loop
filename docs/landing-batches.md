@@ -80,5 +80,7 @@ members and cleanup for every generation.
 
 If `fleet.toml` stops matching the saved settings, or its batch keys no longer load, the active batch finishes
 on the saved ones and no new batch is cut. Restart, drain, abandon and the switch to serial still work. Fix
-`fleet.toml` before the next restart once the project is serial. The loop raises a landing decision for a
+`fleet.toml` before the next restart once the project is serial. A cutover and every new task PR need a
+`fleet.toml` that loads and names the running repository and base branch. Fleet refuses to start or recover
+an active batch whose saved mode is missing or damaged. The loop raises a landing decision for a
 waiting ticket. A batch that waits for more than 15 minutes raises one with its blockers.

@@ -51,9 +51,14 @@ def projects_at(roots, machine):
 
 def saved_landing(database):
     try:
-        return landing_status(database).get("landing") or {}
+        view = landing_status(database)
     except StoreError as error:
         raise ConfigError(f"could not read the saved landing mode in {database}: {error}") from error
+    saved = view.get("landing") or {}
+    if view["generation"] is not None and (saved.get("mode") != "batch" or saved["repository"] != view.get("repository")):
+        raise ConfigError(f"batch generation {view['generation']} is active in {database} without its saved batch mode. "
+                          "Restore that record first")
+    return saved
 
 
 def load_saved_project(root, *, known_hosts=None):

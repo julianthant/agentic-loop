@@ -1,12 +1,12 @@
 from dataclasses import replace
 from functools import partial
 
-from fleet.config.project import ConfigError
 from fleet.github.batch import contains_member
 from fleet.github.checkout import ensure_commit
-from fleet.loop.decide.landing_mode import batch_settings, closed_work, may_prepare, mode_problem, paused_work
-from fleet.loop.run import batch_landing, landing, landing_tracking, metadata, rounds
+from fleet.loop.decide.landing_mode import closed_work, may_prepare, mode_problem, paused_work
+from fleet.loop.run import batch_landing, landing, landing_tracking, rounds
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.metadata import configured
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
@@ -22,13 +22,6 @@ def landing_lock(project, *, blocking=True):
 
 def job_key(project):
     return project.repository, "landing batch"
-
-
-def configured(project):
-    try:
-        return batch_settings(metadata.configuration(replace(project, landing=None)))
-    except (ConfigError, OSError, UnicodeError):
-        return None
 
 
 def read(loop, project):

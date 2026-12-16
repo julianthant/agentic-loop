@@ -46,7 +46,8 @@ def mode_problem(mode, configured, active):
             return ("the first batch ended, but its cutover head and fleet.toml settings are not both on the base checkout. "
                     "Drain, then switch again or return to serial")
         if configured is None:
-            return "fleet.toml does not load, so the first batch is not cut. Fix it, or drain and return to serial"
+            return ("fleet.toml does not load, or names another repository or base branch, so the first batch is not cut. "
+                    "Fix it, or drain and return to serial")
     elif configured != mode["settings"]:
         return ("fleet.toml no longer matches the saved batch settings. Restore them, or drain and switch, "
                 "before another batch is cut")

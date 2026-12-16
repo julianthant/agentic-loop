@@ -1,5 +1,8 @@
 import json
+import os
+import sys
 from argparse import ArgumentTypeError
+from dataclasses import asdict
 from functools import partial
 from hashlib import sha256
 from itertools import pairwise
@@ -8,12 +11,18 @@ from pathlib import Path
 
 from fleet.cli.force_land import require_operator
 from fleet.cli.lease import _issue_number
+from fleet.cli import start
+from fleet.cli.loop import load_saved_project
 from fleet.cli.start import Refused, add_common, find_ticket
+from fleet.config.machine import WSL_HOST, config_dir, load_machine
 from fleet.github.checkout import common_directory, contains_commit, read_checkout
+from fleet.loop.run.actions import Project
 from fleet.loop.run.board import IN_FLIGHT
 from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.log import failure_message
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
+from fleet.store.accounts import AccountsStore
 from fleet.store.authors import COMMIT, history_gap
 from fleet.store.review_history import Proof, Unproven, inspect_history, recover_bases
 
@@ -29,6 +38,7 @@ def add_parser(verbs):
         verb.add_argument("issue", type=_issue_number)
         verb.add_argument("commit", type=commit_arg, help="full SHA of the pushed head waiting for review")
         add_common(verb, action)
+    inspect.set_defaults(run_control=inspect_command)
     repair.add_argument("--expect", required=True, metavar="PROOF", help="the proof value the inspection printed")
     repair.set_defaults(operator_shell=True)
 
@@ -37,6 +47,33 @@ def commit_arg(value):
     if not COMMIT.fullmatch(value):
         raise ArgumentTypeError("commit must be a full 40-character SHA")
     return value
+
+
+def inspect_command(args):
+    try:
+        if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
+            return start.relay(args)
+        result = run_inspect(args, saved_controls(args))
+    except (RuntimeError, OSError, ValueError) as error:
+        print(f"fleet {args.verb}: {failure_message(error)}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+def saved_controls(args):
+    root, accounts = args.project.resolve(), config_dir() / "accounts.sqlite3"
+    database = root / "roadmap" / "project.sqlite3"
+    if not database.is_file() or not accounts.is_file():
+        raise Refused("this checkout has no saved Fleet records to inspect")
+    machine = load_machine()
+    host = machine["accounts"].get("local_host", "local")
+    config = load_saved_project(root, known_hosts={host, WSL_HOST, *machine["hosts"]})
+    if host not in config["hosts"]:
+        raise Refused(f"this host {host!r} is not one of the project's hosts")
+    project = Project(config["repository"], root, database, config["base_branch"], {host: str(root)})
+    return start.Controls(machine, project, host, start.TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")),
+                          AccountsStore(accounts))
 
 
 def run_inspect(args, controls):
@@ -94,30 +131,36 @@ def prove(history, *, repo, commit, branch, host, source):
     check_log(checkout.branch_log, "branch")
     check_switches(checkout, branch, sessions[0]["started_at"])
 
+    logs = {"worktree": checkout.head_log, "branch": checkout.branch_log}
+    check_writers(history, logs.values())
+
     bases, windows, filled = {}, {}, [dict(entry) for entry in sessions]
     for index, (entry, launch, name) in enumerate(zip(sessions, launches, names)):
+        end = settled_by(history, launch, entry["started_at"])
         if entry["base"]:
-            found = heads_during(checkout.head_log, launch.reserved_at, entry["started_at"])
-            agreed = entry["base"] in found
+            check_known(entry, launch, name, logs, end)
         else:
-            anchor = max(known for known in range(index) if sessions[known]["base"])
-            end = settled_by(history, launches[anchor], launch, entry["started_at"])
             if index + 1 < len(launches) and launches[index + 1].reserved_at <= end:
                 raise Unproven(f"{name} overlaps the next session")
-            windows[entry["dispatch"]] = [launch.reserved_at, end]
-            found = heads_during(checkout.head_log, launch.reserved_at, end)
-            if len(found) != 1 or found != heads_during(checkout.branch_log, launch.reserved_at, end):
+            found = {head_before(log, launch.reserved_at) for log in logs.values()}
+            if len(found) != 1 or None in found or moved(logs.values(), launch.reserved_at, end):
                 raise Unproven(f"the branch moved while {name} was starting")
-            bases[entry["dispatch"]] = filled[index]["base"] = found[0]
-            agreed = True
-        if not agreed or launch.start.get("base") not in (None, filled[index]["base"]):
+            windows[entry["dispatch"]] = [launch.reserved_at, end]
+            bases[entry["dispatch"]] = filled[index]["base"] = found.pop()
+        if launch.start.get("base") not in (None, filled[index]["base"]):
             raise Unproven(f"{name} has conflicting starting commits")
     if gap := history_gap(filled, lambda base: contains_commit(checkout.top, base, commit)):
         raise Unproven(gap)
     evidence = {"repository": repo, "issue": state.issue, "commit": commit, "branch": branch, "host": host,
                 "worktree": str(checkout.top), "sessions": sessions, "bases": bases, "windows": windows,
-                "launches": [[launch.request, launch.terminal, launch.reserved_at] for launch in launches]}
+                "launches": [launch_evidence(launch) for launch in history.launches],
+                "logs": {kind: [asdict(move) for move in log] for kind, log in logs.items()}}
     return Proof(sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), bases, evidence)
+
+
+def launch_evidence(launch):
+    kept = {key: value for key, value in asdict(launch).items() if key != "settled_at"}
+    return kept | {"start": {key: value for key, value in launch.start.items() if key != "brief"}}
 
 
 def check_idle(history):
@@ -170,14 +213,39 @@ def check_switches(checkout, branch, started_at):
         raise Unproven("the worktree switched branches after its first coder session")
 
 
-def settled_by(history, anchor, launch, started_at):
-    earlier = [other for other in history.launches if other.dispatch and other.dispatch != launch.dispatch
-               and anchor.reserved_at <= other.reserved_at <= launch.reserved_at]
-    if any(other.exited_at is None for other in earlier):
-        raise Unproven("an earlier worker has no confirmed exit")
-    return max(started_at, *(other.exited_at for other in earlier))
+def check_writers(history, logs):
+    listed = {entry["dispatch"] for entry in history.sessions}
+    workers = [launch for launch in history.launches if launch.dispatch]
+    if any(worker.exited_at is None or worker.exited_at < worker.reserved_at for worker in workers):
+        raise Unproven("a worker has no confirmed exit")
+    if any(worker.dispatch not in listed and moved(logs, worker.reserved_at, worker.exited_at) for worker in workers):
+        raise Unproven("the branch moved while an unrecorded worker was running")
 
 
-def heads_during(log, start, end):
-    before = [move.new for move in log if move.at < floor(start)]
-    return [*before[-1:], *(move.new for move in log if floor(start) <= move.at <= floor(end))]
+def check_known(entry, launch, name, logs, end):
+    started_at = entry["started_at"]
+    for kind, log in logs.items():
+        found = {head_before(log, launch.reserved_at), *(move.new for move in moves(log, launch.reserved_at, started_at))}
+        if found == {None}:
+            raise Unproven(f"the {kind} history does not cover {name}")
+        if entry["base"] not in found:
+            raise Unproven(f"{name} has conflicting starting commits")
+    if end > started_at and moved(logs.values(), started_at, end):
+        raise Unproven(f"the branch moved while a worker from before {name} was running")
+
+
+def settled_by(history, launch, started_at):
+    return max([started_at, *(other.exited_at for other in history.launches
+                              if other.dispatch and other.reserved_at < launch.reserved_at)])
+
+
+def head_before(log, at):
+    return next((move.new for move in reversed(log) if move.at < floor(at)), None)
+
+
+def moves(log, start, end):
+    return [move for move in log if floor(start) <= move.at <= floor(end)]
+
+
+def moved(logs, start, end):
+    return any(moves(log, start, end) for log in logs)

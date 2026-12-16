@@ -196,3 +196,22 @@ class AttentionTest(TestCase):
         self.block()
         self.card["step"]["text"] = "waiting: operator approval"
         self.assertEqual(self.attention()["state"], "operator")
+
+    def test_worker_stop_keeps_its_text_until_answer_relay(self):
+        self.row["labels"] = []
+        self.card.clear()
+        self.card["id"] = "card"
+        self.store.open_question("stop", "worker")
+        mail = self.tracking.decisions
+        mail.add(Decision("stop", "stop", "dispatch:worker", "Stopped", "Worker stopped", 100))
+        with patch("fleet.tracking.api.state.time", return_value=701):
+            waiting = self.tracking.read("issues", REPO, None)["data"][0]["waiting"]
+            self.assertEqual(waiting["questions"], [
+                {"id": "stop", "text": "Stop from dispatch:worker is still waiting to be forwarded. Worker stopped"}])
+        mail.mark_forwarded("stop", "forward")
+        waiting = self.tracking.read("issues", REPO, 7)["data"]["waiting"]
+        self.assertEqual(waiting["questions"], [{"id": "stop", "text": "Worker stopped"}])
+        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.assertTrue(mail.record_answer("forward", "Please continue"))
+        self.assertIsNone(self.tracking.read("issues", REPO, 7)["data"]["waiting"])
+        self.assertEqual(self.attention(), {"state": "answered", "delivery": "relay", "decisions": [], "blockers": []})

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { activeView } from './active.ts'
 import { headlineOf, leadOf } from './attention.ts'
-import type { Harness, Round, Row } from './model.ts'
+import type { Attention, Harness, Round, Row } from './model.ts'
 import { withSignals } from './panels.ts'
 import { build, kindOf, trackOf, whoOf, type LiveLease } from './roadmap.ts'
 
@@ -15,12 +15,15 @@ const R = (number: number, o: Partial<Row> = {}): Row => ({
   number, title: `area / t${number}`, state: 'open', milestone: { number: 1, title: 'A' }, parent: null, sub_issues: [], type: { name: 'Task' },
   card: { status: { name: 'In Progress' }, stage: { name: 'Coding' } }, leases: [], blocked_by: [], ...o,
 })
+const attention = (state: Attention['state'], o: Partial<Attention> = {}) => ({ attention: { state, decisions: [], blockers: [], delivery: null, ...o } })
+const decides = (text: string | null, id = 'q1') => attention('operator', { decisions: [{ id, text }] })
 const times = (row: Row) => whoOf(row, NOW)[0].items.map((item) => item.text)
 const warned = (row: Row) => whoOf(row, NOW)[0].items.filter((item) => item.warn).map((item) => item.text)
 
 const path = `src/${'deeply-nested-module/'.repeat(14)}runtime-environment.ts`
 const body = `#7: Task CI is red on 05a25cfe7f.\n\n    at ${path}\n\nThe brief owns three paths and the fix needs a fourth.\nMay this ticket also edit ${'`'}fleet/store/leases.py${'`'}?\n\nRecommendation: yes, one import.`
 const asking = R(7, {
+  ...attention('orchestrator'),
   card: { status: { name: 'In Progress' }, stage: { name: 'Coding' }, step: { text: 'Waiting on: operator' } },
   round: round({ asking: true, ci_rounds: 2, fix_rounds: 1 }), leases: [lease({ harness: idle })],
   waiting: { questions: [{ id: 'q1', text: `Question from term_1 is still waiting to be forwarded. ${body}` }], question_hold: false },
@@ -36,19 +39,22 @@ assert.deepEqual(question.warnings, ['Question from term_1 is still waiting to b
   'Fleet warnings stay apart from the question')
 assert.deepEqual(trackOf(flagged), ['waiting', 'pending', 'pending', 'pending'], 'a question is not a failed check')
 const listed = activeView([flagged], REPO).needsYou
-assert.deepEqual(listed.map((e) => e.reason), ['May this ticket also edit `fleet/store/leases.py`?'], 'the list stays compact')
+assert.deepEqual(listed, [], 'a question Fleet handles asks nothing of the operator')
 
-const linked = { ...asking, card: { ...asking.card, stage: { name: 'Needs you' } }, round: round({ asking: true, hold: 'question' }) }
+const linked = { ...asking, ...decides(asking.waiting!.questions[0].text), card: { ...asking.card, stage: { name: 'Needs you' } }, round: round({ asking: true, hold: 'question' }) }
 assert.equal(headlineOf(linked).label, 'Needs you', 'a question the orchestrator linked to a hold is a confirmed decision')
-const hold = R(8, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick the release window' } }, round: round({ hold: 'operator' }) })
+assert.deepEqual(headlineOf(linked).notes.map((n) => [n.label, n.lead]), [[null, 'May this ticket also edit `fleet/store/leases.py`?'], ['Recommendation', 'yes, one import.']],
+  'the decision and its recommendation each show once')
+assert.deepEqual(activeView([linked], REPO).needsYou.map((e) => e.reason), ['May this ticket also edit `fleet/store/leases.py`?'], 'the list stays compact')
+const hold = R(8, { ...decides('Pick the release window', 'hold:1'), card: { stage: { name: 'Needs you' }, step: { text: 'Pick the release window' } }, round: round({ hold: 'operator' }) })
 assert.deepEqual([headlineOf(hold).label, headlineOf(hold).notes[0].lead], ['Needs you', 'Pick the release window'])
 const unrounded = { ...asking, card: { status: { name: 'In Progress' }, stage: { name: 'Coding' } }, round: null }
-assert.deepEqual([kindOf(unrounded), headlineOf(unrounded).label], ['you', 'Worker question'], 'a question shows before the first stored round')
+assert.deepEqual([kindOf(unrounded), headlineOf(unrounded).label], ['wait', 'Worker question'], 'a question shows before the first stored round')
 const textless = { ...asking, card: null, waiting: { questions: [{ id: 'q', text: null }], question_hold: false } }
 assert.equal(headlineOf(textless).notes[0].lead, 'The question text is not available')
 const two = { ...asking, waiting: { questions: [{ id: 'a', text: 'Use A or B?' }, { id: 'b', text: 'Drop the flag?' }], question_hold: false } }
 assert.deepEqual(headlineOf(two).notes.map((n) => [n.label, n.lead]), [[null, 'Use A or B?'], ['Another question', 'Drop the flag?']])
-const orchestrator = R(9, { card: { status: { name: 'Waiting' }, step: { text: 'Waiting on: orchestrator (merge slot)' } } })
+const orchestrator = R(9, { ...attention('orchestrator'), card: { status: { name: 'Waiting' }, step: { text: 'Waiting on: orchestrator (merge slot)' } } })
 assert.equal(headlineOf(orchestrator).label, 'Waiting on orchestrator')
 
 assert.deepEqual(leadOf('Decision: keep the old key.\nWhy? It is stored.'), { lead: 'keep the old key.', full: 'Decision: keep the old key.\nWhy? It is stored.' })
@@ -73,7 +79,7 @@ const failure = R(11, { round: round({ state: 'ci_failed', ci_rounds: 3, blocked
 assert.deepEqual([headlineOf(failure).label, headlineOf(failure).notes[0].tone, headlineOf(failure).counters], ['Blocked', 'blk', 'CI 3/3 · FIX 0/3'])
 assert.deepEqual(headlineOf(failure).warnings, ['Loop decision: model drift'], 'a warning that repeats the reason is shown once')
 assert.ok(trackOf(failure)!.includes('failed'))
-const failedAsking = { ...failure, round: { ...failure.round!, asking: true }, waiting: { questions: [{ id: 'q', text: 'Skip the flake?' }], question_hold: false } }
+const failedAsking = { ...failure, ...attention('orchestrator'), round: { ...failure.round!, asking: true }, waiting: { questions: [{ id: 'q', text: 'Skip the flake?' }], question_hold: false } }
 assert.deepEqual(headlineOf(failedAsking).notes.map((n) => [n.label, n.lead]), [[null, 'Skip the flake?'], ['Recorded block', 'stuck: 3 red CI rounds']])
 assert.ok(trackOf(failedAsking)!.includes('failed'), 'a question does not hide a red check')
 
@@ -96,4 +102,50 @@ assert.equal(headlineOf(failure).question, false, 'a Fleet warning is not a work
 
 const unleased = R(15)
 assert.deepEqual([whoOf(unleased, NOW), kindOf(unleased), headlineOf(unleased).notes], [[], 'ready', []], 'a ticket with no lease claims no worker')
+
+const operatorStep = { card: { status: { name: 'Waiting' }, stage: { name: 'Needs you' }, step: { text: 'Waiting on: operator' } }, labels: [{ name: 'wait:operator' }] }
+const parkedRound = { round: round({ blocked: 'Waiting on: operator', needs_person: true }) }
+const says = (row: Row) => { const h = headlineOf(row); return [h.label, h.kind, h.notes.map((n) => n.lead)] }
+const on2 = { blockers: [{ repository: REPO, number: 2 }] }
+for (const extra of [{}, parkedRound, { leases: [lease({ harness: idle })], round: round() }]) {
+  const m = build([R(1, { ...operatorStep, ...extra, ...attention('waiting', on2) }), R(2, { html_url: 'https://github.com/o/p/issues/2' })], [], REPO)
+  const row = m.by.get(1)!
+  assert.deepEqual(says(row), ['Waiting', 'wait', ['Waiting for o/p#2']], 'an answered dependent waits on the issue that blocks it')
+  assert.deepEqual(m.blockers(row).map((b) => b.html_url), ['https://github.com/o/p/issues/2'], 'the blocker has a link')
+  assert.deepEqual([m.you, m.waiting.map((t) => t.number)], [0, [1]], 'the counts agree that nobody is asked')
+}
+const faraway = build([R(1, attention('waiting', { blockers: [{ repository: 'x/y', number: 4 }] }))], [], REPO)
+assert.deepEqual(faraway.blockers(faraway.by.get(1)!).map((b) => b.html_url), ['https://github.com/x/y/issues/4'], 'a blocker outside the feed still has a link')
+
+for (const [delivery, text] of [['relay', /relay/], ['saved', /saved/], ['pending', /about to wake/], ['claimed', /is waking/], ['sent', /no confirmation/]] as const) {
+  const waking = build([R(1, { ...operatorStep, ...parkedRound, ...attention('answered', { delivery }), signals: ['Loop decision: Waiting on: operator'] })], [], REPO)
+  const head = headlineOf(waking.by.get(1)!)
+  assert.deepEqual([head.label, waking.you], ['Answered', 0], 'an answer is settled while the worker wakes')
+  assert.match(head.fleet!, text)
+  assert.deepEqual(head.notes.map((n) => n.lead), [head.fleet], 'the old wait is not asked again')
+  assert.deepEqual(head.warnings, [], 'a loop line that repeats the settled wait is not a warning')
+}
+const stuckDelivery = headlineOf(R(1, attention('operator', { decisions: [{ id: 'n', text: 'Ship it?' }], delivery: 'sent' })))
+assert.deepEqual([stuckDelivery.label, stuckDelivery.notes.map((n) => n.label)], ['Needs you', [null, 'Delivery']], 'a new question keeps the earlier delivery visible')
+const sideQuestion = headlineOf({ ...asking, ...decides('gate pending: copy proof', 'gate:g') })
+assert.deepEqual(sideQuestion.notes.map((n) => n.label), [null, 'Worker question'], 'a worker question beside a gate stays marked as one')
+
+const unsure = { ...operatorStep, ...parkedRound }
+const [stale, missing] = [headlineOf(R(1, { ...unsure, ...attention('stale') })), headlineOf(R(1, { ...unsure, ...attention('unknown') }))]
+assert.deepEqual([stale.label, missing.label, stale.kind, missing.kind], ['Unconfirmed', 'Unconfirmed', 'wait', 'wait'])
+assert.match(stale.warnings[0], /out of date/)
+assert.match(missing.warnings[0], /cannot confirm/)
+assert.deepEqual(headlineOf(R(1, { round: round({ state: 'reviewing' }), ...attention('stale') })).label, 'Reviewing', 'a stale read keeps the stage of a ticket that asks nothing')
+const lastKnown = headlineOf(R(1, { ...unsure, ...attention('stale', { decisions: [{ id: 'w', text: 'Waiting on: operator' }] }) }))
+assert.deepEqual([lastKnown.label, lastKnown.warnings.length], ['Needs you', 1], 'a last known decision stays, marked as out of date')
+
+const gated = build([R(1, { round: round({ blocked: 'gate pending: copy proof' }), ...attention('operator', { ...on2, decisions: [{ id: 'gate:g', text: 'gate pending: copy proof' }] }) }), R(2)], [], REPO)
+assert.deepEqual(says(gated.by.get(1)!), ['Needs you', 'you', ['gate pending: copy proof']], 'a protected gate stays visible on a blocked ticket')
+assert.deepEqual([gated.you, gated.blockers(gated.by.get(1)!).map((b) => b.number)], [1, [2]])
+
+const frames = [decides('Use A?', 'm1'), attention('answered', { delivery: 'saved' }), attention('none'), decides('Use A?', 'm2'), decides('Use A?', 'm2')]
+assert.deepEqual(frames.map((frame) => {
+  const m = build([R(1, { ...operatorStep, ...frame })], [], REPO)
+  return [m.you, activeView([...m.by.values()], REPO).needsYou.length]
+}), [[1, 1], [0, 0], [0, 0], [1, 1], [1, 1]], 'the roadmap count and Needs action agree after every refresh')
 console.log('attention ok')

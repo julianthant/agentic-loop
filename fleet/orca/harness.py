@@ -22,38 +22,30 @@ def quota_lines(tail):
     return limits, latest
 
 
-def reported_model(payload):
-    path = payload.get("transcript_path")
-    if isinstance(path, str) and path:
-        try:
-            transcript = Path(path)
-            if transcript.is_file():
-                with transcript.open("rb") as stream:
-                    for line in _recent_lines(stream):
-                        model = _record_model(line)
-                        if valid_model_id(model):
-                            return model
-        except (OSError, ValueError):
-            pass
+def transcript_lines(path):
+    if not isinstance(path, str) or not path:
+        return []
+    try:
+        transcript = Path(path)
+        if transcript.is_file():
+            with transcript.open("rb") as stream:
+                size = stream.seek(0, 2)
+                offset = max(0, size - 256 * 1024)
+                stream.seek(offset)
+                lines = stream.read(size - offset).split(b"\n")
+                return lines[1:] if offset else lines
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def reported_model(payload, lines):
+    for line in reversed(lines):
+        model = _record_model(line)
+        if valid_model_id(model):
+            return model
     model = payload.get("model")
     return model if valid_model_id(model) else None
-
-
-def _recent_lines(stream):
-    offset = stream.seek(0, 2)
-    partial = []
-    while offset:
-        length = min(offset, 64 * 1024)
-        offset -= length
-        stream.seek(offset)
-        first, *lines = stream.read(length).split(b"\n")
-        if lines:
-            partial.append(lines.pop())
-            yield b"".join(reversed(partial))
-            yield from reversed(lines)
-            partial.clear()
-        partial.append(first)
-    yield b"".join(reversed(partial))
 
 
 def _record_model(line):

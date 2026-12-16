@@ -17,20 +17,24 @@ stand alone above their lists.
 | `Milestone:` | The title of the issue's open milestone | Every record |
 | `Stop when:` | The event that ends the work | Task, Bug |
 | `Owned paths:` | Comma-separated [pathspecs](rounds.md#loop-owned-task-ci), or `none` | Task, Bug |
+| `Do not touch:` | Exclusions or `none` | Manual Task, Bug |
+| `Observed:` | What happened | Manual Bug |
+| `Expected:` | What should happen | Manual Bug |
+| `Reproduction:` | Steps or evidence that demonstrate the failure | Manual Bug |
 | `Branch:` | A branch under `task/` or `feasibility/` | Task, Bug |
 | `Checks:` | The commands or CI that prove the outcome | Task, Bug |
 | `Skills:` | Skill names, or `none` | Task, Bug |
 | `Tier:` | A configured tier. `top` only advises, so no coder starts on it | Task, Bug |
 | `Kind:` | `backend` or `ui` | Task, Bug |
 | `Gate:` | The proof a round must clear, or `none` | Task, Bug |
-| `Acceptance:` | One or more list items, each naming its seam | Task, Bug |
-| `Parent:` | One `owner/name#n` or `#n`, or `none` | Optional |
-| `Blocked by:` | Comma-separated `owner/name#n` or `#n`, or `none` | Optional |
+| `Acceptance:` | One or more completion criteria. Name the seam for work | Feature, Task, Bug |
+| `Parent:` | An open Feature (`owner/name#n` or `#n`) or `none` with standalone approval | Manual Task, Bug. Optional on Feature |
+| `Blocked by:` | Comma-separated open issues (`owner/name#n` or `#n`) or `none` | Manual Task, Bug. Optional on Feature |
 | `Record:` | `coordination`, for an issue that only groups other work | Coordination |
 | `Standalone:` | `approved`, then the reason the ticket has no parent | Standalone |
 
-`fleet ticket --body-file` still requires only the fields listed in the [README](../README.md#tickets).
-The audit also reports a missing `Summary:`, `Acceptance:` or `Gate:`.
+See [manual ticket authoring](ticket-authoring.md) for complete examples and retry instructions.
+Publication checks the brief and native links before writing. The audit reports issues in existing records.
 
 ## Who reads what
 
@@ -43,8 +47,9 @@ The audit also reports a missing `Summary:`, `Acceptance:` or `Gate:`.
 
 ## Example briefs
 
-A person or planner publishes Task and Standalone briefs with `fleet ticket`. Feature and Coordination
-issues are written in GitHub. A program that files issues uses the Automatic Bug form. The full-suite
+Use `fleet ticket` for a Task, `--type Bug` for a manual Bug or `--type Feature` for a Feature.
+An approved standalone uses its Task or Bug type. Write Coordination records in GitHub.
+A program that files issues uses the Automatic Bug form. The full-suite
 runner does not write `Summary:` or `Acceptance:` yet, so the audit reports those fields on its Bugs.
 
 ### Task
@@ -83,6 +88,7 @@ Summary:
 Outcome: Files older than 30 days are removed every night.
 Stop when: The completed scope is pushed and handed back with `fleet done --pushed <sha>`.
 Owned paths: src/cleanup/
+Do not touch: Retention policy
 Branch: `task/cleanup/old-reports`
 Checks: Task CI on the pushed SHA.
 Milestone: First cut
@@ -133,6 +139,8 @@ Summary:
 
 Outcome: A person can keep any report outside the product.
 Milestone: First cut
+Acceptance:
+- Readers can download a report and open it outside the product.
 ```
 
 ### Coordination

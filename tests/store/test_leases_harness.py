@@ -60,6 +60,42 @@ class HarnessLeaseTest(unittest.TestCase):
         self.event("tool-end", id="first")
         self.assertEqual(self.lease().harness["turn"], {"phase": "idle", "at": 1300, "tools": {}})
 
+    def test_parallel_call_gets_its_own_interrupt_after_the_first_settles(self):
+        self.event("tool-start", id="first", timeout=10)
+        self.event("tool-start", id="second", timeout=90)
+        self.now = 1010
+        self.assertEqual(liveness_action(self.lease(), self.now, 600, 900), "interrupt")
+        self.store.mark_interrupted(self.lease())
+        self.now = 1030
+        self.event("tool-end", id="first")
+        lease = self.lease()
+        self.assertEqual(lease.harness["turn"]["tools"], {"second": 1090})
+        self.assertIsNone(liveness_action(lease, 1089, 600, 900))
+        self.now = 1090
+        self.assertEqual(liveness_action(lease, self.now, 600, 900), "interrupt")
+        self.store.mark_interrupted(lease)
+        self.assertEqual(liveness_action(self.lease(), 1990, 600, 900), "restart")
+
+    def test_exact_end_before_start_is_bounded_and_scoped_to_session_and_dispatch(self):
+        self.event("tool-end", id="old", session_id="lead")
+        for index in range(128):
+            self.event("tool-end", id=f"early-{index}", session_id="lead")
+        self.event("tool-end", id="outer", session_id="lead")
+        self.event("tool-end", id="inner", session_id="other")
+        self.assertNotIn("turn", self.lease().harness)
+        self.event("tool-start", id="inner", session_id="lead", timeout=60)
+        self.now += 5
+        self.event("tool-start", id="early-127", session_id="lead", timeout=60)
+        self.event("tool-start", id="old", session_id="lead", timeout=60)
+        self.assertEqual(self.lease().harness["turn"]["tools"], {"inner": 1060, "old": 1065})
+        self.event("tool-end", id="inner", session_id="lead")
+        self.event("tool-start", id="inner", session_id="lead", timeout=60)
+        self.assertEqual(self.lease().harness["turn"]["tools"], {"old": 1065})
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="next"))
+        self.store.update_lease(42, "coder", dispatch="next", terminal="pane-one",
+                                event={"kind": "tool-start", "id": "inner", "session_id": "lead", "timeout": 60})
+        self.assertEqual(self.lease().harness["turn"]["tools"], {"inner": 1065})
+
     def test_interrupt_cannot_mark_a_new_call_from_an_old_snapshot(self):
         self.event("tool-start", id="first", timeout=60)
         seen = self.lease()

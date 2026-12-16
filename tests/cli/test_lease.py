@@ -9,7 +9,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.cli import main
-from fleet.store import LeaseSession, open_project
+from fleet.loop.decide.liveness import liveness_action
+from fleet.store import LeaseSession, SessionMismatch, open_project
+from fleet.tracking.api.leases import apply_lease, lease_arguments
+from fleet.tracking.api.state import Project, Tracking
 
 
 class LeaseCommandTest(unittest.TestCase):
@@ -75,6 +78,82 @@ class LeaseCommandTest(unittest.TestCase):
         self.assertEqual(coder.harness["turn"]["tools"], {"codex-call": coder.updated_at + 3600})
         self.assertIsNone(reviewer.harness)
 
+    def test_rejected_before_execution_without_a_post_hook(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        transcript = self.path.with_name("lead.jsonl")
+        transcript.touch()
+
+        def hook(name, call):
+            payload = {"hook_event_name": name, "session_id": "lead", "transcript_path": str(transcript),
+                       "tool_name": "Bash", "tool_use_id": call}
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+                self.assertEqual(main(["lease", "hook"]), 0)
+            return self.store.list_leases()[0]
+
+        deadline = hook("PreToolUse", "rejected").harness["turn"]["tools"]["rejected"]
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": "lead", "isSidechain": False,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "rejected", "is_error": True, "content": "hook denied"},
+            ]},
+        }) + "\n")
+        next_call = hook("PreToolUse", "later")
+        self.assertEqual(next_call.harness["turn"]["tools"], {"later": next_call.updated_at + 120})
+        for name in ("PostToolUse", "PostToolUseFailure"):
+            lease = hook(name, "later")
+            self.assertEqual(lease.harness["turn"]["tools"], {})
+            self.assertIsNone(liveness_action(lease, deadline + 240, 600, 900))
+
+    def test_remote_hook_reconciles_only_lead_results_on_the_owned_roadmap_row(self):
+        self.add_leases()
+        repo = "example/project"
+        tracking = Tracking({repo: Project(self.path)}, None)
+        env = self.env | {"FLEET_REPO": repo, "FLEET_ISSUE": "42", "FLEET_ROLE": "coder", "FLEET_DB": "",
+                          "FLEET_API_URL": "https://tracking.example", "FLEET_API_TOKEN": "test-token"}
+        transcript = self.path.with_name("lead.jsonl")
+
+        def hook(call, **extra):
+            payload = {"hook_event_name": "PreToolUse", "session_id": "lead", "tool_use_id": call,
+                       "transcript_path": str(transcript)} | extra
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    patch("fleet.cli.track.urlopen") as send:
+                send.return_value.__enter__.return_value = io.StringIO("{}")
+                self.assertEqual(main(["lease", "hook"]), 0)
+                if not send.called:
+                    return
+                data = send.call_args.args[0].data
+                self.assertNotIn(b"private", data)
+                self.assertNotIn(bytes(str(transcript), "utf-8"), data)
+                body = json.loads(data)
+                action, role = lease_arguments(body)
+                with self.assertRaises(SessionMismatch):
+                    apply_lease(self.store, repo, 42, role, action, body | {"dispatch": "stale"})
+                apply_lease(self.store, repo, 42, role, action, body)
+
+        def tools():
+            return tracking.leases(repo)[0]["harness"]["turn"]["tools"]
+
+        hook("success")
+        hook("failure")
+        hook("parallel")
+        deadlines = tools()
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": "lead", "isSidechain": False,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "is_error": error, "content": "private"}
+                for call, error in [("success", False), ("failure", True), ("private-id", False)]
+            ]},
+        }) + "\n")
+        hook("parallel", agent_id="nested", hook_event_name="PostToolUse")
+        hook("parallel", session_id="other", hook_event_name="PostToolUse")
+        self.assertEqual(tools(), deadlines)
+        hook("parallel")
+        self.assertEqual(tools(), {"parallel": deadlines["parallel"]})
+        hook("success", hook_event_name="PostToolUse")
+        hook("failure")
+        self.assertEqual(tools(), {"parallel": deadlines["parallel"]})
+
     def test_native_claude_timeout_and_tool_failure_events(self):
         self.add_leases()
         env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
@@ -132,6 +211,44 @@ class LeaseCommandTest(unittest.TestCase):
                      "transcript_path": str(self.path.with_name("nested.jsonl"))})
         lease = self.store.list_leases()[0]
         self.assertEqual((lease.harness["model"], lease.harness["model_session_id"]), ("gpt-sol", "lead-session"))
+
+    def test_background_tools_keep_worker_live_without_finishing_lead_calls(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        now = 1000
+
+        def hook(name, call=None, **extra):
+            payload = {"hook_event_name": name, "tool_use_id": call, "session_id": "lead", "model": "lead-model"} | extra
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                    patch("fleet.cli.lease.open_project", lambda path: open_project(path, clock=lambda: now)):
+                self.assertEqual(main(["lease", "hook"]), 0)
+            return self.store.list_leases()[0]
+
+        for nested in ({"agent_id": "child"}, {"session_id": "other"}):
+            with self.subTest(nested=nested):
+                hook("UserPromptSubmit")
+                hook("PreToolUse", f"agent-{now}")
+                hook("PostToolUse", f"agent-{now}")
+                hook("Stop")
+                self.store.mark_prompted(42, "coder")
+                for minute in range(24):
+                    now += 60
+                    for name in ("PreToolUse", "PostToolUse"):
+                        lease = hook(name, f"bash-{minute}", model="child-model", **nested)
+                        self.assertEqual(lease.harness["turn"]["tools"], {})
+                        self.assertEqual((lease.updated_at, lease.prompted_at), (now, None))
+                        self.assertEqual((lease.harness["turn"]["phase"], lease.harness["turn"]["at"]),
+                                         ("generating", now))
+                        self.assertIsNone(liveness_action(lease, now, 600, 900))
+                call = f"lead-{now}"
+                hook("PreToolUse", call)
+                now += 121
+                hook("PostToolUseFailure", call, model="child-model", **nested)
+                lease = hook("Stop", **nested)
+                self.assertEqual((lease.harness["model_session_id"], lease.harness["model"]), ("lead", "lead-model"))
+                self.assertEqual(lease.harness["turn"]["tools"], {call: now - 1})
+                self.assertEqual(liveness_action(lease, now, 600, 900), "interrupt")
+                hook("PostToolUse", call)
 
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()

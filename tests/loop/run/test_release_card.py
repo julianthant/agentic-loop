@@ -76,7 +76,7 @@ class LoopReleaseCardTest(LoopCase):
             store.settle_round_ci(store.ticket_round(REPO, 1), "ci_failed", notes="failed job")
             store.open_round_lease(store.ticket_round(REPO, 1),
                                    replace(lease.session, dispatch="retry", terminal="retry-pane"),
-                                   managed=False, base=None)
+                                   managed=False, base=head)
 
     def round(self):
         with open_project(self.project.database) as store:

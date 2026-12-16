@@ -11,9 +11,11 @@ const T = (number: number, o: Partial<Row> = {}): Row => ({
 })
 const F = (number: number, subs: number[], o: Partial<Row> = {}) => T(number, { type: { name: 'Feature' }, sub_issues: subs.map((n) => ref(n)), ...o })
 const M = (number: number, title: string, open = 0, closed = 0): Milestone => ({ number, title, open_issues: open, closed_issues: closed })
+const needs = (text: string | null = null): Pick<Row, 'attention'> => ({ attention: { state: 'operator', decisions: [{ id: 'd', text }], blockers: [], delivery: null } })
+const fleet: Pick<Row, 'attention'> = { attention: { state: 'orchestrator', decisions: [], blockers: [], delivery: null } }
 const lease = (stage: string, updated_at = 1) => ({ role: 'coder', stage, restarts: 0, updated_at })
 
-assert.equal(kindOf(T(1, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } })), 'you')
+assert.equal(kindOf(T(1, { ...needs(), card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } })), 'you')
 assert.equal(kindOf(T(1, { leases: [lease('Coding')] })), 'run')
 for (const card of [{ status: { name: 'In Progress' } }, { status: { name: 'In Progress' }, stage: { name: 'Coding' } }]) {
   assert.equal(kindOf(T(1, { card })), 'ready', 'a card with no round and no lease is not running')
@@ -26,7 +28,7 @@ assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')
 assert.equal(trackOf(T(1)), null)
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Coding' } } })), ['active', 'pending', 'pending', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'CI running' } } })), ['done', 'active', 'pending', 'pending'])
-assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Needs you' } }, leases: [lease('Reviewing')] })), ['done', 'done', 'waiting', 'pending'])
+assert.deepEqual(trackOf(T(1, { ...needs(), card: { stage: { name: 'Needs you' } }, leases: [lease('Reviewing')] })), ['done', 'done', 'waiting', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Merging' } } })), ['done', 'done', 'done', 'active'])
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9 } })), ['done', 'active', 'pending', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
@@ -46,7 +48,7 @@ for (const [states, track] of [
 assert.deepEqual(trackOf(at('reviewing', {}, { pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
 assert.deepEqual(trackOf(at('ci_green', {}, { card: null, leases: [] })), ['done', 'done', 'active', 'pending'])
 assert.deepEqual(trackOf(at('landing', { blocked: 'moved' })), ['done', 'done', 'done', 'failed'])
-assert.deepEqual(trackOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' } } })), ['done', 'done', 'waiting', 'pending'])
+assert.deepEqual(trackOf(at('reviewing', {}, { ...needs(), card: { stage: { name: 'Needs you' } } })), ['done', 'done', 'waiting', 'pending'])
 
 const stale = { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator' } }
 assert.deepEqual(statusOf(at('ci_pending', { ci_rounds: 1, fix_rounds: 2 }, { card: stale })),
@@ -55,26 +57,26 @@ const live = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 assert.equal(statusOf(at('coding', {}, { card: live })).step, 'Writing tests')
 const held = { stage: { name: 'Needs you' }, step: { text: 'Pick one' } }
 for (const card of [stale, { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator — Mac2 offline' } }]) {
-  const leased = { card, leases: [lease('Coding')] }
-  for (const [row, label] of [[T(1, leased), 'Needs you'], [at('coding', { asking: false }, { card }), 'Needs you'], [at('coding', { asking: true }, { card }), 'Worker question']] as const) {
-    assert.equal(awaitsOperator(row), true)
-    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', label, card.step.text])
+  const leased = { card, leases: [lease('Coding')], ...needs(card.step.text) }
+  for (const [row, label] of [[T(1, leased), 'Needs you'], [at('coding', { asking: false }, leased), 'Needs you'], [at('coding', { asking: true }, { card, ...fleet }), 'Worker question']] as const) {
+    assert.equal(awaitsOperator(row), label === 'Needs you')
+    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], [label === 'Needs you' ? 'you' : 'wait', label, card.step.text])
   }
 }
 for (const [card, hold] of [[held, 'question']] as const) {
-  const before = at('coding', { asking: true, hold }, { card })
-  const after = at('coding', { asking: false, hold }, { card })
+  const before = at('coding', { asking: true, hold }, { card, ...needs(card.step.text) })
+  const after = at('coding', { asking: false, hold }, { card, attention: { ...fleet.attention!, state: 'none' } })
   assert.deepEqual([kindOf(before), statusOf(before).label, statusOf(before).step], ['you', 'Needs you', card.step.text])
   assert.deepEqual([kindOf(after), statusOf(after).label, statusOf(after).step], ['run', 'Coding', null])
   assert.deepEqual(trackOf(after), ['active', 'pending', 'pending', 'pending'])
 }
-assert.equal(kindOf(at('reviewing', { hold: 'operator' }, { card: held })), 'you')
+assert.equal(kindOf(at('reviewing', { hold: 'operator' }, { card: held, ...needs() })), 'you')
 assert.equal(statusOf(at('coding', {}, { card: stale, leases: [] })).step, null)
 assert.deepEqual(statusOf(at('coding', { blocked: 'no access' }, { card: stale, leases: [] })),
   { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
-assert.deepEqual(statusOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick one' } } })),
+assert.deepEqual(statusOf(at('reviewing', {}, { ...needs('Pick one'), card: { stage: { name: 'Needs you' }, step: { text: 'Pick one' } } })),
   { label: 'Needs you', step: 'Pick one', counters: 'CI 0/3 · FIX 0/3', blocked: null })
-assert.deepEqual(statusOf(T(1, { card: stale })), { label: 'Needs you', step: 'Waiting on: operator', counters: null, blocked: null })
+assert.deepEqual(statusOf(T(1, { card: stale, ...needs('Waiting on: operator') })), { label: 'Needs you', step: 'Waiting on: operator', counters: null, blocked: null })
 assert.deepEqual(statusOf(T(1)), { label: 'Available', step: null, counters: null, blocked: null })
 
 const raw = { number: 9, state: 'MERGED', url: 'https://github.com/o/other/pull/9', repository: { nameWithOwner: 'o/other' } }
@@ -157,10 +159,10 @@ assert.deepEqual([1, 3].map((n) => shown.blockers(shown.by.get(n)!).map((b) => b
 assert.deepEqual(parkedIn(dependent), [1])
 assert.deepEqual(parkedIn(blockedBy(1, 'Waiting on: ticket:Team/Other#2', { waits_on: on(2, 'team/other') }), [], { 'Team/Other': [T(2)] }), [1])
 assert.deepEqual(parkedIn(blockedBy(1, 'Waiting on: issue:2'), [T(2)]), [1], 'older rounds may lack parsed references')
-assert.deepEqual(parkedIn(blockedBy(1, 'x', { needs_person: true }, { leases: [lease('Coding')] })), [])
-assert.deepEqual(parkedIn(blockedBy(1, 'x', { needs_person: true, asking: true })), [])
+assert.deepEqual(parkedIn(blockedBy(1, 'x', { needs_person: true }, { leases: [lease('Coding')], ...needs('x') })), [])
+assert.deepEqual(parkedIn(blockedBy(1, 'x', { needs_person: true, asking: true }, needs('x'))), [])
 
-const operator = blockedBy(2554, 'Waiting on: operator (Duo approval)', { needs_person: true })
+const operator = blockedBy(2554, 'Waiting on: operator (Duo approval)', { needs_person: true }, needs('Waiting on: operator (Duo approval)'))
 assert.equal(kindOf(operator), 'you')
 assert.deepEqual(statusOf(operator), { label: 'Needs you', step: operator.round!.blocked, counters: 'CI 0/3 · FIX 0/3', blocked: null })
 const seat = at('ci_failed', { blocked: 'base conflict: waiting for a coder' }, { leases: [] })
@@ -212,7 +214,7 @@ const roll = (kids: Partial<Row>[]) => {
   const b = build(rows, [M(1, 'A')], REPO)
   return b.featureState(b.by.get(1)!)
 }
-assert.equal(roll([{ blocked_by: [ref(50)] }, { leases: [lease('Coding')] }, { card: { stage: { name: 'Needs you' } } }]).kind, 'you')
+assert.equal(roll([{ blocked_by: [ref(50)] }, { leases: [lease('Coding')] }, { ...needs(), card: { stage: { name: 'Needs you' } } }]).kind, 'you')
 assert.equal(roll([{ blocked_by: [ref(50)] }, { leases: [lease('Coding')] }]).kind, 'run')
 assert.equal(roll([{ blocked_by: [ref(50)] }, {}]).kind, 'ready')
 assert.equal(roll([{ blocked_by: [ref(50)] }, { labels: [{ name: 'later' }] }]).kind, 'wait')
@@ -257,7 +259,7 @@ assert.deepEqual(waiting(bare).map((t) => t.number), [2])
 const none = build([], [], REPO)
 assert.deepEqual([none.grid.length, none.now.length, none.sections.length, none.maxWave, none.overall.total], [0, 0, 0, 1, 0])
 
-const busy = build([T(1, { leases: [lease('Coding')] }), T(2, { card: { status: { name: 'In Progress' }, stage: { name: 'Needs you' } } }), T(3, { milestone: null, leases: [lease('Merging')] }), T(4)], [M(1, 'A')], REPO)
+const busy = build([T(1, { leases: [lease('Coding')] }), T(2, { ...needs(), card: { status: { name: 'In Progress' }, stage: { name: 'Needs you' } } }), T(3, { milestone: null, leases: [lease('Merging')] }), T(4)], [M(1, 'A')], REPO)
 assert.deepEqual(busy.sections.map((s) => [s.name, s.rows.map((t) => t.number)]), [['A', [1, 2]], ['No milestone', [3]]], 'a leased row sorts before one with no worker')
 assert.deepEqual(tally(busy.now), { total: 3, done: 0, remaining: 3, you: 1, run: 2, blk: 0, wait: 0, held: 0, ready: 0 })
 
@@ -335,7 +337,7 @@ assert.equal(openingProject([], null, {}), undefined)
 const ms = (number: number, title: string) => ({ milestone: { number, title } })
 const ordered = build([
   T(1, ms(1, 'A')), T(2, ms(2, 'B')), T(3, { ...ms(3, 'C'), leases: [lease('Coding')] }),
-  T(4, { ...ms(4, 'D'), card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } }),
+  T(4, { ...ms(4, 'D'), ...needs(), card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } }),
 ], [M(1, 'A'), M(2, 'B'), M(3, 'C'), M(4, 'D')], REPO)
 assert.deepEqual(ordered.milestones.map((v) => v.milestone.title), ['C', 'D', 'A', 'B'], 'milestones with in-flight or needs-you tickets come first, then the rest by number')
 

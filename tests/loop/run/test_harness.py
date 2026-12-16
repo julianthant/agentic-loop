@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import replace
 
@@ -5,6 +6,7 @@ from fleet.loop.decide import liveness_action
 from fleet.loop.run import Loop
 from fleet.loop.run.harness import HUNG_PROMPT, interrupt
 from fleet.orca import OrcaError
+from fleet.orca.lease_hook import lifecycle_event
 from fleet.store import LeaseSession, events, open_project
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, quiet_pull
@@ -103,6 +105,34 @@ class HarnessLivenessTest(LoopCase):
         self.assertEqual(lease.restarts, 1)
         self.assertNotEqual(lease.session.dispatch, "ctx_old_1")
         self.assertIn({"dispatch": "ctx_old_1", "terminal": "term_old_1"}, self.sent("stop_worker"))
+
+    def test_completed_call_without_post_hook_never_interrupts_a_live_worker(self):
+        self.open_lease(age=1)
+        transcript = self.project.database.with_name("lead.jsonl")
+        payload = {"session_id": "lead", "transcript_path": str(transcript), "hook_event_name": "PreToolUse"}
+
+        def hook(**fields):
+            with open_project(self.project.database, clock=self.clock) as store:
+                store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
+                                   event=lifecycle_event(payload | fields))
+
+        hook(tool_use_id="rejected")
+        self.clock.now += 0.206
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": "lead", "isSidechain": False,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "rejected", "is_error": True, "content": "denied"},
+            ]},
+        }) + "\n")
+        hook(tool_use_id="later")
+        hook(tool_use_id="later", hook_event_name="PostToolUse")
+        for seconds in (365, 901):
+            self.clock.now += seconds
+            self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock)
+            self.check()
+            self.assertEqual(self.sent("interrupt"), [])
+            self.assertEqual(self.sent("stop_worker"), [])
+            self.assertEqual(self.leases()[0].restarts, 0)
 
     def test_a_hung_tool_call_is_interrupted_and_prompted_not_restarted(self):
         self.open_lease(age=40 * 60)

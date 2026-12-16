@@ -1,7 +1,6 @@
 from unittest.mock import patch
 
 from fleet.loop.run.custody import saved_intent, worker_request, worker_start_key
-from fleet.orca import OrcaError
 
 from . import test_launch_custody, test_recovered_brief
 from .support import MACHINE, LoopCase
@@ -63,9 +62,11 @@ class LostLaunchTest(LoopCase):
     def test_a_launch_that_never_reached_orca_starts_over_with_the_current_brief(self):
         self.orcas["mac"].lost = True
         self.orcas["mac"].show_terminal = lambda *args, **kwargs: {"terminal": {"connected": True}}
-        with patch("fleet.loop.run.actions.worktree_head", side_effect=OrcaError("host went away")):
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=RuntimeError("interrupted before saving HEAD")):
             self.check()
         self.assertEqual(self.orcas["mac"].workers, [])
+        [request] = [fields["request"] for name, fields in self.orcas["mac"].calls if name == "start_worker"]
+        self.assertIs(self.accounts.check_state(worker_start_key(request))["result"]["prepare_base"], True)
         self.withdraw()
         for delay in (61, 121):
             self.assertEqual(self.orcas["mac"].workers, [])

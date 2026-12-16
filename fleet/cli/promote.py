@@ -105,7 +105,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
     project = SimpleNamespace(repository=repo, root=worktree())
     brief = promotion_brief(project, info)
     started, _ = launch_with_base(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
-                                  brief=brief, title=f"#{number} coder", request=key, prepare=lambda: None,
+                                  brief=brief, title=f"#{number} coder", request=key,
                                   authority=partial(carries_authority, project, info),
                                   environment=lease_environment(repo, number, "coder", args.db))
     comments = escalations(trusted(issue.get("comments") or []))

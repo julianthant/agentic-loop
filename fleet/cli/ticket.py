@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from urllib.error import URLError
@@ -11,8 +10,9 @@ from fleet.config.machine import load_machine
 from fleet.config.project import load_project
 from fleet.github.blockers import unblock
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
-from fleet.ticket_contract import audit_report, check_tier_and_kind
+from fleet.github.ticket_publish import publish_manual
+from fleet.github.tickets import TicketFailed, TicketRefused
+from fleet.ticket_contract import audit_report, manual_brief
 
 
 def add_parser(verbs):
@@ -24,12 +24,15 @@ def add_parser(verbs):
     action.add_argument("--audit", action="store_true", help="report incomplete tickets without changing them")
     parser.add_argument("--blocker", type=int, help="same-project blocker to remove with --unblock")
     parser.add_argument("--reason", help="explanation to include in the unblock comment")
+    parser.add_argument("--type", choices=("Feature", "Task", "Bug"), help="native issue type (default Task)")
     parser.add_argument("--issue", type=int, help="resume a ticket whose issue was already created")
     parser.set_defaults(run_ticket=run)
 
 
 def run(args):
     try:
+        if args.type and not args.body_file:
+            raise TicketRefused("--type requires --body-file")
         if args.audit:
             print(json.dumps(audit(args), indent=2))
             return 0
@@ -45,16 +48,17 @@ def run(args):
         if not args.project or args.blocker is not None or args.reason is not None:
             raise TicketRefused("--body-file requires --project and cannot be used with --blocker or --reason")
         text = args.body_file.read_text(encoding="utf-8")
-        if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
-            raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
-                                "in backticks, or none; move notes to the Outcome or the acceptance items")
-        labels = check_tier_and_kind(text, load_machine()["tiers"])
-        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue, labels=labels)
+        if args.issue is not None and args.issue <= 0:
+            raise TicketRefused("--issue must be positive")
+        role = args.type or "Task"
+        title, body, fields, labels = manual_brief(text, role, load_machine()["tiers"])
+        repo, board = project(args.project)
+        result = publish_manual(GitHub(), repo, board, milestones(repo), title, body, fields, role, labels, args.issue)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:
             report |= {"number": failure.issue["number"], "url": failure.issue["url"],
-                       "resume": f"fleet ticket --project {args.project} --body-file {args.body_file} "
+                       "resume": f"fleet ticket --project {args.project} --type {role} --body-file {args.body_file} "
                                  f"--issue {failure.issue['number']}"}
         print(json.dumps(report), file=sys.stderr)
         return 1

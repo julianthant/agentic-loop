@@ -1,4 +1,4 @@
-import { isMerged, isOpen, type Row } from './model.ts'
+import { awaitsOperator, decisionsOf, fleetWait, isMerged, isOpen, personWait, type Row } from './model.ts'
 import { kindOf, liveBlock, statusOf, type Kind } from './roadmap.ts'
 
 const LEAD_LIMIT = 200
@@ -8,12 +8,14 @@ const FORWARD_WARNING = /^((?:Question|Stop) from .+? is still waiting to be for
 const ISSUE_PREFIX = /^#\d+:\s+/
 const LABELLED = /^[*_#\s]*(?:decision|question)(?:\s+(?:needed|requested|required))?[*_]*\s*:[*_]*\s+(\S.*)$/i
 const REQUEST = /^(?:please\s+)?(?:decide|approve|confirm|choose|pick|rule)\b/i
+const RECOMMENDATION = /(?:^|[.!?)\]"'`*_]\s+)[*_#]*(?:recommendation|recommended)\b[^:.?!]{0,30}:[*_]*\s+(\S.*)$/i
+const RECOMMENDS = /^(?:I|we)(?:['’]d| would)?\s+recommend\b/i
 const ASKS = /\S\?[)"'`*_\]]*$/
 const SENTENCE_END = /(?<=[.!?][)"'`*_\]]*)(?<!\b(?:e\.g|i\.e|vs|cf|no|approx)\.)\s+(?=[^\sa-z])/
 
 export type Lead = { lead: string; full: string | null }
 export type Note = Lead & { label: string | null; tone: 'you' | 'blk' | 'muted' }
-export type Headline = { label: string; kind: Kind | 'done'; notes: Note[]; counters: string | null; warnings: string[]; question: boolean }
+export type Headline = { label: string; kind: Kind | 'done'; notes: Note[]; counters: string | null; warnings: string[]; question: boolean; fleet: string | null }
 
 function blocksOf(text: string) {
   const prose = text.replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\s*\1[^\n]*|$)/gm, '\n\n').replace(/^\s*>.*$/gm, '\n')
@@ -44,12 +46,38 @@ function leadFrom(text: string, pick: (blocks: string[]) => string | undefined):
 export const leadOf = (text: string) => leadFrom(text, decisionIn)
 export const excerptOf = (text: string) => leadFrom(text, () => undefined)
 
+const recommendationIn = (blocks: string[]) => blocks.map((block) => RECOMMENDATION.exec(block)?.[1]).find(Boolean) ??
+  blocks.flatMap((block) => block.split(SENTENCE_END)).find((sentence) => RECOMMENDS.test(sentence))
+
+function readQuestion(text: string) {
+  const warning = FORWARD_WARNING.exec(text)
+  const said = warning ? text.slice(warning[0].length) : text
+  const recommended = recommendationIn(blocksOf(said.trim().replace(ISSUE_PREFIX, '')))
+  const { lead, full } = leadOf(said)
+  return { lead, full, warning: warning?.[1] ?? null, recommendation: recommended && !lead.includes(recommended) ? clip(recommended) : null }
+}
+
+export type DecisionNote = ReturnType<typeof readQuestion> & { id: string }
+export const decisionNotes = (row: Row): DecisionNote[] => decisionsOf(row).map(({ id, text }) =>
+  ({ id, ...(text?.trim() ? readQuestion(text) : { lead: NO_TEXT, full: null, warning: null, recommendation: null }) }))
+
 export function questionsOf(row: Row) {
-  return (row.waiting?.questions ?? []).flatMap(({ text }) => {
-    if (!text?.trim()) return []
-    const warning = FORWARD_WARNING.exec(text)
-    return [{ ...leadOf(warning ? text.slice(warning[0].length) : text), warning: warning?.[1] ?? null }]
-  })
+  const decided = new Set(decisionsOf(row).map(({ id }) => id))
+  return (row.waiting?.questions ?? []).flatMap(({ id, text }) => (text?.trim() && !decided.has(id) ? [readQuestion(text)] : []))
+}
+
+const DELIVERY: Record<string, string> = {
+  relay: 'Fleet has the answer and still has to relay it to the worker.',
+  saved: 'The answer is saved and has not reached the worker yet.',
+  pending: 'Fleet is about to wake the worker.',
+  claimed: 'Fleet is waking the worker.',
+  sent: 'Fleet sent the worker a wake and has no confirmation that it resumed.',
+}
+
+function trustWarning(row: Row) {
+  const unsure = fleetWait(row) !== null
+  if (row.attention?.state === 'stale') return unsure || awaitsOperator(row) ? ['The issue data is out of date, so this may already be settled'] : []
+  return row.attention?.state === 'unknown' || (!row.attention && unsure) ? ['Tracking cannot confirm who has to act on this ticket'] : []
 }
 
 export function headlineOf(row: Row, halt?: string | null): Headline {
@@ -57,20 +85,29 @@ export function headlineOf(row: Row, halt?: string | null): Headline {
   const status = statusOf(row)
   const signals = row.signals ?? []
   const halted = halt ? [halt] : []
-  if (!isOpen(row) && !isMerged(row)) return { label: 'Closed', kind, notes: [], counters: null, warnings: [...signals, ...halted], question: false }
+  if (!isOpen(row) && !isMerged(row)) return { label: 'Closed', kind, notes: [], counters: null, warnings: [...signals, ...halted], question: false, fleet: null }
 
   const notes: Note[] = []
-  const asked = kind === 'you' ? questionsOf(row) : []
-  const asking = kind === 'you' && (!!row.round?.asking || !!row.waiting?.questions.length)
-  for (const { lead, full } of asked) notes.push({ lead, full, label: notes.length ? 'Another question' : null, tone: 'you' })
-  if (!notes.length && status.step) notes.push({ ...excerptOf(status.step), label: null, tone: kind === 'you' ? 'you' : 'muted' })
-  if (!notes.length && asking) notes.push({ lead: NO_TEXT, full: null, label: null, tone: 'you' })
+  const decisions = decisionNotes(row)
+  const asked = isMerged(row) ? [] : questionsOf(row)
+  for (const { lead, full, recommendation } of decisions) {
+    notes.push({ lead, full, label: notes.length ? 'Another decision' : null, tone: 'you' })
+    if (recommendation) notes.push({ lead: recommendation, full: null, label: 'Recommendation', tone: 'muted' })
+  }
+  for (const { lead, full } of asked) notes.push({ lead, full, label: decisions.length ? 'Worker question' : notes.length ? 'Another question' : null, tone: decisions.length ? 'muted' : 'you' })
+  if (!notes.length && status.step) notes.push({ ...excerptOf(status.step), label: null, tone: 'muted' })
+  if (!notes.length && status.label === 'Worker question') notes.push({ lead: NO_TEXT, full: null, label: null, tone: 'you' })
   const block = isMerged(row) ? null : liveBlock(row)?.trim()
-  if (block && block !== status.step?.trim()) notes.push({ ...excerptOf(block), label: notes.length ? 'Recorded block' : null, tone: 'blk' })
+  if (block && block !== status.step?.trim() && !personWait(block) && !decisionsOf(row).some(({ text }) => text?.trim() === block))
+    notes.push({ ...excerptOf(block), label: notes.length ? 'Recorded block' : null, tone: 'blk' })
+  const delivery = isMerged(row) ? null : row.attention?.delivery
+  const fleet = delivery ? DELIVERY[delivery] ?? `Answer delivery: ${delivery}` : status.label === 'Answered' ? 'This is settled and needs nothing from you.' : null
+  if (fleet) notes.push({ lead: fleet, full: null, label: notes.length ? 'Delivery' : null, tone: 'muted' })
 
-  const shown = [status.step, block].filter((text): text is string => !!text?.trim())
+  const shown = [status.step, block, row.round?.blocked, row.card?.step?.text].filter((text): text is string => !!text?.trim())
   return {
-    label: status.label, kind, notes, counters: status.counters, question: asked.length > 0,
-    warnings: [...asked.flatMap((q) => q.warning ?? []), ...signals.filter((signal) => !shown.some((text) => signal.endsWith(`: ${text.trim()}`))), ...halted],
+    label: status.label, kind, notes, counters: status.counters, question: asked.length > 0 && !decisions.length, fleet,
+    warnings: [...[...decisions, ...asked].flatMap((q) => q.warning ?? []), ...trustWarning(row),
+      ...signals.filter((signal) => !shown.some((text) => signal.endsWith(`: ${text.trim()}`))), ...halted],
   }
 }

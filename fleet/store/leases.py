@@ -5,9 +5,11 @@ from functools import cached_property
 
 from fleet.config.machine import load_machine
 
-from . import events
+from . import events, submissions
+from .activity import next_turn
 from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
+from .authors import record_session_base
 from .columns import known
 from .conflicts import ConflictRounds
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
@@ -21,12 +23,10 @@ CREATE_LEASES = """CREATE TABLE leases (
     stage TEXT NOT NULL, "commit" TEXT,
     dispatch TEXT NOT NULL CHECK (length(dispatch) > 0),
     terminal TEXT NOT NULL CHECK (length(terminal) > 0),
-    host TEXT NOT NULL,
-    account TEXT NOT NULL,
+    host TEXT NOT NULL, account TEXT NOT NULL,
     route TEXT NOT NULL, tier TEXT NOT NULL,
     restarts INTEGER NOT NULL DEFAULT 0,
-    started_at REAL NOT NULL, updated_at REAL NOT NULL,
-    prompted_at REAL,
+    started_at REAL NOT NULL, updated_at REAL NOT NULL, prompted_at REAL,
     PRIMARY KEY (issue, role)
 )
 """
@@ -89,7 +89,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
             events.write(self._connection, self._clock(), issue, role, session, log)
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False,
-                   log=None, same_model_fallback=False):
+                   log=None, same_model_fallback=False, base=None):
         self._validate_account(session)
         now = self._clock()
         with self._transaction():
@@ -108,6 +108,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
             if role == "coder":
                 self.clear_blocked_handoff(repository, issue)
+                if base is not None and not record_session_base(self, issue, session.dispatch, base):
+                    raise SessionMismatch("could not record the coder's starting commit")
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._write_event(issue, role, session, log)
@@ -135,29 +137,36 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
         row = self._connection.execute("SELECT harness, route FROM leases WHERE issue = ? AND role = ?", (issue, role)).fetchone()
         harness = json.loads(row["harness"] or "{}")
         previous = harness.get("turn", {})
-        tools = previous.get("tools", {})
+        session = event.get("session_id")
+        lead = harness.get("model_session_id")
         kind, now = event["kind"], self._clock()
-        if kind == "tool-start":
-            if event["id"] in tools:
-                return
-            tools[event["id"]] = now + event["timeout"]
-        elif kind == "tool-end":
-            if event["id"] not in tools:
-                return
-            tools.pop(event["id"])
-        else:
-            tools = {}
+        if kind == "nested-tool" or (session and lead and session != lead):
+            if kind in ("nested-tool", "tool-start", "tool-end"):
+                harness["turn"] = {"tools": {}} | previous | {"phase": "generating", "at": now}
+                self._change(issue, role, "harness = ?, updated_at = ?, prompted_at = NULL", (json.dumps(harness), now))
+            return
+        if previous.get("tools") and session != previous.get("session_id", lead) and kind.startswith("tool-"):
+            return
+        ended = harness.get("ended_tools", [])
+        turn, recent = next_turn(previous, event, now, ended)
+        if recent != ended:
+            harness["ended_tools"] = recent
+        if turn is None:
+            if recent != ended:
+                self._connection.execute("UPDATE leases SET harness = ? WHERE issue = ? AND role = ?",
+                                         (json.dumps(harness), issue, role))
+            return
         if role == "coder":
             self._connection.execute("UPDATE answer_wakes SET active = 0 WHERE issue = ? AND state != 'pending'", (issue,))
-        turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
-        if tools and "interrupted_at" in previous:
-            turn["interrupted_at"] = previous["interrupted_at"]
-        if "model" in event and (harness.get("model_session_id") in (None, event["session_id"])):
+        if turn["tools"]:
+            turn["session_id"] = session
+        if session:
+            harness["model_session_id"] = session
+        if "model" in event:
             lease_model = row["route"].partition("/")[2].partition("/")[0]
             if harness.get("model") in (None, lease_model) or "model_since" not in harness:
                 harness["model_since"] = now
-            harness.update({key: event[key] for key in ("model", "context_tokens") if key in event},
-                           model_session_id=event["session_id"])
+            harness.update({key: event[key] for key in ("model", "context_tokens") if key in event})
         self._connection.execute("""UPDATE leases SET harness = ?, updated_at = ?,
                                  prompted_at = CASE WHEN ? THEN NULL ELSE prompted_at END WHERE issue = ? AND role = ?""",
                                  (json.dumps(harness | {"turn": turn}), now, kind in ("tool-start", "tool-end"), issue, role))
@@ -181,7 +190,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks)).rowcount
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None,
-                        same_model_fallback=False):
+                        same_model_fallback=False, base=None):
         self._validate_account(session)
         kind = log if log is None or isinstance(log, str) else log[0]
         with self._transaction(immediate=True):
@@ -206,6 +215,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                 "harness = NULL, same_model_fallback = ?, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
                 "WHERE issue = ? AND role = ?",
                 (*astuple(session), same_model_fallback, session.tier, self._clock(), issue, role))
+            if role == "coder" and base is not None and not record_session_base(self, issue, session.dispatch, base):
+                raise SessionMismatch("could not record the successor coder's starting commit")
             if previously is not None and current.dispatch == session.dispatch and kind == "rerouted":
                 _, reason = events.checked(log)
                 route = session.route if current.route != session.route else None
@@ -308,9 +319,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
             )
             if result.rowcount == 1:
                 if publication is not None:
-                    values, run = publication
-                    self._connection.execute("INSERT INTO restart_publications VALUES (?, ?, ?, ?, ?)",
-                                             (*session.worker_identity, json.dumps(values), run))
+                    submissions.stage_publication(self, lease, session, *publication)
                 self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 

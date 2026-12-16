@@ -13,6 +13,7 @@ from fleet.store import open_project
 from fleet.store.authors import COMMIT
 
 HOSTLESS = {"pr", "remote_branch", "advisor"}
+STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
@@ -85,6 +86,11 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act):
             head = branch_head(project, row, orcas, heads)
             if head is not None and (count := unlanded(project, row, orcas, head)):
                 retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
+            elif head is not None and row.kind == "worktree":
+                code, changes = host_git(project, orcas[row.host], row.host, "-C", row.identity, *STATUS)
+                if code or changes.strip():
+                    reason = f"cannot read local changes: {changes}" if code else "it has local changes"
+                    retained[row.identity, row.host] = (f"keep worktree {row.identity}: {reason}", True)
         except (GitHubError, OrcaError, OSError) as error:
             retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
     if retained:

@@ -95,15 +95,28 @@ def removal_block(project, orca, issue, path, branch):
     ticket = decision_issue(track, project.repository, issue)
     if ticket.get("state") != "closed" or ticket.get("leases") != [] or leased(project, issue):
         return f"#{issue} is open or has a live lease"
-    declared = {branch_name(value) for value in BRANCH_LINE.findall(ticket.get("body") or "")}
-    if declared - {branch}:
+    if declared_branches(ticket) - {branch}:
         return f"#{issue} names another branch"
+    if (owner := other_owner(project.repository, issue, {branch})) is not None:
+        return f"#{owner} names {branch} and is open or has a live lease"
     if reason := claimed(project, path, branch):
         return reason
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     if task_worktree(current, project.repository, project.base_branch) != branch:
         return f"Orca no longer lists it as the {branch} worktree"
     return unlanded_work(path, branch, project.base_branch)
+
+
+def declared_branches(ticket):
+    return {branch_name(value) for value in BRANCH_LINE.findall(ticket.get("body") or "")}
+
+
+def other_owner(repo, issue, branches):
+    reply = api("issues", repo=repo)
+    if not isinstance(reply, dict) or reply.get("stale") or not isinstance(reply.get("data"), list):
+        raise TrackingError("issues are not available from tracking yet")
+    return next((row["number"] for row in reply["data"] if row["number"] != issue
+                 and (row.get("state") != "closed" or row.get("leases")) and declared_branches(row) & branches), None)
 
 
 def leased(project, issue):
@@ -212,10 +225,16 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                     break
             else:
                 clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act)
-                results.extend(unleased(project, issue, clean))
+                results.extend(unleased(project, issue, partial(clean_unshared, args.repo, issue, branches, clean)))
         except TrackingError as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))
     return results
+
+
+def clean_unshared(repo, issue, branches, clean):
+    if (owner := other_owner(repo, issue, branches)) is not None:
+        return [(f"keep owned resources for #{issue}: #{owner} names its branch and is open or has a live lease", True)]
+    return clean()
 
 
 def unleased(project, issue, clean):

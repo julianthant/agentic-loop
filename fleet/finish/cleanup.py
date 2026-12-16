@@ -1,5 +1,5 @@
 from fleet.finish import merged as merged_pull
-from fleet.finish.owned import cleanup_git
+from fleet.finish.owned import STATUS, cleanup_git
 from fleet.orca import OrcaError
 
 
@@ -47,7 +47,7 @@ def unlanded_work(path, branch, base):
         return f"cannot compare {branch} with origin/{base}"
     if int(count):
         return f"{branch} has {count} commit{'s' if count != '1' else ''} beyond origin/{base}"
-    code, changes = cleanup_git(path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+    code, changes = cleanup_git(path, *STATUS)
     if code:
         return f"cannot read local changes: {changes}"
     return "it has local changes" if changes else None

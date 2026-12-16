@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from fleet.cli.cleanup import other_owner
 from tests.cli.cleanup_support import ClosedBranchCase
 
 
@@ -73,12 +76,16 @@ class BranchProofTest(ClosedBranchCase):
         code, out, _ = self.cleanup("--act")
         self.assertEqual(code, 0, out)
         self.assertIn("branch-2.bundle and deleted it (2 unique commits)", out)
+        self.assert_restores("branch-2.bundle", head)
+
+    def assert_restores(self, name, head):
+        base = self.command("rev-parse", "main", at=self.origin)
         fresh = self.root.parent / "fresh"
         fresh.mkdir()
         self.command("init", "-b", "main", at=fresh)
         self.command("fetch", str(self.origin), "refs/heads/main", at=fresh)
-        self.assertEqual(self.command("rev-parse", "FETCH_HEAD", at=fresh), first)
-        self.command("fetch", str(self.bundle.with_name("branch-2.bundle")),
+        self.assertEqual(self.command("rev-parse", "FETCH_HEAD", at=fresh), base)
+        self.command("fetch", str(self.bundle.with_name(name)),
                      f"refs/heads/{self.branch}:refs/heads/restored", at=fresh)
         self.assertEqual(self.command("rev-parse", "restored", at=fresh), head)
 
@@ -128,3 +135,88 @@ class BranchProofTest(ClosedBranchCase):
         self.assertIn(f"keep branch {self.branch} of #15: it appeared in the main checkout during cleanup", out)
         self.assertEqual((self.local(), self.remote()), (self.head, ""))
         self.assertEqual(self.kinds(), {"local_branch"})
+
+    def test_never_reuses_a_bundle_with_a_truncated_pack(self):
+        head = self.leave_branch(commits=1)
+        self.command("config", "receive.denyDeletes", "true", at=self.origin)
+        self.assertEqual(self.cleanup("--act")[0], 1)
+        self.command("config", "receive.denyDeletes", "false", at=self.origin)
+        data = self.bundle.read_bytes()
+        self.bundle.write_bytes(data[:data.index(b"\n\n") + 22])
+        self.command("bundle", "verify", str(self.bundle))
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertIn("branch-2.bundle and deleted it (1 unique commit)", out)
+        self.assertEqual((self.local(), self.remote()), ("", ""))
+        self.assert_restores("branch-2.bundle", head)
+
+    def protect(self, name):
+        config = self.root / "fleet.toml"
+        config.write_text(config.read_text().replace(f'{name} = "main"', f'{name} = "{self.branch}"'), encoding="utf-8")
+
+    def test_every_pass_leaves_a_protected_branch_and_its_worktree(self):
+        original = (self.root / "fleet.toml").read_text()
+        for name in ("staging_branch", "production_branch"):
+            with self.subTest(name=name):
+                (self.root / "fleet.toml").write_text(original, encoding="utf-8")
+                self.protect(name)
+                for args in ((), ("--act",)):
+                    self.assertEqual(self.cleanup(*args), (0, "", ""))
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        head = self.leave_branch(remote=False)
+        self.record(head, "local_branch")
+        for args in ((), ("--act",)):
+            self.assertEqual(self.cleanup(*args), (0, "", ""))
+        self.assertEqual((self.local(), self.kinds()), (head, {"local_branch"}))
+
+    def test_forgets_only_the_missing_remote_beside_an_unlanded_worktree(self):
+        self.commit("Unique", at=self.path)
+        self.listed()
+        self.own()
+        self.record(None, "remote_branch")
+        head = self.local()
+        code, out, _ = self.cleanup()
+        self.assertEqual((code, self.kinds()), (0, {"terminal", "worktree", "local_branch", "remote_branch"}))
+        self.assertIn(f"would forget remote_branch {self.branch} of #15", out)
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"#15 {self.branch}: unlanded (1 commit)", out)
+        self.assertIn(f"forgot remote_branch {self.branch} of #15", out)
+        self.assertEqual(self.kinds(), {"terminal", "worktree", "local_branch"})
+        self.assertEqual(self.local(), head)
+        self.assertTrue(self.path.is_dir())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def rewinding(self, sha):
+        def find(*args):
+            self.rewind(sha)
+            return other_owner(*args)
+
+        return patch("fleet.cli.cleanup.other_owner", side_effect=find)
+
+    def test_bundles_a_recorded_branch_when_the_base_rewinds_during_the_owner_check(self):
+        first = self.command("rev-parse", "main~1")
+        self.command("merge", "--ff-only", "main", at=self.path)
+        head = self.leave_branch(remote=False)
+        self.record(head, "local_branch")
+        with self.rewinding(first):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("removed local_branch", out)
+        self.assertIn("and deleted it (1 unique commit)", out)
+        self.assert_restores("branch.bundle", head)
+
+    def test_keeps_a_worktree_when_the_base_rewinds_during_the_owner_check(self):
+        first = self.command("rev-parse", "main~1")
+        self.command("merge", "--ff-only", "main", at=self.path)
+        self.listed()
+        with self.rewinding(first):
+            self.assert_kept("1 commit beyond origin/main")
+        self.rewind(self.command("rev-parse", "main"))
+        self.own()
+        with self.rewinding(first):
+            code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"#15 {self.branch}: unlanded (1 commit)", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertNotIn("terminal close", self.orca.verbs())

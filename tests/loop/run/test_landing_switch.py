@@ -141,6 +141,20 @@ class LandingSwitchTest(LandingCycleCase):
         self.check()
         self.assertEqual((self.mode()["phase"], self.mode()["cutover"]), ("steady", None))
 
+    def test_a_pinned_switch_needs_a_live_checkout_that_loads_and_matches(self):
+        head = self.cutover_head()
+        self.activate()
+        self.drain()
+        before = self.mode()
+        for drift in (self.change_base, lambda: self.configure('landing_mode = "batch"\n')):
+            with self.subTest(drift=drift):
+                drift()
+                with self.assertRaisesRegex(RuntimeError, "fleet.toml"):
+                    self.switch("batch", head=head, cutover=1, others=[2])
+                self.assertEqual(self.mode(), before)
+                self.configure("")
+        self.assertEqual(self.switch("batch", head=head, cutover=1, others=[2])["phase"], "cutover")
+
     def test_cutover_waits_for_every_pinned_head_and_never_cuts_twice(self):
         head = self.cutover_head()
         self.drain()

@@ -1,10 +1,12 @@
+import json
 from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.github.batch import publish_batch
 from fleet.github.landing import LandingPulls
 from fleet.loop.run import landing_cycle, landing_switch
-from fleet.store import open_project
+from fleet.loop.run.landing import LandingWait
+from fleet.store import StoreError, open_project
 
 from .support import REPO
 from .test_batch_landing import PREFIX
@@ -60,6 +62,11 @@ class LandingCycleCase(BatchRedCase):
         self.reviewed = head
         self.pulls[BRANCH].update(headRefOid=head)
         return head
+
+    def change_base(self):
+        path = self.project.root / "fleet.toml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('base_branch = "main"', 'base_branch = "other"'), encoding="utf-8")
 
     def add_members(self, *numbers):
         super().add_members(*numbers)
@@ -253,6 +260,20 @@ class LandingCycleTest(LandingCycleCase):
         self.configure("")
         self.assertEqual(self.cycle()["stage"], "checking")
 
+    def test_an_active_batch_without_saved_settings_never_uses_the_live_ones(self):
+        self.activate()
+        batch = self.cycle()
+        self.green()
+        posts = self.posts
+        with self.store._connection as db:
+            db.execute("UPDATE landing_modes SET record = ?", (json.dumps(self.mode() | {"settings": None}),))
+        with self.assertRaisesRegex(StoreError, "corrupt"):
+            self.cycle()
+        with self.store._connection as db:
+            db.execute("DELETE FROM landing_modes")
+        self.assertEqual(self.cycle(), batch)
+        self.assertEqual((self.merges, self.posts), ([], posts))
+
     def test_paused_loop_starts_no_batch_after_a_plain_switch(self):
         self.activate()
         self.loop.paused = True
@@ -278,6 +299,35 @@ class BatchPrepareTest(LandingCycleCase):
             self.prepare()
         rewrite.assert_called_once_with(16, "Reviewed task evidence", "Closes #1\n\nReviewed task evidence.")
         self.assertEqual(self.ticket().state, "push")
+
+    def assert_prepares_only_with_a_matching_checkout(self, keys):
+        stale = self.pulls[BRANCH] | {"title": "Old"}
+        for drift in (self.change_base, lambda: self.configure('landing_mode = "batch"\n')):
+            drift()
+            for found in (None, stale):
+                with self.subTest(drift=drift, found=found), \
+                        patch("fleet.github.landing.LandingPulls.find", return_value=found), \
+                        patch("fleet.github.landing.LandingPulls.create") as create, \
+                        patch("fleet.github.landing.LandingPulls.rewrite") as rewrite:
+                    with self.assertRaisesRegex(LandingWait, "fleet.toml"):
+                        self.prepare()
+                    create.assert_not_called()
+                    rewrite.assert_not_called()
+            self.configure(keys)
+        with patch("fleet.github.landing.LandingPulls.find", return_value=stale), \
+                patch("fleet.github.landing.LandingPulls.rewrite") as rewrite:
+            self.prepare()
+        rewrite.assert_called_once()
+
+    def test_configuration_drift_after_a_switch_writes_no_pull_request(self):
+        self.activate()
+        self.assert_prepares_only_with_a_matching_checkout(BATCH)
+
+    def test_configuration_drift_after_a_pinned_switch_writes_no_pull_request(self):
+        head = self.cutover_head()
+        self.drain()
+        self.switch("batch", head=head, cutover=1, others=[2])
+        self.assert_prepares_only_with_a_matching_checkout("")
 
     def test_pending_gate_sends_one_gate_round_before_the_batch(self):
         self.activate()

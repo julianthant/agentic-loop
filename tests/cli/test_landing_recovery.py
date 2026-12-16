@@ -3,7 +3,7 @@ import json
 from fleet.cli.serve import projects_at as served_projects
 from fleet.store import open_project
 from tests.cli.controls_support import REPO
-from tests.cli.test_landing_switch import LandingSwitchCase
+from tests.cli.test_landing_switch import SETTINGS, LandingSwitchCase
 from tests.store.test_landing_batch import MEMBERS
 
 BROKEN = {
@@ -84,6 +84,45 @@ class LandingRecoveryTest(LandingSwitchCase):
                 for repo in (other, REPO):
                     self.save(self.database, repo, phase="steady")
 
+    def test_an_unrelated_drain_beside_a_batch_stops_startup_and_rollback(self):
+        self.save(self.database, REPO, mode="batch", base="main", settings=SETTINGS)
+        self.save(self.database, "example-org/renamed", phase="draining")
+        code, started, error = self.loop(self.root)
+        self.assertEqual((code, started), (1, False))
+        self.assertIn("more than one saved landing mode", error)
+        with self.own(self.database):
+            for argv in (("drain",), ("switch", "serial")):
+                self.assertIn("more than one saved landing mode", self.refused(*argv))
+            self.save(self.database, "example-org/renamed", phase="steady")
+            self.command("drain")
+            self.command("switch", "serial")
+        self.run_loop(lambda _: None)
+
+    def test_an_active_batch_without_its_saved_settings_stops_startup_and_recovery(self):
+        self.save(self.database, REPO, mode="batch", base="main", settings=SETTINGS)
+        with open_project(self.database) as store:
+            batch = store.start_batch(REPO, "a" * 40, MEMBERS, "cut", "batch.yml", mode=store.landing_mode(REPO))
+            good = json.dumps(store.landing_mode(REPO))
+        null = json.dumps(json.loads(good) | {"settings": None})
+        for name, change, value, reason in (
+                ("null settings", "UPDATE landing_modes SET record = ?", (null,), "corrupt"),
+                ("missing row", "DELETE FROM landing_modes", (), "without its saved batch mode"),
+                ("another owner", "INSERT INTO landing_modes VALUES ('example-org/renamed', ?)", (good,),
+                 "without its saved batch mode")):
+            with self.subTest(name=name):
+                with open_project(self.database) as store, store._connection as db:
+                    db.execute(change, value)
+                code, started, error = self.loop(self.root)
+                self.assertEqual((code, started), (1, False))
+                self.assertIn(reason, error)
+                with self.own(self.database):
+                    for argv in (("drain",), ("drain", "--abandon", str(batch["generation"])), ("switch", "serial")):
+                        code, _, error = self.fleet("landing", *argv)
+                        self.assertEqual(code, 1)
+                        self.assertIn(reason, error)
+                with open_project(self.database) as store:
+                    self.assertEqual(store.landing_batch(), batch)
+
     def test_a_changed_base_branch_is_refused_until_it_matches_the_running_loop(self):
         base = 'base_branch = "main"', 'base_branch = "trunk"'
 
@@ -138,8 +177,7 @@ class LandingRecoveryTest(LandingSwitchCase):
     def test_broken_saved_settings_or_other_config_errors_still_stop_the_loop(self):
         self.save(self.database, REPO, mode="batch", base="main", settings={})
         self.assertEqual(self.loop(self.root)[:2], (1, False))
-        self.save(self.database, REPO, settings={
-            "landing_mode": "batch", "landing_batch_prefix": "landing/batch/", "landing_batch_workflow": "batch.yml"})
+        self.save(self.database, REPO, settings=SETTINGS)
         self.run_loop(lambda _: None)
         self.edit("board = 1", 'board = "one"')
         code, started, error = self.loop(self.root)

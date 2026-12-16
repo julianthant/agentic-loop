@@ -48,6 +48,17 @@ class LandingStatusTest(unittest.TestCase):
                     self.assertEqual(main(["landing", "status", "--db", str(self.path)]), 1)
                 self.assertIn("more than one saved landing mode", error.getvalue())
 
+    def test_an_unrelated_drain_beside_a_batch_is_ambiguous(self):
+        self.save(REPO, mode="batch", phase="steady")
+        for other in ("aaa-org/other", "zzz-org/other"):
+            with self.subTest(other=other):
+                self.save(other, phase="draining")
+                with redirect_stderr(StringIO()) as error:
+                    self.assertEqual(main(["landing", "status", "--db", str(self.path)]), 1)
+                self.assertIn("more than one saved landing mode", error.getvalue())
+                self.save(other, phase="steady")
+                self.assertEqual(self.status()["landing"]["repository"], REPO)
+
     def test_serial_status_does_not_upgrade_the_database(self):
         with open_project(self.path) as store, store._connection as db:
             db.execute("DROP TABLE landing_batches")

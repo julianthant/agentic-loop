@@ -160,7 +160,13 @@ class WorkerBriefTest(FollowUpCase):
     def test_a_stop_line_that_only_mentions_a_push_is_an_investigation(self):
         for text in ("Report why the pushed head failed CI.", "Explain why fleet done --pushed refuses the head.",
                      "Find out which commit is merged.", "The report names the merged head.",
-                     "Post the findings. Do not run fleet done --pushed.", "Post the findings. #15 is merged separately."):
+                     "Post the findings. Do not run fleet done --pushed.", "Post the findings. #15 is merged separately.",
+                     "Document the failure of `fleet done --pushed` and send the diagnosis.",
+                     "Run `fleet done --pushed` and record the refusal.", "Document that the fix is merged.",
+                     "The report says the fix is merged.", "Post the diagnosis, then hand it to Fleet.",
+                     "Hand the fix to Fleet with fleet ask --findings.", "Hand the pushed head's logs to Fleet for review.",
+                     "Explain how the loop rebases, then the head is merged.", "Post the cause. The fix is merged in #15.",
+                     "Post the diagnosis. Do not push the fix.", "When the fix is merged, report the outcome."):
             with self.subTest(text=text):
                 self.assert_read_only(self.brief(body=self.stop_when(text)))
 
@@ -169,7 +175,10 @@ class WorkerBriefTest(FollowUpCase):
                      "The completed scope is pushed and handed back with `fleet done --pushed <sha>`.",
                      "Hand the completed fix to Fleet with fleet done --pushed after copy proof.",
                      "Post the diagnosis, then hand the fix over with fleet done --pushed.",
-                     "the last batch is merged."):
+                     "the final coder round pushes the completed scope and hands it to the loop with `fleet done --pushed <sha>`.",
+                     "Push the completed task branch after any required operator approvals and hand it to Fleet for CI.",
+                     "Hand the completed change to Fleet for task CI and landing.", "the pushed head is handed back.",
+                     "the reviewer clears it and it is merged.", "the last batch is merged."):
             with self.subTest(text=text):
                 brief = self.brief(body=self.stop_when(text))
                 self.assertIn(PUSH, brief)

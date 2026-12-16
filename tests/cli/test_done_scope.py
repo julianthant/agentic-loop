@@ -1,9 +1,11 @@
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from fleet.cli.done_scope import scope_problem
 from fleet.github.checkout import git
@@ -172,8 +174,48 @@ class FollowUpScopeTest(unittest.TestCase):
 
     def test_a_stop_line_that_only_mentions_a_push_still_needs_a_grant(self):
         (self.ticket / "pr-body.md").write_text("Edits `src/a.ts` because of the diagnosis.\n")
-        body = INVESTIGATION.replace("Post a diagnosis and send it with fleet ask.", "Report why the pushed head failed CI.")
-        self.assertIn("read-only investigation", self.hand_back({"src/a.ts": "A"}, body=body))
+        for text in ("Report why the pushed head failed CI.",
+                     "Document the failure of `fleet done --pushed` and send the diagnosis."):
+            with self.subTest(text=text):
+                body = INVESTIGATION.replace("Post a diagnosis and send it with fleet ask.", text)
+                self.assertIn("read-only investigation", self.hand_back({"src/a.ts": text}, body=body))
+
+    def test_an_explicit_handback_keeps_the_pr_body_exception(self):
+        (self.ticket / "pr-body.md").write_text("Edits `src/a.ts` because of the import.\n")
+        body = INVESTIGATION.replace("Post a diagnosis and send it with fleet ask.",
+                                     "Hand the pushed head to Fleet with `fleet done --pushed <sha>`.")
+        self.assertIsNone(self.hand_back({"src/a.ts": "A"}, body=body))
+
+    def committed_at(self, at, files):
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": at}):
+            commit(self.worktree, files, "dated change")
+
+    def test_a_fix_committed_before_its_first_grant_is_refused(self):
+        self.committed_at("2025-12-31T00:00:00Z", {"src/a.ts": "A"})
+        problem = self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence)
+        self.assertIn("before a grant covered them: src/a.ts", problem)
+        self.assertNotIn("no diagnosis", problem)
+
+    def test_a_fix_committed_after_the_diagnosis_and_the_grant_is_handed_back(self):
+        self.committed_at("2026-01-01T00:00:01Z", {"src/a.ts": "A"})
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence))
+
+    def test_a_wider_grant_keeps_earlier_work_and_covers_only_later_work(self):
+        wider = ruling(self.grant["body"] + ", src/b.ts", "2026-01-03T00:00:00Z")
+        self.committed_at("2026-01-02T00:00:00Z", {"src/a.ts": "A"})
+        self.assertIsNone(self.hand_back({"src/b.ts": "B"}, self.grant, self.evidence, wider))
+        self.committed_at("2026-01-02T00:00:00Z", {"src/b.ts": "early"})
+        self.assertIn("before a grant covered them: src/b.ts",
+                      self.hand_back({"src/b.ts": "B"}, self.grant, self.evidence, wider))
+
+    def test_work_done_while_a_grant_was_withdrawn_is_not_covered_by_the_next_one(self):
+        stop = ruling("Ruling: stop the fix.", "2026-01-02T00:00:00Z")
+        self.committed_at("2026-01-03T00:00:00Z", {"src/a.ts": "A"})
+        again = self.grant | {"created_at": "2026-01-04T00:00:00Z", "updated_at": "2026-01-04T00:00:00Z"}
+        self.assertIn("before a grant covered them: src/a.ts",
+                      self.hand_back({"tests/a.test.ts": "t"}, self.grant, self.evidence, stop, again))
+        kept = ruling("Ruling: follow-up for #7 unchanged.", "2026-01-04T00:00:00Z")
+        self.assertIsNone(self.hand_back({"tests/a.test.ts": "u"}, self.grant, self.evidence, stop, kept))
 
     def test_a_path_beyond_the_grant_is_refused_even_when_named_or_always_allowed(self):
         (self.ticket / "pr-body.md").write_text("Edits `src/b.ts` and AGENTS.md because the import moved.\n")

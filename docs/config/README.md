@@ -22,8 +22,9 @@ handoff commands.
 | `board` | yes | GitHub Project number |
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
+| `landing_mode` | no | `"serial"` (default) or `"batch"`. Batch needs both batch keys and a prefix clear of task, base, staging and production branches. The key alone changes nothing: the operator [switches the mode](../landing-batches.md). |
 | `landing_batch_prefix` | no | Branch prefix such as `landing/batch/`. Set both batch keys together or omit both. |
-| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair allows operator PR intake. Landing stays serial: the loop does not run the [batch steps](#batch-run) yet. |
+| `landing_batch_workflow` | no | Existing YAML filename in `.github/workflows`, such as `batch.yml`. The pair allows operator PR intake. Landing stays serial until the operator [switches the mode](../landing-batches.md). |
 | `landing_batch_extra_workflows` | no | Table of other workflow files in `.github/workflows` to the path globs that require them, such as `{ "package.yml" = ["packages/**"] }`. Needs both batch keys. See [batch run](#batch-run). |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
@@ -154,9 +155,9 @@ and reconcile the saved receipts before retrying. Completed generations remain a
 
 ### Batch member admission
 
-Landing remains serial by default. Before selecting candidates, the batch caller must
-create or adopt each task PR, record Fleet ownership and sync its title and body from
-`pr-body.md` with the issue closing line. A first `push` round alone cannot qualify.
+Landing remains serial by default. In batch mode the loop first creates or adopts each task
+PR, records Fleet ownership and syncs its title and body from `pr-body.md` with the issue
+closing line. A first `push` round alone cannot qualify.
 Batch admission also requires an explicit `Gate:` line. Use `Gate: none` when there is
 no gate. Serial landing still treats an omitted line as no gate.
 
@@ -214,8 +215,9 @@ operator hold. Keep these members out of ticket dispatch, closure and cleanup.
 
 ### Batch run
 
-`batch_landing.advance` takes one saved step per call. The live loop does not call it, so
-landing stays serial even with both batch keys set. Without them it does nothing.
+`batch_landing.advance` takes one saved step per call. The loop calls it only for a project
+whose saved landing mode is batch. See [batch landing](../landing-batches.md) for the switch
+and the rollback.
 
 | Stage | Next step |
 | --- | --- |

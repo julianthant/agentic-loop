@@ -1,0 +1,70 @@
+# Batch landing
+
+Every project lands one ticket at a time by default. Batch landing is enabled per project by the
+operator. Fleet keeps the mode in the project database, so editing `fleet.toml` never changes the
+mode by itself. The [batch run](config/README.md#batch-run) describes each batch stage.
+
+## Before you start
+
+- Set `landing_mode = "batch"`, `landing_batch_prefix` and `landing_batch_workflow` in `fleet.toml`.
+  A partial set does not load, and the loop refuses two projects for one repository in batch mode.
+- Let only Fleet create branches under the prefix.
+- Run the commands on the loop host in a private operator shell with `FLEET_OPERATOR_TOKEN`.
+
+## Switch to batch
+
+1. **Pause.** Set `[loop] paused = true` in the machine config and wait for one loop check.
+   Ordinary starts, restarts and prompts stop.
+2. **Drain.** Run `fleet landing drain`. The paused loop keeps advancing only the landing that is
+   already in progress. Nothing new takes the slot.
+3. **Check.** Run `fleet landing status` until `undrained` is empty. It lists the slot holder and
+   every ticket that is still landing. A ticket that returns to its coder no longer counts.
+4. **Switch.** Run `fleet landing switch batch`. Fleet refuses while anything is undrained, or when the
+   checkout's `fleet.toml` does not set batch mode. It saves the settings with the mode.
+5. **Resume.** Set `paused = false`.
+
+### First batch with the cutover change
+
+Use this when the pull request that adds the batch settings must itself land in the first batch.
+Replace step 4 while the loop is still paused:
+
+```sh
+fleet landing switch batch --cutover 41 --head "$reviewed_sha" --with 42
+```
+
+- Fleet reads the settings and workflow names from the reviewed head. Everything else, including
+  `task_ci_workflow`, still comes from the current checkout, so the head qualifies on its existing task CI.
+- The first batch contains exactly the named tickets at the heads they had at the switch. If a head moves
+  or a ticket does not qualify, nothing is cut.
+- The paused loop prepares, builds, checks and merges that one batch. It must pass the same required
+  checks as any batch. There is no admin merge.
+- When the cutover head is on the base branch and the checkout loads the same settings, the saved
+  `phase` changes from `cutover` to `steady`. Restart the tracking service and the loop if
+  `task_ci_workflow` changed, then resume. A waiting ticket checked only by the old workflow needs a new push.
+- If the batch ends without the cutover head, no second batch is cut. Drain, then switch again with the
+  new head or return to serial.
+
+## Return to serial
+
+1. Pause the loop and run `fleet landing drain`. The active batch finishes, including its saved halves.
+2. When `undrained` is empty, run `fleet landing switch serial`.
+3. Resume. Tickets that were waiting for a batch land one at a time. Remove `landing_mode` from
+   `fleet.toml` in a later change.
+
+If an unmerged batch cannot finish, run `fleet landing drain --abandon <generation>` with the
+generation from `fleet landing status`. Fleet closes the batch PR, records its branch and head under
+`receipts.cleanup` and returns the members to the queue. It refuses another generation, a batch
+that is merging or merged, and one with an unconfirmed write.
+
+To cancel a drain, run `fleet landing switch` with the current mode.
+
+## Receipts
+
+`fleet landing status` prints the saved mode under `landing`: `mode`, `phase`, `revision`, `settings`
+and, during a cutover, the pinned heads and the batch `generation`. Each change raises `revision`, and a
+cut prepared under an older revision is refused. Batch receipts keep the push, pull request, merge,
+members and cleanup for every generation.
+
+If `fleet.toml` stops matching the saved settings, the active batch finishes on the saved ones and no new
+batch is cut. The loop raises a landing decision for a waiting ticket. A batch that waits for more than
+15 minutes raises one with its blockers.

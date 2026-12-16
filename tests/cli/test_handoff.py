@@ -117,6 +117,7 @@ class HandoffTest(unittest.TestCase):
             code, _, error = self.fleet("start", "7")
         self.assertEqual(code, 1)
         self.assertIn("destination HEAD", error)
+        self.assertIn("fleet release", error)
         read.assert_not_called()
         self.assertEqual((self.leases(), len(self.live_workers())), ([], 1))
         with open_project(self.database) as store:

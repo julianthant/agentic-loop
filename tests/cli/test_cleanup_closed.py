@@ -11,6 +11,11 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
         self.assertEqual(self.orca.verbs(), ["worktree list"])
 
+    def assert_branch_listed(self, reason):
+        self.assertEqual(self.cleanup("--act"), (0, f"keep branch {self.branch} of #15: {reason}\n", ""))
+        self.assertEqual(self.orca.verbs(), ["worktree list"])
+        self.assertTrue(self.command("branch", "--list", self.branch))
+
     def test_removes_a_clean_worktree_behind_the_base_and_leaves_its_terminals_to_orca(self):
         self.assertEqual(self.cleanup(), (0, f"would remove {self.path} and branch {self.branch}\n", ""))
         self.assertEqual(self.orca.verbs(), ["worktree list", "worktree show", "worktree show"])
@@ -19,6 +24,8 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
                          ["worktree", "rm", "--worktree", f"path:{self.path}", "--delete-branch"])
         self.assertNotIn("--force", self.orca.calls[-1])
         self.assertNotIn("terminal close", self.orca.verbs())
+        self.command("worktree", "remove", str(self.path))
+        self.command("branch", "-D", self.branch)
         self.assertEqual(self.cleanup("--act"), (0, "", ""))
 
     def test_finds_the_ticket_of_a_numbered_branch(self):
@@ -75,7 +82,7 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
     def test_leaves_the_branch_of_an_open_pull_request(self):
         request = pull(merged=False)
         self.tracking.pull = request | {"state": "open", "head": request["head"] | {"ref": self.branch}}
-        self.assert_ignored()
+        self.assert_branch_listed("it has an open pull request")
 
     def test_leaves_a_branch_the_ledger_records_for_an_open_ticket(self):
         self.tracking.states[16] = "open"
@@ -87,7 +94,7 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
         self.tracking.states[16] = "open"
         with self.store() as store:
             store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
-        self.assert_ignored()
+        self.assert_branch_listed(f"it is checked out at {self.path}")
 
     def test_leaves_a_branch_whose_only_ledger_row_is_an_open_tickets_remote_branch(self):
         self.tracking.states[16] = "open"
@@ -105,7 +112,7 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
     def test_leaves_a_feasibility_branch_with_the_same_suffix_as_a_closed_ticket(self):
         for branch in ("feasibility/dashboard/ux-audit", "feasibility/15"):
             with self.subTest(branch=branch):
-                self.command("switch", "-c", branch, at=self.path)
+                self.command("branch", "-m", branch, at=self.path)
                 self.listed(branch)
                 self.assert_ignored()
 

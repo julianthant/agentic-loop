@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.github.client import GitHub
 from fleet.loop.run.inputs import read_ticket, unknown_tier
-from tests.github.fake import FakeGh
+from tests.cli.test_ticket_publish import PublicationGh as FakeGh
 from tests.loop.run.support import row
 
 BODY = """# area / slice: one complete ticket
@@ -25,6 +25,12 @@ Tier: normal
 Milestone: First cut
 Parent: other/plans#9
 Blocked by: #3, other/plans#4
+Summary:
+- Save a report.
+Do not touch: Permissions
+Gate: none
+Acceptance:
+- [ ] Reports save. (seam: save API)
 """
 TRACKING = {
     "projects": [{"repository": "team/project", "board": 5}],
@@ -89,6 +95,8 @@ TIER_KIND_CASES = (
 
 class TicketCommandTest(unittest.TestCase):
     def invoke(self, body, gh, *args):
+        gh.brief = body
+        gh.role = args[args.index("--type") + 1] if "--type" in args else "Task"
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ticket.md"
         path.write_text(body, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
@@ -107,7 +115,7 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/labels/tier%3Anormal",
                                       "GET repos/team/project/labels/kind%3Abackend", "POST repos/team/project/issues", "AddSubIssue", "AddBlockedBy",
-                                      "AddBlockedBy", "AddCard", "CardField", "SetCardField"])
+                                      "AddBlockedBy", "Resolve", "AddCard", "CardField", "CardField", "SetCardField", "Resolve"])
         created = gh.calls[3][1]
         self.assertEqual(created["labels"], ["tier:normal", "kind:backend"])
         self.assertEqual((created["title"], created["milestone"], created["type"]),
@@ -197,7 +205,7 @@ class TicketCommandTest(unittest.TestCase):
         code, _, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(gh.names()[7:10], ["AddCard", "Cards", "CardField"])
+        self.assertEqual(gh.names()[8:11], ["AddCard", "Cards", "CardField"])
 
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})
@@ -222,8 +230,8 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual(json.loads(out)["number"], 41)
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41",
                                       "GET repos/team/project/labels/kind%3Abackend", "GET repos/team/project/labels/tier%3Anormal",
-                                      "POST repos/team/project/issues/41/labels", "AddBlockedBy", "AddCard", "CardField",
-                                      "SetCardField"])
+                                      "POST repos/team/project/issues/41/labels", "AddBlockedBy", "Resolve", "AddCard", "CardField",
+                                      "CardField", "SetCardField", "Resolve"])
         self.assertEqual(gh.calls[5][1], {"issue": "I41", "blocker": "I4"})
 
     def test_a_resumed_link_failure_keeps_the_card_out_of_todo(self):

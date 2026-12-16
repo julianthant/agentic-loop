@@ -124,6 +124,31 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(self.migrate(tracking)[0], 0)
         self.assertEqual(tracking.cards, [(1, "status", "Todo"), (2, "status", "Active")])
 
+    def test_migrate_counts_only_a_working_review_of_the_current_head_as_active(self):
+        now = time.time()
+        working = {"turn": {"phase": "generating", "at": now, "tools": {}}}
+        rows = []
+        for number, (step, commit, harness) in enumerate((
+                ("Waiting on: review", "a" * 40, working),
+                ("Waiting on: review of the pushed head", "a" * 40, working),
+                ("Waiting on: review", "b" * 40, working),
+                ("Waiting on: review", "a" * 40, {"confirmed_exit": True}),
+                ("Waiting on: operator", "a" * 40, working)), 1):
+            ticket = row(number, "Waiting") | {"leases": [
+                {"role": "coder"}, {"role": "reviewer", "stage": "Reviewing", "commit": commit, "harness": harness}]}
+            ticket["card"]["step"] = {"text": step}
+            rows.append(ticket)
+        tracking = FakeTracking(rows)
+        tracking.branch_heads = {"task/a": "a" * 40}
+        code, _, err = self.migrate(tracking)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(tracking.cards, [(1, "status", "Active"), (2, "status", "Active")])
+        self.assertEqual(self.migrate(tracking), (0, "", ""))
+        tracking.cards.clear()
+        rows[0]["leases"].pop()
+        self.assertEqual(self.migrate(tracking)[0], 0)
+        self.assertEqual(tracking.cards, [(1, "status", "Waiting")])
+
     def test_a_second_process_reading_the_same_sample_reports_and_mutates_nothing(self):
         names = ("later", "tier:normal", "kind:backend", "wait:ci")
         ticket = row(1, "Held") | {"labels": [{"name": name} for name in names]}

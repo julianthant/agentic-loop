@@ -12,6 +12,7 @@ from fleet.finish.branches import (
     save_bundle, unique_commits,
 )
 from fleet.finish.owned import checkout_exists, owned_branch
+from fleet.finish.remote_branch import remote_head
 from fleet.github.client import GitHubError
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import OrcaError
@@ -50,19 +51,19 @@ def clean_branches(args, project, listing, pulls, heads, earlier):
 
 
 def settle_reported(project, branch, find_owner, *, act):
-    """Forget what is gone beside a branch or worktree an earlier pass keeps."""
+    """Forget a missing remote beside a branch or worktree an earlier pass keeps."""
     rows = [row for row in ledger(project) if owned_branch(row) == branch]
-    if all(row.kind == "remote_branch" for row in rows):
+    issues = {row.issue for row in rows if row.kind == "remote_branch"}
+    if not issues or all(row.kind == "remote_branch" for row in rows) or remote_head(project.root, branch):
         return []
-    heads = branch_heads(project.root, branch)
-    issues = {row.issue for row in rows if absent(project, row, branch, heads)}
-    if not issues or closed_issue(project, branch) is None:
+    if closed_issue(project, branch) is None:
         return []
     results = []
     for issue in sorted(issues):
         with advisor_lock(project.repository, issue):
             if not (claim(project, find_owner, issue, branch) or closed_unleased(project, issue)[1]):
-                results.extend(forget_absent(project, issue, branch, branch_heads(project.root, branch), act=act))
+                results.extend(forget_absent(project, issue, branch, branch_heads(project.root, branch), act=act,
+                                             kinds={"remote_branch"}))
     return results
 
 
@@ -168,10 +169,10 @@ def absent(project, row, branch, heads):
     return not present(row.identity) if row.kind == "worktree" else LOCAL + branch not in heads
 
 
-def forget_absent(project, issue, branch, heads, *, act):
+def forget_absent(project, issue, branch, heads, *, act, kinds=frozenset(("remote_branch", "local_branch", "worktree"))):
     results = []
     for row in ledger(project):
-        if row.issue != issue or owned_branch(row) != branch or not absent(project, row, branch, heads):
+        if row.issue != issue or row.kind not in kinds or owned_branch(row) != branch or not absent(project, row, branch, heads):
             continue
         if act:
             with open_project(project.database) as store:

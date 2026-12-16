@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from fleet.cli.cleanup import decision_issue
 from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import LeaseSession, open_project
 from tests.cli.cleanup_support import ClosedCleanupCase
@@ -50,12 +51,12 @@ class CleanupEvidenceTest(ClosedCleanupCase):
             self.own()
             self.assert_ledger_kept("keep owned resources for #15: tracking has no issue list read since this check")
 
-    def share_checkout(self, state, branch="task/dashboard/open-work"):
+    def share_checkout(self, state, host="mac"):
         self.own()
         self.tracking.states[16] = state
         self.tracking.rows = {16: {"body": "Branch: `task/dashboard/elsewhere`"}}
         with self.store() as store:
-            store.own_worktree(16, "mac", str(self.path), branch)
+            store.own_worktree(16, host, str(self.path), "task/dashboard/open-work")
 
     def assert_shared_checkout_kept(self):
         with open_project(self.root / "roadmap" / "project.sqlite3") as store:
@@ -77,6 +78,44 @@ class CleanupEvidenceTest(ClosedCleanupCase):
             coder = LeaseSession("ctx_one", "pane-two", "mac", "", "codex/sol/medium", "normal")
             store.open_lease(16, "coder", repository=REPO, stage="Coding", session=coder)
         self.assert_shared_checkout_kept()
+
+    def test_keeps_a_checkout_an_open_ticket_records_after_discovery(self):
+        for args in ((), ("--act",)):
+            with self.subTest(args=args):
+                self.own()
+                with self.store() as store:
+                    for row in store.owned(16):
+                        store.forget_owned(row)
+                before = self.owned()
+
+                def claim(tracking, repo, number):
+                    issue = decision_issue(tracking, repo, number)
+                    self.tracking.states[16] = "open"
+                    with self.store() as store:
+                        store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
+                    return issue
+
+                with patch("fleet.cli.cleanup.decision_issue", side_effect=claim):
+                    code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("#16 claims its branch or checkout and is open or has a live lease", out)
+                self.assertEqual(self.owned(), before)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_removes_a_checkout_whose_path_an_open_ticket_records_on_another_host(self):
+        self.share_checkout("open", host="other")
+        self.command("switch", "--detach", at=self.path)
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"would remove worktree {self.path}", out)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn("terminal close", self.orca.verbs())
+        self.assertEqual(self.owned(), [])
+        with self.store() as store:
+            self.assertEqual(len(store.owned(16)), 2)
 
     def test_looks_up_a_checkout_owner_the_issue_list_omits(self):
         self.share_checkout("open")

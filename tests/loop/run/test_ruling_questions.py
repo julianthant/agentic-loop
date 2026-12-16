@@ -1,6 +1,6 @@
 from fleet.store import Decision, DecisionsStore
 
-from .ruling_case import SEAT, RulingCase
+from .ruling_case import SEAT, WAKE, RulingCase
 
 
 class RulingQuestionsTest(RulingCase):
@@ -109,6 +109,7 @@ class RulingQuestionsTest(RulingCase):
             with self.subTest(named=named):
                 self.park_idle(f"Waiting on: operator for {named}")
                 self.rule(f"Ruling: proceed with {named}.")
+                self.rule("Ruling: proceed.")
                 self.expect_wakes(0)
                 self.assertEqual(self.listed(), [f"Waiting on: operator for {named}"])
                 self.event("prompt")
@@ -217,6 +218,35 @@ class RulingQuestionsTest(RulingCase):
         self.restart_loop()
         self.expect_wakes(2)
         self.assertEqual(self.listed(), ["Waiting on: operator"])
+
+    def test_the_sent_one_of_two_queued_rulings_settles_the_question(self):
+        self.ask("msg_1")
+        self.park_idle()
+        self.rule()
+        self.rule("Ruling: msg_1 needs a second look.")
+        self.check()
+        self.assertEqual(self.wakes(), [])
+        self.check()
+        self.assertEqual(self.wakes(), [WAKE])
+        self.assertEqual(self.leases()[0].wake["state"], "pending")
+        self.event("prompt")
+        self.rule("Ruling: msg_1 is off, stop instead.")
+        self.park_idle()
+        self.assertEqual(self.listed(), ["Waiting on: operator"])
+        self.restart_loop()
+        self.expect_wakes(1)
+        self.assertEqual(self.listed(), ["Waiting on: operator"])
+        self.rule("Ruling: proceed.")
+        self.expect_wakes(2)
+
+    def test_an_unnamed_ruling_answers_a_wait_that_names_the_forwarded_copy(self):
+        self.ask("msg_1")
+        with self.store() as store, store._transaction():
+            store._connection.execute("UPDATE coder_questions SET forward_id = 'msg_fwd'")
+        self.park_idle("Waiting on: operator for msg_fwd")
+        self.rule("Ruling: proceed.")
+        self.expect_wakes(1)
+        self.assertEqual(self.listed(), [])
 
     def test_an_unnamed_ruling_does_not_settle_a_question_asked_after_it(self):
         self.park()

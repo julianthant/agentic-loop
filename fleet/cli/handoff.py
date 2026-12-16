@@ -1,6 +1,7 @@
 import os
 import shlex
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from time import time
 
@@ -15,7 +16,7 @@ from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_se
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
-from fleet.loop.run.followups import is_investigation
+from fleet.loop.run.followups import carries_authority, is_investigation
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.restart import clear_replacement_decisions, report_replacement, seat_refused
@@ -119,6 +120,7 @@ def transfer(c, info, number, role, dispatch, handoff):
         if role != "coder":
             return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
         return launch_with_base(orca, c.accounts, c.machine, seat, **launch, replacement_locked=True,
+                                authority=partial(carries_authority, c.project, info),
                                 prepare=lambda: worktree_head(orca, worktree) if stop_old() else None)
 
     with (report_replacement(c.accounts, c.project.database, lease, request),

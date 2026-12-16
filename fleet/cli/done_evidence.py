@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
 from fleet.loop.escalation import timestamp, trusted
+from fleet.loop.run.followups import changed_at
 from fleet.ticket_contract import acceptance_items
 
 EVIDENCE = re.compile(r"\(evidence:\s*([a-z0-9][a-z0-9-]*)\)")
@@ -38,20 +39,25 @@ def evidence_problem(worktree, issue, sha):
     return None
 
 
-def diagnosis_problem(worktree, issue, sha, base):
-    code, output = git(worktree, "log", "--format=%ct", f"{base}..{sha}")
-    if code or not output.split():
+def diagnosis_problem(worktree, issue, sha, base, paths):
+    code, output = git(worktree, "log", "--reverse", "--topo-order", "--no-merges", "--format=%ct %P", f"{base}..{sha}")
+    commits = [line.split() for line in output.splitlines()]
+    if code or not commits or len(commits[0]) != 2:
         raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
-    started = min(int(value) for value in output.split())
+    started, baseline = min(int(row[0]) for row in commits), commits[0][1]
     for row in trusted(issue.get("comments") or []):
         match = POSTED.match(row["body"].lstrip().lstrip("#").lstrip())
-        if (match and match[1] == "diagnosis" and 0 < timestamp(row.get("created_at")) <= started
-                and any(in_history(worktree, token, base) and in_history(worktree, token, sha)
-                        for token in COMMIT.findall(row["body"]))):
+        if (match and match[1] == "diagnosis" and timestamp(row.get("created_at")) and changed_at(row) <= started
+                and any(covers(worktree, token, baseline, paths) for token in COMMIT.findall(row["body"]))):
             return None
-    return ("no diagnosis was recorded before the first commit: the issue needs a trusted comment, posted before the "
-            f"fix, that starts 'Evidence: diagnosis' and names a commit of {base} in this branch's history. "
-            "If the fix came first, use fleet ask")
+    return ("no diagnosis was recorded before the first commit: the issue needs a trusted comment, unedited since the "
+            "fix began, that starts 'Evidence: diagnosis' and names a base commit the branch started from or an earlier "
+            "one with the same approved files. If the fix came first, use fleet ask")
+
+
+def covers(worktree, token, baseline, paths):
+    return (in_history(worktree, token, baseline) and git(
+        worktree, "diff", "--quiet", token, baseline, "--", *(f":(glob){path}" for path in paths))[0] == 0)
 
 
 def in_history(worktree, token, head):

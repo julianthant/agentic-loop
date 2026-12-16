@@ -10,9 +10,13 @@ BRIEF = re.compile(r"^(Owned paths|Stop when|Gate):(.*)$")
 GRANT = re.compile(r"^(Outcome|Owned paths):(.*)$")
 GRANT_OPENING = "ruling: approved follow-up"
 HEADER = re.compile(r"Ruling: approved follow-up for (\S+?)\.?")
-UNCHANGED = "Follow-up: unchanged"
-HANDBACK = re.compile(r"--pushed|\b(?:merged|landed|lands|pushed|pushes)\b", re.IGNORECASE)
-NEGATED = re.compile(r"\b(?:no|not|never|without)\b", re.IGNORECASE)
+UNCHANGED = re.compile(r"Ruling: follow-up for (\S+) unchanged\.?(?:\nResets: (?:CI|FIX) count)?")
+HANDBACK = re.compile(r"fleet done --pushed\b|\b(?:is|are) (?:pushed|merged|landed)\b", re.IGNORECASE)
+NOT_A_HANDBACK = re.compile(
+    r"^\W*(?:#\d|(?:report|explain|describe|determine|identify|find|confirm|show)\b)"
+    r"|\b(?:no|not|never|without|why|whether|how|what|which)\b", re.IGNORECASE)
+READ_ONLY = "This ticket is a read-only investigation"
+APPROVED_FIX = "This ticket is an investigation with one approved follow-up"
 
 
 @dataclass(frozen=True)
@@ -29,19 +33,26 @@ def is_investigation(body):
     if not re.match(r"none\b", fields.get("Owned paths", [""])[0].strip("`"), re.IGNORECASE):
         return False
     stop = fields.get("Stop when", [""])[0]
-    return bool(stop) and not any(HANDBACK.search(clause) and not NEGATED.search(clause)
-                                  for clause in re.split(r"[.;,]\s", stop))
+    return bool(stop) and not any(hands_back(clause) for clause in re.split(r"[.;]\s|,?\s(?:and\s)?then\s", stop))
+
+
+def hands_back(clause):
+    match = HANDBACK.search(clause)
+    return bool(match) and not NOT_A_HANDBACK.search(clause[:match.start()])
 
 
 def follow_up(repository, number, body, comments, pulls=(), protected=()):
     if not is_investigation(body):
         return None
-    decision = FollowUp("no follow-up grant is recorded on the issue")
+    decision = granted = FollowUp("no follow-up grant is recorded on the issue")
     for row in rulings(comments):
         if row["body"].strip().lower().startswith(GRANT_OPENING):
-            decision = read_grant(repository, number, row, (*PROTECTED, *protected))
-        elif not decision.reason and not leaves_grant(row):
-            decision = FollowUp(f"{named(row)} is newer than the grant and does not say `{UNCHANGED}`")
+            decision = granted = read_grant(repository, number, row, (*PROTECTED, *protected))
+        elif continues(repository, number, row):
+            decision = granted
+        elif not decision.reason and not approves_head(row):
+            decision = FollowUp(f"{named(row)} is newer than the grant, and no later "
+                                f"`Ruling: follow-up for #{number} unchanged.` keeps it")
     if decision.reason:
         return decision
     if any(gate.strip("`").casefold() not in ("", "none") for gate in ticket_fields(body, BRIEF).get("Gate", ())):
@@ -63,9 +74,21 @@ def named(row):
     return f"the ruling {row.get('html_url') or row.get('created_at')}"
 
 
-def leaves_grant(row):
-    lines = [line.strip() for line in row["body"].strip().splitlines()]
-    return UNCHANGED in lines[1:] or len(lines) == 1 and any(approvals([row]))
+def approves_head(row):
+    return len(row["body"].strip().splitlines()) == 1 and any(approvals([row]))
+
+
+def continues(repository, number, row):
+    match = UNCHANGED.fullmatch("\n".join(line.strip() for line in row["body"].strip().splitlines()))
+    return bool(match) and changed_at(row) == timestamp(row.get("created_at")) and names(match[1], repository, number)
+
+
+def names(target, repository, number):
+    try:
+        found = ref(target, repository)
+    except TicketRefused:
+        return False
+    return (found[0].casefold(), found[1]) == (repository.casefold(), number)
 
 
 def read_grant(repository, number, row, protected):
@@ -73,16 +96,13 @@ def read_grant(repository, number, row, protected):
     posted, name = timestamp(row.get("created_at")), named(row)
     if not posted or changed_at(row) != posted:
         return FollowUp(f"{name} was edited after it was posted or has no posting time, so it needs a fresh grant")
-    header = HEADER.fullmatch(text.splitlines()[0].strip())
-    try:
-        target = ref(header[1], repository) if header else None
-    except TicketRefused:
-        target = None
-    if target is None or (target[0].casefold(), target[1]) != (repository.casefold(), number):
+    lines = [line for line in text.splitlines() if line.strip()]
+    header = HEADER.fullmatch(lines[0].strip())
+    if not header or not names(header[1], repository, number):
         return FollowUp(f"{name} does not name this ticket as `Ruling: approved follow-up for #{number}`")
     fields, paths = ticket_fields(text, GRANT), owned_pathspecs(text)
-    if any(len(fields.get(label, ())) != 1 or not fields[label][0] for label in ("Outcome", "Owned paths")) or not paths:
-        return FollowUp(f"{name} needs one `Outcome:` line and one `Owned paths:` line listing exact paths")
+    if any(len(fields.get(label, ())) != 1 or not fields[label][0] for label in ("Outcome", "Owned paths")) or not paths or len(lines) != 3:
+        return FollowUp(f"{name} needs one `Outcome:` line, one `Owned paths:` line listing exact paths and no other line")
     if blocked := [path for path in paths if any(overlaps(path, guarded) for guarded in protected)]:
         return FollowUp(f"{name} covers protected or unbounded paths ({', '.join(blocked)}), which need their own ticket")
     return FollowUp(None, tuple(paths), text, name, posted)
@@ -127,9 +147,24 @@ def project_follow_up(project, info):
                      configuration(project).get("operator_approval_paths", []))
 
 
+def is_read_only(project, info):
+    decision = project_follow_up(project, info)
+    return decision is not None and decision.reason is not None
+
+
+def follow_up_brief(project, info, target):
+    decision = project_follow_up(project, info)
+    if decision is None:
+        return None, []
+    if decision.reason:
+        return (f"Investigate {target} and send the findings to the orchestrator with fleet ask.",
+                investigation_lines(decision))
+    return f"Finish the approved follow-up for {target} and hand off the pushed head with fleet done.", grant_lines(decision)
+
+
 def investigation_lines(decision):
     return [
-        f"This ticket is a read-only investigation: {decision.reason}. This overrides progress.md and the handoff. "
+        f"{READ_ONLY}: {decision.reason}. This overrides progress.md and the handoff. "
         "Edit no tracked file, commit nothing and push nothing.",
         "Post the diagnosis as one issue comment whose first line is `Evidence: diagnosis`. Give the cause, the proof "
         "and the full SHA of the base commit you read.",
@@ -144,16 +179,24 @@ def investigation_lines(decision):
 
 def grant_lines(decision):
     return [
-        f"This ticket is an investigation with one approved follow-up, granted by {decision.source}. "
+        f"{APPROVED_FIX}, granted by {decision.source}. "
         "It is current even when progress.md is newer:",
         decision.text,
         "Before the first commit, post the diagnosis as one issue comment whose first line is `Evidence: diagnosis`, "
-        "with the cause, the proof and the full SHA of the base commit you read. Skip this if it is already posted.",
+        "with the cause, the proof and the full SHA of the base commit you read. Do not edit it once the fix has begun. "
+        "Skip this if it is already posted and the base has not changed the approved paths since that commit.",
         f"Then make that fix once. Change only {', '.join(decision.paths)}. Do not ask for a second approval of it. "
         "If progress.md shows the fix was started or pushed, continue that work instead of starting again.",
         "Use fleet ask for anything beyond the grant. It never covers CI or workflow changes, security, live writes, "
         "releases, gates or weaker checks, and the ticket's `Do not touch:` line still applies.",
     ]
+
+
+def carries_authority(project, info, brief):
+    decision = project_follow_up(project, info)
+    if decision is None:
+        return READ_ONLY not in (brief or "")
+    return (READ_ONLY if decision.reason else "\n".join(grant_lines(decision))) in (brief or "")
 
 
 def findings_request(repository, number, comments):

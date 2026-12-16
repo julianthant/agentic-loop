@@ -20,6 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_re
                                     replacement_lock, retire_restart_collision, saved_intent, stop_reserved_worker,
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
+from fleet.loop.run.followups import carries_authority
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
@@ -69,7 +70,7 @@ def launch_worker(orca, accounts, machine, seat, **launch):
 
 def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
                      environment=None, prepare=None, occupant=None, restart=False, replacement_locked=False,
-                     workspace=None, before_reserve=None, frozen_dispatch=None, publish_restart=None):
+                     workspace=None, before_reserve=None, frozen_dispatch=None, publish_restart=None, authority=None):
     if occupant is None and environment and environment.get("FLEET_DB"):
         occupant = (environment["FLEET_DB"], int(environment["FLEET_ISSUE"]), environment["FLEET_ROLE"])
     if occupant:
@@ -84,7 +85,8 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
                 session, seat, base = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
                                                      title=title, request=request, attempt=attempt, incumbent=incumbent,
                                                      excluded_models=excluded_models, prepare=prepare, occupant=occupant,
-                                                     restart=restart, workspace=workspace, before_reserve=before_reserve)
+                                                     restart=restart, workspace=workspace, before_reserve=before_reserve,
+                                                     authority=authority)
                 if session is not None:
                     if environment is not None:
                         values = environment() if callable(environment) else environment
@@ -108,13 +110,15 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
 
 
 def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, incumbent, excluded_models,
-                   prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None):
+                   prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None, authority=None):
     from fleet.loop.run.dispatch import admit_coder_issue
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
     if saved := accounts.check_state(key)["result"]:
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")
+        if authority and saved.get("brief") and not authority(saved["brief"]):
+            hold_stale_launch(accounts, request, issued, unsubmitted=saved.get("prepare_base") is True)
         seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
                     same_model_fallback=saved.get("same_model_fallback", False), receipt=saved.get("receipt", ()))
         account = saved["orca_account"]
@@ -211,8 +215,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if error := result.error:
         error.fleet_issued = issued
         if workspace and reserved_here and result.terminal_unconfirmed:
-            previous = accounts.check_state(f"pane:{issued}")["result"] or {}
-            accounts.record_check(f"pane:{issued}", {"checked_at": time(), "count": previous.get("count", 0) + 1})
+            count_unproven_pane(accounts, issued)
         gone = result.status == "gone"
         collision = restart and error.code == "request_mismatch"
         if collision:
@@ -244,6 +247,18 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     return None, seat, None
 
 
+def count_unproven_pane(accounts, issued):
+    previous = accounts.check_state(f"pane:{issued}")["result"] or {}
+    accounts.record_check(f"pane:{issued}", {"checked_at": time(), "count": previous.get("count", 0) + 1})
+
+
+def hold_stale_launch(accounts, request, issued, *, unsubmitted):
+    if unsubmitted and note_worker_refusal(accounts, request, issued):
+        raise OrcaError("the follow-up grant changed before this launch was sent; the next check starts with the current brief")
+    count_unproven_pane(accounts, issued)
+    raise OrcaError("the follow-up grant changed after this launch was sent; it stays held and is not replayed")
+
+
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, frozen_dispatch=None, resumed=False,
                  before_reserve=None, publish_restart=None, tracking=None):
@@ -270,7 +285,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         prepare=(lambda: worktree_head(orca, workspace.path if workspace else path) if fenced() else None)
         if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
         replacement_locked=frozen_dispatch is not None, frozen_dispatch=frozen_dispatch,
-        before_reserve=before_reserve, publish_restart=publish_restart)
+        before_reserve=before_reserve, publish_restart=publish_restart,
+        authority=partial(carries_authority, project, info))
     refused = set()
     while True:
         try:

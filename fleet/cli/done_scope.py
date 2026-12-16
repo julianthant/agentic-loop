@@ -53,7 +53,7 @@ def follow_up_problem(decision, tickets, base, ticket, worktree, sha, issue):
         problems.append(f"changed paths outside the approved follow-up: {', '.join(outside)}. Revert each, or use "
                         "fleet ask for a new grant. Naming one in pr-body.md does not extend the grant")
     problems.append(path_problem(None, tickets, pr_body(ticket), lambda specs: changed(worktree, base, sha, specs)))
-    problems.append(diagnosis_problem(worktree, issue, sha, f"origin/{base}"))
+    problems.append(diagnosis_problem(worktree, issue, sha, f"origin/{base}", decision.paths))
     return "; ".join(problem for problem in problems if problem) or None
 
 

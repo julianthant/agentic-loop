@@ -4,7 +4,7 @@ import shlex
 from pathlib import Path
 
 from fleet.loop.escalation import timestamp, trusted
-from fleet.loop.run.followups import grant_lines, investigation_lines, project_follow_up
+from fleet.loop.run.followups import follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
@@ -68,12 +68,9 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
-    goal = f"Implement {target} and hand off the pushed head with fleet done."
-    decision = project_follow_up(project, info)
-    read_only = decision is not None and decision.reason is not None
-    if decision:
-        goal = (f"Investigate {target} and send the findings to the orchestrator with fleet ask." if read_only
-                else f"Finish the approved follow-up for {target} and hand off the pushed head with fleet done.")
+    follow_up_goal, limits = follow_up_brief(project, info, target)
+    goal = follow_up_goal or f"Implement {target} and hand off the pushed head with fleet done."
+    read_only = is_read_only(project, info)
     same_head = round_head and round_head[1] == "gate"
     if round_head and not read_only:
         work = {"metadata": "Correct the PR body for", "review": "Address the review findings for", "landing": "Resolve landing for",
@@ -94,8 +91,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
-    if decision:
-        lines += investigation_lines(decision) if read_only else grant_lines(decision)
+    lines += limits
     if not read_only:
         lines += handback_lines(project, info, progress, round_head, same_head)
     if answers:
@@ -160,8 +156,7 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
                          round_head=(state.head_sha, source) if state.head_sha else None,
                          orca=orca if remote else None)
-    decision = project_follow_up(project, info)
-    if not state.notes or decision is not None and decision.reason:
+    if not state.notes or is_read_only(project, info):
         return brief
     progress = progress_path(path if remote else project.root, info.issue)
     if remote:

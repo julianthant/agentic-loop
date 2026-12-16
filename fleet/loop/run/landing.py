@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import conflicts, landing_slot, landing_tracking, metadata, parking, rounds
+from fleet.loop.run import batch_prepare, conflicts, landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -90,7 +90,7 @@ def gone_coder(orca, dispatch, terminal) -> bool | None:
 def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if not store.match_unleased_round(state) or store.landing_batch():
+        if not store.match_unleased_round(state) or store.blocks_landing(state, project):
             return
         row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
@@ -112,7 +112,7 @@ def advance_landing(loop, project, state):
         if observed != state.head_sha and not (state.state == "landing" and observed == state.reviewed_sha):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
-        if state.state == "push" and not store.take_landing_slot(state):
+        if not project.landing and not store.serial_turn(state):
             return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
         if git.missing():
@@ -120,6 +120,8 @@ def advance_landing(loop, project, state):
                 raise LandingWait("the landing worktree is gone and the task branch is not at the recorded head")
             git.restore(checkout_path(orca, project.hosts[state.host]), state.head_sha)
             loop.log(f"fleet loop: {repo}#{issue} recreated the landing worktree {state.worktree} at {state.head_sha}")
+        if project.landing and state.state != "landing_check":
+            return batch_prepare.prepare(loop, project, state, store, row, info, git)
         if state.state != "push":
             remove_finder_files(git)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
@@ -298,9 +300,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if metadata_pending(loop, store, state, pulls, current, runs, checks, sample, metadata_only) or pending or (
             state.blocked and state.blocked != approval.WAIT and not gate_wait):
         return
-    if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow):
-        return
-    if gate_wait and handed_back_at(state) is not None:
+    if sample != landing_tracking.latest_landing_run(loop.tracking, state, workflow) or gate_wait and handed_back_at(state) is not None:
         return
     fresh = landing_tracking.fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
@@ -317,7 +317,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.draft(current)
         if state.blocked != approval.WAIT:
             store.hold_round(state, approval.WAIT)
-    elif not update_gate(store, state, fresh, info.gate).blocked and not store.landing_batch():
+    elif not update_gate(store, state, fresh, info.gate).blocked and store.serial_landing(repo):
         pulls.enable(current, state.head_sha)
 
 

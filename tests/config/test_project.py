@@ -1,9 +1,11 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from fleet.config import ConfigError, load_project
-from fleet.config.project import REQUIRED
+from fleet.config.project import REQUIRED, TASK_PREFIXES, check_landing_owners
+from fleet.github.tickets import TASK_BRANCHES
 from tests.config import write_workflows
 
 EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml").read_text()
@@ -39,6 +41,41 @@ class ProjectConfigTest(unittest.TestCase):
         for bad in ('""', 'true', '"/"', '"-bad/"', '"bad//ref/"', '"ref..x/"', '"bad.lock/"', '"bad ref/"'):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_batch_prefix"):
                 self.load(f"landing_batch_prefix = {bad}\n" + workflow + EXAMPLE, files)
+
+    def test_batch_mode_is_explicit_complete_and_keeps_clear_of_other_branches(self):
+        prefix = 'landing_batch_prefix = "landing/batch/"\n'
+        keys = prefix + 'landing_batch_workflow = "batch.yml"\n'
+        mode = 'landing_mode = "batch"\n'
+        files = ("release.yml", "batch.yml")
+        self.assertNotIn("landing_mode", self.load(keys + EXAMPLE, files))
+        self.assertEqual(self.load(mode + keys + EXAMPLE, files)["landing_mode"], "batch")
+        self.assertEqual(self.load('landing_mode = "serial"\n' + EXAMPLE)["landing_mode"], "serial")
+        self.assertEqual(TASK_PREFIXES, TASK_BRANCHES)
+        for bad in (mode, mode + prefix, 'landing_mode = "fast"\n' + keys, "landing_mode = true\n" + keys,
+                    *(mode + keys.replace("landing/batch/", taken) for taken in ("task/batch/", "task", "dev", "main"))):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_"):
+                self.load(bad + EXAMPLE, files)
+
+    def test_batch_prefix_cannot_sit_beneath_a_protected_branch(self):
+        config = EXAMPLE
+        for key, branch in (("base_branch", "trunk"), ("staging_branch", "stage"), ("production_branch", "release/live")):
+            config = re.sub(rf'(?m)^{key} = .*$', f'{key} = "{branch}"', config)
+        keys = 'landing_mode = "batch"\nlanding_batch_workflow = "batch.yml"\n'
+        files = ("release.yml", "batch.yml")
+        for branch in ("trunk", "stage", "release/live"):
+            for prefix in (f"{branch}/", f"{branch}/batch", f"{branch}/batch/", f"{branch}/a/b/"):
+                with self.subTest(prefix=prefix), self.assertRaisesRegex(ConfigError, "overlaps"):
+                    self.load(f'landing_batch_prefix = "{prefix}"\n' + keys + config, files)
+            for prefix in (f"{branch}-batch/", f"{branch}batch/", f"batch/{branch}/"):
+                with self.subTest(prefix=prefix):
+                    loaded = self.load(f'landing_batch_prefix = "{prefix}"\n' + keys + config, files)
+                    self.assertEqual(loaded["landing_batch_prefix"], prefix)
+
+    def test_one_repository_has_one_batch_lander(self):
+        serial, batch = {"repository": "Org/App"}, {"repository": "org/app", "landing_mode": "batch"}
+        check_landing_owners([serial, serial, batch | {"repository": "org/other"}])
+        with self.assertRaisesRegex(ConfigError, "more than one project"):
+            check_landing_owners([serial, batch])
 
     def test_extra_batch_workflows_map_dispatchable_files_to_path_globs(self):
         keys = 'landing_batch_prefix = "landing/batch/"\nlanding_batch_workflow = "batch.yml"\n'

@@ -149,14 +149,22 @@ class Releases(Holds):
                 owner = self.hold(issue)
                 holds = {"owner": None if owner is None else owner["op"], "uncertain": uncertain,
                          "operations": [row["id"] for row in self.hold_operations(issue)]}
-                if self._connection.execute("SELECT 1 FROM tickets WHERE issue = ?", (issue,)).fetchone():
-                    holds["had_round"] = True
+                state = self._connection.execute("SELECT worktree FROM tickets WHERE issue = ?", (issue,)).fetchone()
+                if state:
+                    holds |= {"had_round": True, "worktree": state["worktree"]}
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds, rule) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds), ADOPTED_VERDICT))
                 self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
+
+    def released_worktree(self, issue, host):
+        operation = self.release_operation(issue)
+        if operation and (saved := operation["holds"].get("worktree")):
+            return saved
+        owned = {row.identity for row in self.owned(issue) if row.kind == "worktree" and row.host == host}
+        return owned.pop() if len(owned) == 1 else None
 
     def release_reviewer(self, lease, worktree, log):
         issue, session = lease.issue, lease.session

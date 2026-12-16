@@ -1,10 +1,11 @@
 from .authors import NOW, record_session_base
 from .landing_batch import BATCH_SCHEMA, RESOLUTION_SCHEMA, LandingBatches
+from .landing_mode import GATE_ROUND, MODE_SCHEMA, LandingModes
 
-GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
     BATCH_SCHEMA,
+    MODE_SCHEMA,
     *RESOLUTION_SCHEMA,
     """CREATE TABLE IF NOT EXISTS batch_pulls (
         repository TEXT NOT NULL, pull INTEGER NOT NULL, pin TEXT NOT NULL, ready_at REAL,
@@ -28,10 +29,13 @@ SLOT_SCHEMA = (
 )
 
 
-class LandingRounds(LandingBatches):
+class LandingRounds(LandingModes, LandingBatches):
     def take_landing_slot(self, current):
         with self._transaction(immediate=True):
             if current.state != "push" or current.blocked or not self.match_unleased_round(current):
+                return False
+            mode = self.landing_mode(current.repository)
+            if mode["mode"] != "serial" or mode["phase"] != "steady" and (*current.key, True) not in self.landing_slot():
                 return False
             self._connection.execute("INSERT OR IGNORE INTO landing_slot (repository, issue, ready_at) VALUES (?, ?, ?)",
                                      (*current.key, current.updated_at))
@@ -42,6 +46,12 @@ class LandingRounds(LandingBatches):
             self._connection.execute("UPDATE landing_slot SET held = 1, held_at = ? "
                                      "WHERE repository = ? AND issue = ? AND held = 0", (self._clock(), *current.key))
             return True
+
+    def serial_turn(self, current):
+        if current.state == "landing" and current.landing_base is None:
+            self.settle_landing(current, "push")
+            return False
+        return current.state != "push" or self.take_landing_slot(current)
 
     def release_landing_slot(self, repo, issue):
         if not repo:

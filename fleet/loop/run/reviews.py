@@ -12,8 +12,8 @@ from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, qui
                                     worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.log import safe_job_message
-from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, has_verdict, release, same_seat, settle,
-                                           skipped_review, stop_reviewer, stop_start)
+from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, exhausted, give_up, has_verdict, release,
+                                           same_seat, settle, skipped_review, stop_reviewer, stop_start)
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.launch import launched
@@ -78,6 +78,8 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         return blocked
     if state.state == "reviewing" and (held := recover_review(loop, project, state, occupant)) != CLEAR:
         return held
+    if dead and exhausted(dead):
+        return give_up(project, state, dead)
     return launch_review(loop, project, seat, state, dead, occupant, recovering=recovering)
 
 
@@ -267,7 +269,9 @@ def reconcile_attempt(loop, project, issue, occupant):
             seat = actions.saved_seat(loop.accounts, request)
             return start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
-    result = recover_start(orca, loop.accounts, request, issued, saved, state and state.worktree,
+    with open_project(project.database) as store:
+        worktree = state.worktree if state else store.released_worktree(issue, host)
+    result = recover_start(orca, loop.accounts, request, issued, saved, worktree,
                            f"#{issue} reviewer", quiet=quiet)
     if result.status == "uncertain":
         return "waiting: host quiet for a custody grant" if quiet else "waiting: reviewer launch unconfirmed"
@@ -285,7 +289,7 @@ def reconcile_attempt(loop, project, issue, occupant):
         with open_project(project.database) as store:
             store.record_owned(issue, "terminal", host, terminal, dispatch)
     loop.accounts.reservations(seats.note_dispatch, key, dispatch, terminal=terminal, host=host,
-                               worktree=state and state.worktree, pane=recovered.get("pane"),
+                               worktree=worktree, pane=recovered.get("pane"),
                                execution_host=recovered.get("execution_host") or saved.get("execution_host"))
     if eligible:
         session = LeaseSession(dispatch, terminal, host, saved["account"], saved["route"], saved["tier"])

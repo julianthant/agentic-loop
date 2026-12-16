@@ -7,19 +7,20 @@ from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
 from fleet.loop.run.blocked import resolve_close
 from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refusal, quiet_hosts, recover_start,
-                                    stop_confirmed, worker_request, worker_start_key)
+                                    replacement_lock, stop_confirmed, worker_request, worker_start_key)
 from fleet.loop.run.ownership import guarded_close
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.launch import launched, listing_absent, local_execution_host
 from fleet.store import open_project, seats
-from fleet.store.verdicts import legacy_verdicts
+from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
 CLEAR = "clear"
 PENDING = "pending"
 REPLAY = "replay"
 UNKNOWN = "unknown"
 UNRESOLVED_DISPATCH = "unresolved launch dispatch"
+REVIEWER_LIMIT = 3
 
 
 class Replay(NamedTuple):
@@ -71,6 +72,19 @@ def settle(loop, project, state, occupant):
     if starting:
         release(project, issue, starting.request, settled=True)
     return CLEAR
+
+
+def exhausted(lease):
+    return lease.stage != VERDICT_STAGE and lease.restarts + 1 >= REVIEWER_LIMIT
+
+
+def give_up(project, state, lease):
+    reason = (f"{lease.restarts + 1} reviewers for {state.head_sha[:7]} exited without a verdict: "
+              "choose how to review this head")
+    with open_project(project.database) as store:
+        if not store.give_up_review(state, lease.session, reason):
+            return "waiting: round or lease changed"
+    return "released: reviewer limit reached"
 
 
 def incumbent_exited(loop, dead, dispatch, occupant):
@@ -204,6 +218,38 @@ def release(project, issue, request, *, settled=False):
         store.release_attempt(issue, request, settled=settled)
         if settled:
             store.cancel_replacement(request)
+
+
+def loop_attempt(project, issue):
+    with open_project(project.database) as store:
+        attempt = store.review_attempt(issue)
+    return attempt if attempt and attempt.owner == "loop" else None
+
+
+def start_ended(accounts, request):
+    key = worker_start_key(worker_request(accounts, request))
+    if not accounts.check_state(key)["result"]:
+        return True
+    worker = accounts.reservations(seats.replacement_worker, key)
+    return bool(worker and worker["exited_at"] is not None)
+
+
+def forget_attempt(accounts, project, issue):
+    if not loop_attempt(project, issue):
+        return True
+    try:
+        with replacement_lock(project.database, issue, "reviewer", blocking=False):
+            attempt = loop_attempt(project, issue)
+            if not attempt:
+                return True
+            if attempt.phase == "starting" and not start_ended(accounts, attempt.request):
+                return False
+            with open_project(project.database) as store:
+                store.drop_loop_attempt(issue, attempt.request)
+                store.cancel_replacement(attempt.request)
+            return True
+    except BlockingIOError:
+        return False
 
 
 def stop_start(loop, project, host, issue, request, dispatch, terminal):

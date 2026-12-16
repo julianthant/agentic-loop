@@ -167,6 +167,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         result = defer_for_custody(partial(rounds.start, loop, project, seat, action, round_state, parked))
         return receipt(result) if result else result
 
+    if dead and reviews.exhausted(dead):
+        return submit(partial(reviews.start, loop, project, info, None, action, round_state, dead))
     if isinstance(seat, str):
         if round_state and gate_round.renamed(round_state, info.gate):
             return submit(coder_round)

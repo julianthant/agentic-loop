@@ -6,8 +6,9 @@ from pathlib import Path
 from threading import Event, Thread
 from time import sleep, time
 
+from fleet.cli.loop import load_saved_project
 from fleet.config.machine import config_dir, load_machine
-from fleet.config.project import ConfigError, load_project
+from fleet.config.project import ConfigError
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
 from fleet.orca import Orca
@@ -43,7 +44,7 @@ def projects_at(roots):
     seen = set()
     for root in roots:
         root = root.resolve()
-        config = load_project(root)
+        config = load_saved_project(root)
         repo = config["repository"]
         if len(repo.split("/")) != 2 or not all(repo.split("/")):
             raise ConfigError("Project repository must be owner/name")

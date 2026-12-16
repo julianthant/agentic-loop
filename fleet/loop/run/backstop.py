@@ -1,5 +1,4 @@
 import json
-import re
 from functools import partial
 from hashlib import sha256
 from math import floor
@@ -18,11 +17,11 @@ from fleet.loop.run.dependency_resume import RESUME_HOLD
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
+from fleet.store.answer_prompts import MESSAGE_ID, named_questions, wait_question
 
 STUCK_SECONDS = 3 * 3600
 SETTLED_WAIT_SECONDS = 7 * 24 * 3600
 FIX_LIMIT = 3
-MESSAGE_ID = re.compile(r"\bmsg_[\w-]+")
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
@@ -193,22 +192,23 @@ def _reason(text):
 
 
 def _seen_answers(store, lease):
-    return store.ruling_ids(lease), store.coder_questions(lease)
+    return store.ruling_ids(lease), store.coder_questions(lease.issue, lease.session.dispatch, lease.session.terminal)
 
 
-def _named_question(body, questions):
-    named = set(MESSAGE_ID.findall(body))
-    return [question for question in questions if named and named <= {question["id"], question["forward_id"]}]
+def _answers_wait(wait, body, at, questions):
+    current, named = wait_question(wait["reason"], questions), named_questions(body, questions)
+    matched = bool(named) and named == current
+    if at >= floor(wait["since"]):
+        asked, answered = (set(MESSAGE_ID.findall(text)) for text in (wait["reason"], body))
+        return matched or not asked or not answered or asked == answered
+    return matched and floor(at) > floor(named[0]["prompted_at"])
 
 
 def _pending_rulings(wait, comments, seen):
-    start = floor(wait["since"])
     recorded, questions = seen
     return sorted((at, row["id"], row["body"]) for row in comments
                   if row["body"].startswith("Ruling:") and row.get("id") is not None and row["id"] not in recorded
-                  and ((at := timestamp(row.get("created_at"))) >= start
-                       or any(floor(at) > floor(question["prompted_at"])
-                              for question in _named_question(row["body"], questions[-1:]))))
+                  and _answers_wait(wait, row["body"], at := timestamp(row.get("created_at")), questions))
 
 
 def _wake_candidate(wait, repo, snapshots, comments, lease, seen):
@@ -248,7 +248,7 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
                 return
             seen = _seen_answers(store, current)
             for _, ruling, body in _pending_rulings(wait, trusted(row.get("comments") or []), seen):
-                store.queue_ruling(current, ruling, [question["id"] for question in _named_question(body, seen[1])])
+                store.queue_ruling(current, ruling, [question["id"] for question in named_questions(body, seen[1])])
             return
     if not refs or ticket.open_blockers:
         return

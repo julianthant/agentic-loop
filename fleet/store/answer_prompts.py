@@ -1,4 +1,5 @@
 import json
+import re
 from uuid import uuid4
 
 from .accounts import AccountsStoreError
@@ -12,6 +13,8 @@ WAKE = f"""(SELECT json_object('id', w.id, 'state', w.state, 'sent_at', w.sent_a
     FROM answer_wakes w WHERE {CURRENT} AND w.active
     ORDER BY w.state = 'claimed' DESC, w.state = 'pending' DESC,
              CASE WHEN w.state = 'sent' THEN -w.id ELSE w.id END LIMIT 1)"""
+
+MESSAGE_ID = re.compile(r"\bmsg_[\w-]+")
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS answer_wakes (
@@ -58,6 +61,15 @@ def migrate_wakes(db):
     db.execute("UPDATE backstop SET state = json_remove(state, '$.wait.ruled', '$.wait.claims')")
 
 
+def named_questions(text, questions):
+    named = set(MESSAGE_ID.findall(text or ""))
+    return [question for question in questions if named and named <= {question["id"], question["forward_id"]}]
+
+
+def wait_question(text, questions):
+    return named_questions(text, questions) if MESSAGE_ID.search(text or "") else questions[-1:]
+
+
 class AnswerPrompts:
     def attention_holds(self):
         return [dict(row) for row in self._connection.execute("""
@@ -78,10 +90,16 @@ class AnswerPrompts:
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?""",
                 (json.dumps(step), issue, role, dispatch, terminal))
             if written.rowcount and role == "coder":
-                self._connection.execute("DELETE FROM answer_wakes WHERE issue = ? AND state != 'sent'", (issue,))
-                past = "rowid < (SELECT MAX(rowid) FROM coder_questions WHERE issue = :issue)" if waiting else \
-                    "id IN (SELECT id FROM closed_questions)"
-                self._connection.execute(f"DELETE FROM coder_questions WHERE issue = :issue AND {past}", {"issue": issue})
+                self._connection.execute("""DELETE FROM answer_wakes WHERE issue = ? AND state != 'sent'
+                    AND source NOT LIKE 'ruling:%'""", (issue,))
+                self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 0, claim = NULL
+                    WHERE issue = ? AND state != 'sent'""", (issue,))
+                if not waiting:
+                    self._connection.execute("""DELETE FROM coder_questions WHERE issue = ?
+                        AND id IN (SELECT id FROM closed_questions)""", (issue,))
+                for question in waiting and wait_question(text, self.coder_questions(issue, dispatch, terminal)) or ():
+                    self._connection.execute("DELETE FROM coder_questions WHERE issue = ? AND rowid < ?",
+                                             (issue, question["seq"]))
 
     def track_question(self, question, issue, dispatch, terminal):
         self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)",
@@ -93,12 +111,12 @@ class AnswerPrompts:
         else:
             self._connection.execute("DELETE FROM coder_questions WHERE id = ?", (question,))
 
-    def coder_questions(self, lease):
+    def coder_questions(self, issue, dispatch, terminal):
         return [dict(row) for row in self._connection.execute(
-            """SELECT id, forward_id, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
+            """SELECT rowid AS seq, id, forward_id, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
                    WHERE w.issue = q.issue AND w.source = 'question:' || q.id), 0) AS prompted_at
                FROM coder_questions q WHERE issue = ? AND dispatch = ? AND terminal = ? ORDER BY rowid""",
-            (lease.issue, lease.session.dispatch, lease.session.terminal))]
+            (issue, dispatch, terminal))]
 
     def note_forwards(self, decisions):
         missing = {row["id"] for row in self._connection.execute("SELECT id FROM coder_questions WHERE forward_id IS NULL")}
@@ -131,7 +149,7 @@ class AnswerPrompts:
     def ruling_ids(self, lease):
         return {json.loads(row[0].removeprefix("ruling:")) for row in self._connection.execute(
             f"""SELECT source FROM answer_wakes w JOIN leases ON leases.role = 'coder' AND leases.issue = w.issue
-                WHERE leases.issue = ? AND source LIKE 'ruling:%' AND (w.park = {PARK} OR w.state = 'sent')""",
+                WHERE leases.issue = ? AND source LIKE 'ruling:%' AND (w.park = {PARK} OR w.state = 'sent' OR NOT w.active)""",
             (lease.issue,))}
 
     def queue_ruling(self, lease, ruling, questions=()):

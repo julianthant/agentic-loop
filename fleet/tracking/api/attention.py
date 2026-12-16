@@ -7,6 +7,7 @@ from fleet.loop.decide import approval
 from fleet.loop.mail import overdue_question
 from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS, round_waits, settle_key
+from fleet.loop.run.gates import GATE_PENDING, handed_back_at
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.answer_prompts import settled_waits
 
@@ -19,6 +20,7 @@ class Questions:
     delivery: str | None = None
     unknown: bool = False
     settled: bool = False
+    gate: str | None = None
 
 
 def question_sample(store, leases, decisions, now):
@@ -87,9 +89,10 @@ def operator_decisions(row, item, reasons):
     elif not hold and not item.settled and (card.get("stage") or {}).get("name") == "Needs you":
         decisions.append({"id": "card", "text": step or None})
 
-    for reason in dict.fromkeys(reasons):
-        if reason == approval.WAIT or re.match(r"gate pending:\s*operator\b", reason, re.I):
-            decisions.append({"id": f"gate:{reason}", "text": reason})
+    if item.gate:
+        decisions.append({"id": f"gate:{item.gate}", "text": item.gate})
+    if approval.WAIT in reasons:
+        decisions.append({"id": f"gate:{approval.WAIT}", "text": approval.WAIT})
     if not (decisions or hold or item.answered or item.delivery or item.settled or item.unknown):
         redirected = (row.get("round") or {}).get("waits_on") and not row["leases"]
         for reason in (reasons[:1] if redirected else reasons):
@@ -168,6 +171,8 @@ def attention_sample(tracking, repo, sources, whole, states, leases, now):
         number = row["number"]
         state = states.get(number)
         if state and state.blocked and state.blocked == (row.get("round") or {}).get("blocked"):
+            if state.blocked.startswith(GATE_PENDING) and handed_back_at(state) is not None:
+                item.gate = state.blocked
             key = settle_key(repo, {"issue": number, "tier": state.tier, "condition": "ci-round", "at": state.updated_at})
             if settled is None:
                 item.unknown = True

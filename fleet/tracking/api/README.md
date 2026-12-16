@@ -105,7 +105,7 @@ Issue lists, numbered reads and issue stream updates include `attention`. Read i
 
 | State | Meaning |
 | --- | --- |
-| `operator` | An open linked question, operator hold, explicit person wait or operator gate needs a decision. |
+| `operator` | An open linked question, operator hold, explicit person wait or protected approval needs a decision. A pending landing gate appears only after proof handback, regardless of its name. |
 | `orchestrator` | Fleet has an ordinary worker question or a wait for the orchestrator. See `waiting.questions` for the messages. |
 | `waiting` | An open dependency blocks the ticket. |
 | `answered` | The answer or settlement matches the current wait. Delivery may still need work. |

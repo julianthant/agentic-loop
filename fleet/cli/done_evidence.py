@@ -58,16 +58,15 @@ def diagnosis_problem(worktree, issue, sha, base, paths):
             "one with the same approved files. If the fix came first, use fleet ask")
 
 
-def retroactive_problem(worktree, decision, sha, base):
-    early = set()
+def history_problem(worktree, decision, sha, base):
+    uncovered = set()
     for row in added_commits(worktree, sha, base):
         grant = decision.in_force(row[1])
-        specs = [f":(glob){path}" for path in decision.paths]
-        specs += [f":(exclude,glob){path}" for path in (grant.paths if grant else ())]
-        early |= introduced(worktree, row, base, specs)
-    if early:
-        return (f"commits changed paths before a grant covered them: {', '.join(sorted(early))}. A grant does not "
-                "approve work that came before it or was done while it was paused. Use fleet ask")
+        specs = [".", *(f":(exclude,glob){path}" for path in (grant.paths if grant else ()))]
+        uncovered |= introduced(worktree, row, base, specs)
+    if uncovered:
+        return (f"commits changed paths that no grant covered at the time: {', '.join(sorted(uncovered))}. "
+                "A later grant or a revert does not approve them. Use fleet ask")
     return None
 
 

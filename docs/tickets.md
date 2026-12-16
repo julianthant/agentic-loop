@@ -197,12 +197,15 @@ listed in `tickets.always_allowed`. It also refuses a fix unless the diagnosis w
 first commit. The diagnosis names a base commit, and the approved files must be unchanged from that commit to the one
 the fix started on. A base merged after the fix began does not make it stale.
 
-Each commit must also come after a grant that covers the paths it changes, so a grant never approves a fix that was
-already committed. Earlier grants keep the work done while they were current. A newer ruling pauses the grant from when
-it was posted, and `Ruling: follow-up for #12 unchanged.` resumes it from its own posting time, so a commit made during
-the pause is refused. A merge counts as a change when it was made, for the paths its resolution changed itself. Files it
-took unchanged from the base do not count, and Fleet refuses a merge of more than two commits. The ruling map,
-evidence, task CI and review stay required.
+Each commit must also come after a grant that covers every path it changes. A grant never approves a fix that was
+already committed, and reverting an unapproved change does not clear it. Earlier grants keep the work done while they
+were current.
+
+A newer ruling pauses the grant from when it was posted, and again from when it was edited.
+`Ruling: follow-up for #12 unchanged.` resumes the grant from its own posting time, so a commit made during the pause is
+refused. A merge counts as a change when it was made, for the paths its resolution changed itself. Files it took
+unchanged from the base do not count, and Fleet refuses a merge of more than two commits. The ruling map, evidence, task
+CI and review stay required.
 
 Fleet checks a saved brief against the issue before it starts or recovers a coder. If the grant changed, or the ticket
 became an implementation ticket, after a launch was sent and its reply was lost, Fleet holds that launch and raises a

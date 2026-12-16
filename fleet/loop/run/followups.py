@@ -66,19 +66,18 @@ def follow_up(repository, number, body, comments, pulls=(), protected=()):
         return None
     decision = granted = FollowUp("no follow-up grant is recorded on the issue")
     ended = []
-    for row in rulings(comments):
+    for at, row in ruling_events(comments):
         before = decision
-        if row["body"].strip().lower().startswith(GRANT_OPENING):
+        if at == changed_at(row) and row["body"].strip().lower().startswith(GRANT_OPENING):
             decision = granted = read_grant(repository, number, row, (*PROTECTED, *protected))
         elif continues(repository, number, row):
             if decision.reason:
-                decision = granted if granted.reason else replace(granted, resumed_at=changed_at(row))
+                decision = granted if granted.reason else replace(granted, resumed_at=at)
         elif not decision.reason and not approves_head(row):
             decision = FollowUp(f"{named(row)} is newer than the grant, and no later "
                                 f"`Ruling: follow-up for #{number} unchanged.` keeps it")
         if decision is not before and not before.reason:
-            posted = timestamp(row.get("created_at"))
-            ended.append((before, posted if posted >= before.since else changed_at(row)))
+            ended.append((before, at))
     if decision.reason:
         return decision
     if any(gate.strip("`").casefold() not in ("", "none") for gate in ticket_fields(body, BRIEF).get("Gate", ())):
@@ -92,6 +91,11 @@ def rulings(comments):
     return sorted((row for row in trusted(comments) if row["body"].lstrip().startswith("Ruling:")), key=changed_at)
 
 
+def ruling_events(comments):
+    return sorted(((at, row) for row in rulings(comments)
+                   for at in sorted({timestamp(row.get("created_at")), changed_at(row)})), key=lambda event: event[0])
+
+
 def changed_at(row):
     return max(timestamp(row.get("created_at")), timestamp(row.get("updated_at")))
 
@@ -101,7 +105,8 @@ def named(row):
 
 
 def approves_head(row):
-    return len(row["body"].strip().splitlines()) == 1 and any(approvals([row]))
+    return (changed_at(row) == timestamp(row.get("created_at")) and len(row["body"].strip().splitlines()) == 1
+            and any(approvals([row])))
 
 
 def continues(repository, number, row):
@@ -211,7 +216,8 @@ def grant_lines(decision):
         "Before the first commit, post the diagnosis as one issue comment whose first line is `Evidence: diagnosis`, "
         "with the cause, the proof and the full SHA of the base commit you read. Do not edit it once the fix has begun. "
         "Skip this if it is already posted and the base has not changed the approved paths since that commit.",
-        f"Then make that fix once. Change only {', '.join(decision.paths)}. Do not ask for a second approval of it. "
+        f"Then make that fix once. Change only {', '.join(decision.paths)}. "
+        "Fleet checks every commit, so a later revert does not clear another path. Do not ask for a second approval of it. "
         "If progress.md shows the fix was started or pushed, continue that work instead of starting again.",
         "Use fleet ask for anything beyond the grant. It never covers CI or workflow changes, security, live writes, "
         "releases, gates or weaker checks, and the ticket's `Do not touch:` line still applies.",

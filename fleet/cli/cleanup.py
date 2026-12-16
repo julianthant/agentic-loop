@@ -122,20 +122,39 @@ def owner_finder(args):
     return partial(other_owner, args.repo, None if args.act else clock())
 
 
-def other_owner(repo, since, issue, branches):
+def other_owner(repo, since, issue, branches, project=None):
     rows = {row["number"]: row for row in issues_since(repo, clock() if since is None else since)}
     leases = api("leases", repo=repo)
     if not isinstance(leases, list) or not all(isinstance(lease, dict) and lease.get("issue") for lease in leases):
         raise TrackingError("tracking returned invalid leases")
     live = {lease["issue"] for lease in leases}
-    for number in sorted(live - rows.keys()):
+    owners = set()
+    if project is not None:
+        owners, stored = ledger_owners(project, issue, branches)
+        live |= stored
+    for number in sorted((live | owners) - rows.keys()):
         rows[number] = decision_issue(track, repo, number)
     for number, row in rows.items():
         if row.get("state") == "closed" and not row.get("leases") and number not in live:
             continue
-        if number == issue or declared_branches(row) & branches:
+        if number == issue or number in owners or declared_branches(row) & branches:
             return number
     return None
+
+
+def ledger_owners(project, issue, branches):
+    with open_project(project.database) as store:
+        rows = [row for row in store.owned() if row.kind != "pr"]
+        live = {lease.issue for lease in store.list_leases()}
+    held = {(row.kind, row.host, row.identity) for row in rows if row.issue == issue}
+    return {row.issue for row in rows if row.issue != issue
+            and ((row.kind, row.host, row.identity) in held or owned_branch(row) in branches)}, live
+
+
+def owned_branch(row):
+    if row.kind == "worktree":
+        return row.detail
+    return row.identity if row.kind in ("local_branch", "remote_branch") else None
 
 
 def issues_since(repo, since):
@@ -166,8 +185,7 @@ def claimed(project, path, branch):
         return None
     with open_project(project.database) as store:
         for row in store.owned():
-            if (row.kind == "worktree" and (row.identity == path or row.detail == branch)
-                    or row.kind in ("local_branch", "remote_branch") and row.identity == branch):
+            if row.kind == "worktree" and row.identity == path or owned_branch(row) == branch:
                 return f"the project ledger records it for #{row.issue}"
     return None
 
@@ -258,17 +276,18 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                     break
             else:
                 clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act,
-                                guard=partial(shared_branch, find_owner, issue, branches))
+                                guard=partial(shared_resources, project, find_owner, issue, branches))
                 results.extend(unleased(project, issue, clean))
         except TrackingError as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))
     return results
 
 
-def shared_branch(find_owner, issue, branches):
-    if (owner := find_owner(issue, branches)) is None:
+def shared_resources(project, find_owner, issue, branches):
+    if (owner := find_owner(issue, branches, project)) is None:
         return []
-    return [(f"keep owned resources for #{issue}: #{owner} names its branch and is open or has a live lease", True)]
+    return [(f"keep owned resources for #{issue}: #{owner} claims its branch or checkout and is open or has a live lease",
+             True)]
 
 
 def unleased(project, issue, clean):

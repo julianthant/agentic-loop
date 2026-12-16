@@ -150,6 +150,36 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
             store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
         self.assert_ignored()
 
+    def test_leaves_a_branch_whose_only_ledger_row_is_an_open_tickets_remote_branch(self):
+        self.tracking.states[16] = "open"
+        with self.store() as store:
+            store.record_owned(16, "remote_branch", "", self.branch)
+        self.assert_ignored()
+
+    def test_keeps_a_worktree_whose_remote_branch_is_recorded_after_discovery(self):
+        def claim(path):
+            with self.store() as store:
+                store.record_owned(17, "remote_branch", "", "task/16")
+
+        self.assert_change_keeps_second_worktree(claim)
+
+    def test_leaves_a_feasibility_branch_with_the_same_suffix_as_a_closed_ticket(self):
+        for branch in ("feasibility/dashboard/ux-audit", "feasibility/15"):
+            with self.subTest(branch=branch):
+                self.command("switch", "-c", branch, at=self.path)
+                self.listed(branch)
+                self.assert_ignored()
+
+    def test_removes_only_the_branch_the_fresh_ticket_names(self):
+        ticket = {"state": "closed", "leases": []}
+        for line in ("Branch: `task/dashboard/other`", "branch: feasibility/dashboard/ux-audit"):
+            with self.subTest(line=line), patch("fleet.cli.cleanup.decision_issue",
+                                                return_value=ticket | {"body": f"Outcome: audit\n{line}\n"}):
+                self.assert_kept("#15 names another branch")
+        body = f"Outcome: audit\nBranch: `{self.branch}`\n"
+        with patch("fleet.cli.cleanup.decision_issue", return_value=ticket | {"body": body}):
+            self.assertEqual(self.cleanup("--act"), (0, f"removed {self.path} and branch {self.branch}\n", ""))
+
     def assert_change_keeps_second_worktree(self, change):
         other = self.path.parent / "other"
         self.command("worktree", "add", "-b", "task/16", str(other), "main")

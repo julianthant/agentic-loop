@@ -101,7 +101,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.sha = self.command("rev-parse", "HEAD")
         self.command("branch", self.branch)
         self.command("remote", "add", "origin", str(remote))
-        self.command("push", "origin", self.branch)
+        self.command("push", "origin", "main", self.branch)
         self.tracking = FakeTracking(pull(sha=self.sha))
         self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
         self.enterContext(patch("fleet.cli.cleanup.load_machine", return_value={
@@ -252,3 +252,49 @@ class OwnedCleanupCommandTest(unittest.TestCase):
                     self.assertNotIn("would remove", out)
         self.assertNotIn("worktree rm", self.orca.verbs())
         self.assertEqual(self.command("rev-parse", self.branch), head)
+
+    def commit(self):
+        self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                     "commit", "--allow-empty", "-m", "Task")
+        return self.command("rev-parse", "HEAD")
+
+    def test_keeps_a_published_commit_that_only_the_local_base_contains(self):
+        head = self.commit()
+        self.command("branch", "-f", self.branch, head)
+        self.command("push", "origin", self.branch)
+        self.abandon(head=head)
+        self.tracking.heads[self.branch] = head
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(out, f"#15 {self.branch}: unlanded (1 commit)\n")
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), head)
+
+    def test_removes_a_head_on_the_origin_base_while_the_local_base_lags(self):
+        head = self.commit()
+        self.command("push", "origin", "main")
+        self.command("branch", "-f", self.branch, head)
+        self.command("reset", "--hard", self.sha)
+        self.abandon(head=head)
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, head)])
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"would remove worktree {self.path}", out)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn(f"removed local_branch {self.branch}", out)
+        self.assertEqual(self.command("branch", "--list", self.branch), "")
+
+    def test_keeps_resources_when_the_origin_base_cannot_be_read(self):
+        self.command("update-ref", "-d", "refs/remotes/origin/main")
+        self.abandon()
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn(f"keep worktree {self.branch}: cannot count commits outside origin/main", out)
+            self.assertNotIn("remove", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual(self.command("rev-parse", self.branch), self.sha)

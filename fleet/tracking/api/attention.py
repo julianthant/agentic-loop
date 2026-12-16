@@ -41,7 +41,8 @@ def question_sample(store, leases, decisions, now):
     for lease in leases:
         item = by_issue[lease.issue]
         if lease.role == "coder":
-            item.asked = [question["id"] for question in store.coder_questions(lease)]
+            item.asked = [question["id"] for question in store.coder_questions(lease)[-1:]
+                          if question["id"].startswith("msg_")]
         saved, asked = store.question_ids(lease)
         item.answered.update(saved)
         if saved:

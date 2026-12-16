@@ -1,7 +1,9 @@
 import json
 from uuid import uuid4
 
-from .questions import ASKER, PROVISIONAL
+from .accounts import AccountsStoreError
+from .errors import StoreError
+from .questions import ASKER
 
 PARK = "COALESCE(json_extract(leases.harness, '$.step.id'), 'initial')"
 IDLE = "json_extract(leases.harness, '$.turn.phase') = 'idle'"
@@ -77,9 +79,9 @@ class AnswerPrompts:
                 (json.dumps(step), issue, role, dispatch, terminal))
             if written.rowcount and role == "coder":
                 self._connection.execute("DELETE FROM answer_wakes WHERE issue = ? AND state != 'sent'", (issue,))
-                if not waiting:
-                    self._connection.execute("""DELETE FROM coder_questions WHERE issue = ? AND dispatch = ? AND terminal = ?
-                        AND id IN (SELECT id FROM closed_questions)""", (issue, dispatch, terminal))
+                past = "rowid < (SELECT MAX(rowid) FROM coder_questions WHERE issue = :issue)" if waiting else \
+                    "id IN (SELECT id FROM closed_questions)"
+                self._connection.execute(f"DELETE FROM coder_questions WHERE issue = :issue AND {past}", {"issue": issue})
 
     def track_question(self, question, issue, dispatch, terminal):
         self._connection.execute("INSERT INTO coder_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)",
@@ -95,15 +97,21 @@ class AnswerPrompts:
         return [dict(row) for row in self._connection.execute(
             """SELECT id, forward_id, COALESCE((SELECT MAX(sent_at) FROM answer_wakes w
                    WHERE w.issue = q.issue AND w.source = 'question:' || q.id), 0) AS prompted_at
-               FROM coder_questions q WHERE issue = ? AND dispatch = ? AND terminal = ? AND id NOT LIKE ?
-               ORDER BY asked_at, id""",
-            (lease.issue, lease.session.dispatch, lease.session.terminal, PROVISIONAL))]
+               FROM coder_questions q WHERE issue = ? AND dispatch = ? AND terminal = ? ORDER BY rowid""",
+            (lease.issue, lease.session.dispatch, lease.session.terminal))]
 
-    def note_forwards(self, forwards):
-        known = {row["id"] for row in self._connection.execute("SELECT id FROM coder_questions WHERE forward_id IS NULL")}
-        if fresh := [(forwards[question], question) for question in known & forwards.keys()]:
+    def note_forwards(self, decisions):
+        missing = {row["id"] for row in self._connection.execute("SELECT id FROM coder_questions WHERE forward_id IS NULL")}
+        if not missing:
+            return
+        try:
+            forwards = [(row.forward_id, row.message_id) for row in decisions.list_decisions()
+                        if row.forward_id and row.message_id in missing]
+        except AccountsStoreError as error:
+            raise StoreError(f"Could not read forwarded questions: {error}") from error
+        if forwards:
             with self._transaction():
-                self._connection.executemany("UPDATE coder_questions SET forward_id = ? WHERE id = ?", fresh)
+                self._connection.executemany("UPDATE coder_questions SET forward_id = ? WHERE id = ?", forwards)
 
     def note_answer(self, sender, question, *, wake=True):
         updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",

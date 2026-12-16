@@ -86,7 +86,8 @@ def close_stop_question(projects, log, question, sender):
 
 
 def _project_mail(orca, store, log, project, only=None, confirmed=False, settle=False, view=None):
-    names, failed = _each_project([project], log, lambda db: (db.release_wakes(_ACTIVE), db.seat_aliases())[1])
+    names, failed = _each_project([project], log, lambda db: (
+        db.release_wakes(_ACTIVE), db.note_forwards(store), db.seat_aliases())[2])
     if failed:
         return None
     aliases = {name: (project.repository, *owner) for name, owner in names[0].items()}

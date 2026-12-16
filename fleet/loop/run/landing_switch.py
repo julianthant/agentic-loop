@@ -31,7 +31,7 @@ def lander_lock(*owner):
 
 
 def running_key(project):
-    return project.repository, str(project.root.resolve()), str(project.database.resolve())
+    return project.repository, str(project.root.resolve()), str(project.database.resolve()), project.base_branch
 
 
 def own_landings(projects, validate):
@@ -150,7 +150,7 @@ def switch(project, target, *, head=None, cutover=None, others=()):
         if work := store.undrained(repo):
             raise RuntimeError("landing has not drained: " + "; ".join(work))
         if target == "serial":
-            changes = dict(mode="serial", phase="steady", settings={}, cutover=None)
+            changes = dict(mode="serial", phase="steady", settings={}, cutover=None, base=None)
         elif head is None:
             changes = dict(mode="batch", phase="steady", settings=checked(configured(project)), cutover=None)
         else:
@@ -158,6 +158,8 @@ def switch(project, target, *, head=None, cutover=None, others=()):
             settings = checked(settings_at(project, head))
             changes = dict(mode="batch", phase="cutover", settings=settings,
                            cutover={"head": head, "heads": heads, "generation": None})
+        if target == "batch":
+            changes["base"] = project.base_branch
         return saved(store.change_landing_mode(mode, repo, **changes))
 
 

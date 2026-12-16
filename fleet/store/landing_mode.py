@@ -14,8 +14,15 @@ def switched(record):
     return record["mode"] == "batch" or record["phase"] != "steady"
 
 
+def complete(repo, text):
+    record = json.loads(text)
+    if not isinstance(record, dict) or not SERIAL.keys() <= record.keys():
+        raise ValueError(f"the saved landing mode of {repo} is corrupt")
+    return {"repository": repo} | record
+
+
 def saved_landing(db):
-    rows = [{"repository": repo} | json.loads(record) for repo, record in db.execute(
+    rows = [complete(repo, text) for repo, text in db.execute(
         "SELECT repository, record FROM landing_modes ORDER BY repository")]
     active = [row for row in rows if row["mode"] == "batch"] or [row for row in rows if switched(row)]
     if len(active) > 1:
@@ -61,6 +68,7 @@ class LandingModes:
             record = current | changes | {"revision": current["revision"] + 1, "at": self._clock()}
             self._connection.execute("INSERT OR REPLACE INTO landing_modes VALUES (?, ?)", (repo, json.dumps(record)))
             if record["mode"] == "serial" and current["mode"] == "batch":
+                self._retire_aliases(repo)
                 self._connection.execute(
                     "UPDATE tickets SET landing_base = NULL WHERE repository = ? AND (state = 'landing' "
                     "OR state = 'landing_retry' AND substr(notes, 1, ?) = ? OR state = 'coding' AND source = 'gate')",
@@ -68,6 +76,12 @@ class LandingModes:
             if record["mode"] == "batch":
                 self._connection.execute("DELETE FROM landing_slot WHERE repository = ? AND held = 0", (repo,))
             return record
+
+    def _retire_aliases(self, repo):
+        rows = self._connection.execute("SELECT repository, record FROM landing_modes").fetchall()
+        aliases = [name for name, text in rows if name != repo and name.casefold() == repo.casefold()
+                   and complete(name, text)["mode"] == "serial"]
+        self._connection.executemany("DELETE FROM landing_modes WHERE repository = ?", [(name,) for name in aliases])
 
     def cut_allowed(self, repo, mode):
         return (self.landing_mode(repo) == mode and mode["mode"] == "batch" and mode["phase"] != "draining"

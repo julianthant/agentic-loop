@@ -59,8 +59,8 @@ def start_drain(args, controls):
 
 def require_only_lander(controls):
     if not landing_switch.lands_alone(controls.project):
-        raise Refused("this checkout must be the only project the running loop lands for its repository. "
-                      "Fix the loop's project roots or the repository name in fleet.toml and restart it")
+        raise Refused("this checkout must be the only project the running loop lands for its repository, with the repository "
+                      "name and base branch it started with. Fix the loop's project roots or fleet.toml, or restart it")
 
 
 def change_mode(args, controls):

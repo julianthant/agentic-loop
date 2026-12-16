@@ -39,33 +39,38 @@ def projects_at(roots, machine):
     projects, configs = [], []
     for root in roots:
         root = root.resolve()
-        config = load_project(root, known_hosts=known_hosts)
+        config = load_saved_project(root, known_hosts=known_hosts)
         configs.append(config)
         hosts = {name: str(root) if name == local_host else host["checkout"]
                  for name, host in config["hosts"].items() if name != WSL_HOST}
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
                                 config["base_branch"], hosts, config.get("work_dir")))
-    check_landing_owners([config | saved_mode(project) for config, project in zip(configs, projects, strict=True)])
+    check_landing_owners(configs)
     return projects
 
 
-def saved_landing(project):
+def saved_landing(database):
     try:
-        return landing_status(project.database).get("landing") or {}
+        return landing_status(database).get("landing") or {}
     except StoreError as error:
-        raise ConfigError(f"could not read the saved landing mode of {project.repository}: {error}") from error
+        raise ConfigError(f"could not read the saved landing mode in {database}: {error}") from error
 
 
-def saved_mode(project):
-    return {"landing_mode": "batch"} if saved_landing(project).get("mode") == "batch" else {}
+def load_saved_project(root, *, known_hosts=None):
+    saved = saved_landing(root / "roadmap" / "project.sqlite3")
+    return load_project(root, known_hosts=known_hosts,
+                        saved_batch=saved["settings"] if saved.get("mode") == "batch" else None)
 
 
-def check_saved_names(projects):
+def check_saved_owners(projects):
     for project in projects:
-        saved = saved_landing(project)
+        saved = saved_landing(project.database)
         if saved and switched(saved) and saved["repository"] != project.repository:
             raise ConfigError(f"landing is saved for {saved['repository']}, not {project.repository}. "
                               "Restore that repository name in fleet.toml, then return it to serial before renaming")
+        if saved.get("mode") == "batch" and saved.get("base") != project.base_branch:
+            raise ConfigError(f"batch landing of {project.repository} is saved for base branch {saved.get('base')}, not "
+                              f"{project.base_branch}. Restore it in fleet.toml, then return to serial before changing it")
 
 
 def watch_code(root, started, stop, log):
@@ -103,7 +108,7 @@ def run_owned(args, owned):
 
     def validate():
         projects_at(args.roots, machine)
-        check_saved_names(projects)
+        check_saved_owners(projects)
 
     try:
         owned.enter_context(own_landings(projects, validate))

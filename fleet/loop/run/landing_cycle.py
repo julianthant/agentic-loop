@@ -102,7 +102,7 @@ def may_cut(loop, project, store, mode):
     if mode["phase"] == "steady":
         return not loop.paused and configured(project) == mode["settings"]
     if not mode["cutover"]["generation"]:
-        return True
+        return configured(project) is not None
     base, head = fresh_head(project.repository, project.base_branch), mode["cutover"]["head"]
     if (ensure_commit(project.root, base) and contains_member(project.root, head, base)
             and configured(project) == mode["settings"]):

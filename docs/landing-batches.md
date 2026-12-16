@@ -12,9 +12,10 @@ mode by itself. The [batch run](config/README.md#batch-run) describes each batch
 - Run one loop per repository. A loop owns its repositories until it exits, also while paused. A second
   loop waits 30 seconds for that exit and then refuses to start. Drain and both switches need a running loop that lands
   the repository from exactly this checkout, even if another checkout shares its database, and under the
-  same spelling of `repository` in `fleet.toml`. A restart refuses a second root once either root has batch
+  same `repository` spelling and `base_branch` the loop started with. A restart refuses a second root once either root has batch
   mode set or saved. While a batch, drain or cutover is saved, the loop also refuses to start under another
-  `repository` name: restore the old one and return to serial first. Restart the loop on this version before the first switch.
+  `repository` name, and while a batch mode is saved, with another `base_branch`: restore the old value and
+  return to serial first. Restart the loop on this version before the first switch.
 - Let only Fleet create branches under the prefix.
 - Run the commands on the loop host in a private operator shell with `FLEET_OPERATOR_TOKEN`.
 
@@ -77,6 +78,7 @@ and, during a cutover, the pinned heads and the batch `generation`. Each change 
 cut prepared under an older revision is refused. Batch receipts keep the push, pull request, merge,
 members and cleanup for every generation.
 
-If `fleet.toml` stops matching the saved settings, the active batch finishes on the saved ones and no new
-batch is cut. The loop raises a landing decision for a waiting ticket. A batch that waits for more than
-15 minutes raises one with its blockers.
+If `fleet.toml` stops matching the saved settings, or its batch keys no longer load, the active batch finishes
+on the saved ones and no new batch is cut. Restart, drain, abandon and the switch to serial still work. Fix
+`fleet.toml` before the next restart once the project is serial. The loop raises a landing decision for a
+waiting ticket. A batch that waits for more than 15 minutes raises one with its blockers.

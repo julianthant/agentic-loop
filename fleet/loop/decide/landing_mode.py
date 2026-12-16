@@ -1,12 +1,8 @@
-SETTINGS = ("landing_mode", "landing_batch_prefix", "landing_batch_workflow", "landing_batch_extra_workflows")
+from fleet.config.project import BATCH_KEYS
 
 
 def batch_settings(config):
-    return {key: config[key] for key in SETTINGS if key in config}
-
-
-def with_settings(config, saved):
-    return {key: value for key, value in config.items() if key not in SETTINGS} | saved
+    return {key: config[key] for key in BATCH_KEYS if key in config}
 
 
 def chosen(mode, members):
@@ -49,6 +45,8 @@ def mode_problem(mode, configured, active):
         if mode["cutover"]["generation"]:
             return ("the first batch ended, but its cutover head and fleet.toml settings are not both on the base checkout. "
                     "Drain, then switch again or return to serial")
+        if configured is None:
+            return "fleet.toml does not load, so the first batch is not cut. Fix it, or drain and return to serial"
     elif configured != mode["settings"]:
         return ("fleet.toml no longer matches the saved batch settings. Restore them, or drain and switch, "
                 "before another batch is cut")

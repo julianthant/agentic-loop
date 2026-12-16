@@ -18,6 +18,7 @@ from tests.cli.controls_support import REPO, ControlsCase
 from tests.config import write_workflows
 
 KEYS = 'landing_mode = "batch"\nlanding_batch_prefix = "landing/batch/"\nlanding_batch_workflow = "batch.yml"\n'
+SETTINGS = {"landing_mode": "batch", "landing_batch_prefix": "landing/batch/", "landing_batch_workflow": "batch.yml"}
 CUTOVER = {"head": "a" * 40, "heads": [[7, "a" * 40]], "generation": None}
 
 
@@ -264,7 +265,7 @@ class LandingSwitchTest(LandingSwitchCase):
         machine = {"accounts": {"local_host": "mac"}, "hosts": {}}
         roots = [self.root, other]
         self.assertEqual(len(projects_at(roots, machine)), 2)
-        self.save(database, REPO, mode="batch", phase="cutover", settings={}, cutover=CUTOVER)
+        self.save(database, REPO, mode="batch", phase="cutover", settings=SETTINGS, cutover=CUTOVER)
         for order in (roots, roots[::-1]):
             with self.subTest(order=order), self.assertRaisesRegex(ConfigError, "more than one project"):
                 projects_at(order, machine)
@@ -276,7 +277,7 @@ class LandingSwitchTest(LandingSwitchCase):
         for owner, stale in ((REPO, REPO.upper()), (REPO.upper(), REPO)):
             with self.subTest(owner=owner):
                 projects_at([self.other], machine)
-                self.save(database, owner, mode="batch", phase="cutover", settings={}, cutover=CUTOVER)
+                self.save(database, owner, mode="batch", phase="cutover", settings=SETTINGS, cutover=CUTOVER)
                 self.save(database, stale, mode="serial", phase="steady", cutover=None)
                 for order in ((self.root, self.other), (self.other, self.root)):
                     with self.assertRaisesRegex(ConfigError, "more than one project"):

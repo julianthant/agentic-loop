@@ -1,0 +1,98 @@
+from unittest.mock import patch
+
+from fleet.orca.advisor import ADVISOR_MARKER
+from fleet.store import open_project
+from tests.cli.cleanup_support import ClosedCleanupCase
+
+
+class CleanupEvidenceTest(ClosedCleanupCase):
+    def own(self, advisor=None):
+        with self.store() as store:
+            store.own_worktree(15, "mac", str(self.path), self.branch)
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            if advisor:
+                store.record_owned(15, "advisor", "", str(advisor))
+
+    def owned(self):
+        with open_project(self.root / "roadmap" / "project.sqlite3") as store:
+            return store.owned(15)
+
+    def assert_ledger_kept(self, reason):
+        before = self.owned()
+        for args in ((), ("--act",)):
+            code, out, err = self.cleanup(*args)
+            self.assertEqual((code, out, err), (1, f"{reason}\n", ""))
+        self.assertEqual(self.owned(), before)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertNotIn("terminal close", self.orca.verbs())
+
+    def test_a_failed_issue_read_never_proves_ownership(self):
+        self.tracking.states[16] = "open"
+        self.tracking.rows = {16: {"body": f"Branch: `{self.branch}`"}}
+        failed = {"error": "TimeoutError", "data": [{"number": 15, "state": "closed"}]}
+        self.tracking.snapshots = [failed, {}, failed]
+        with patch("fleet.cli.cleanup.sleep") as sleep:
+            self.assert_kept(f"#16 names {self.branch}")
+            self.assertEqual(sleep.call_count, 2)
+            self.own()
+            self.tracking.snapshots = [failed, {}, failed]
+            self.assert_ledger_kept("keep owned resources for #15: #16 names its branch and is open or has a live lease")
+            self.assertEqual(sleep.call_count, 4)
+
+    def test_keeps_everything_while_issue_reads_keep_failing(self):
+        now = [0]
+        self.tracking.snapshots = [{"error": "TimeoutError"}] * 400
+        with (patch("fleet.cli.cleanup.clock", lambda: now[0]),
+              patch("fleet.cli.cleanup.sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))):
+            self.assert_kept("tracking has no issue list read since this check")
+            self.own()
+            self.assert_ledger_kept("keep owned resources for #15: tracking has no issue list read since this check")
+
+    def test_keeps_every_resource_of_an_unlisted_checkout_it_cannot_inspect(self):
+        self.own()
+        self.orca.worktrees = []
+        with patch("fleet.finish.owned.os") as system:
+            system.lstat.side_effect = PermissionError("permission denied")
+            self.assert_ledger_kept(f"keep worktree {self.branch}: permission denied")
+
+    def advisor(self, marked=True):
+        path = self.root / "roadmap" / "tickets" / "15" / "advisor"
+        path.parent.mkdir(parents=True)
+        self.command("worktree", "add", "--detach", str(path), self.branch)
+        if marked:
+            (path / ADVISOR_MARKER).touch()
+        self.own(path)
+        return path
+
+    def test_keeps_every_resource_beside_a_dirty_advisor_checkout(self):
+        path = self.advisor()
+        (path / "notes.txt").write_text("finding", encoding="utf-8")
+        self.assert_ledger_kept(f"keep advisor {path}: it has local changes")
+        self.command("add", "notes.txt", at=path)
+        self.assert_ledger_kept(f"keep advisor {path}: it has local changes")
+        self.assertTrue((path / "notes.txt").is_file())
+
+    def test_keeps_every_resource_beside_an_advisor_commit_on_no_branch(self):
+        path = self.advisor()
+        self.commit("Finding", at=path)
+        self.assert_ledger_kept(f"keep advisor {path}: it has commits on no branch")
+
+    def test_keeps_every_resource_beside_an_unmarked_or_unreadable_advisor_checkout(self):
+        path = self.advisor(marked=False)
+        self.assert_ledger_kept(f"keep advisor {path}: it is not marked for this advisor")
+        (path / ADVISOR_MARKER).touch()
+        (path / ".git").write_text("gitdir: /missing\n", encoding="utf-8")
+        code, out, _ = self.cleanup("--act")
+        self.assertEqual(code, 1)
+        self.assertIn(f"keep advisor {path}: cannot read local changes", out)
+        self.assertNotIn("terminal close", self.orca.verbs())
+
+    def test_removes_an_advisor_checkout_that_holds_only_the_marker(self):
+        path = self.advisor()
+        self.command("switch", "--detach", at=self.path)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed advisor {path}", out)
+        self.assertFalse(path.exists())
+        self.assertIn("terminal close", self.orca.verbs())
+        self.assertEqual(self.owned(), [])

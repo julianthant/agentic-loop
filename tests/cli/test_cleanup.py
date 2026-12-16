@@ -386,7 +386,8 @@ class OwnedCleanupCommandTest(unittest.TestCase):
     def test_clears_the_rows_of_a_checkout_that_is_gone(self):
         self.abandon()
         self.orca.worktrees = []
-        with patch("fleet.finish.owned.os.path.lexists", return_value=False):
+        with patch("fleet.finish.owned.os") as system:
+            system.lstat.side_effect = FileNotFoundError
             code, _, err = self.cleanup("--act")
         self.assertEqual((code, err), (0, ""))
         with open_project(self.database) as store:

@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from fleet.finish.owned import checkout_exists, remove_rows
 from fleet.github.checkout import PINNED, GitTimeout
 from fleet.orca import OrcaError
+from fleet.orca.adapter import run_command
 from fleet.store import open_project
 
 
@@ -85,3 +86,13 @@ class CheckoutProbeTest(TestCase):
             orca.terminal_output.return_value = reply
             with self.assertRaisesRegex(OrcaError, "cannot check whether /task exists"):
                 checkout_exists(orca, "/task")
+
+    def test_the_paired_probe_treats_only_a_missing_path_as_absent(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        (folder / "file").touch()
+        orca = Mock(environment="Runner", timeout=60, terminal_output=run_command)
+        for probe in (orca, None):
+            self.assertTrue(checkout_exists(probe, str(folder / "file")))
+            self.assertFalse(checkout_exists(probe, str(folder / "missing")))
+            with self.assertRaises((OrcaError, NotADirectoryError)):
+                checkout_exists(probe, str(folder / "file" / "child"))

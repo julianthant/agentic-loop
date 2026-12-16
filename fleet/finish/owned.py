@@ -146,6 +146,9 @@ def retained_work(project, issue, rows, heads, orcas, validated=None):
                 retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
             elif row.kind == "worktree" and (reason := worktree_block(project, orcas[row.host], row, head is not None)):
                 retained[row.identity, row.host] = (f"keep worktree {row.identity}: {reason}", True)
+            elif row.kind != "remote_branch" and head is not None and head not in (row.head, heads.get(name)):
+                reason = "its head is neither the recorded nor the published head"
+                retained[row.identity, row.kind] = (f"keep {row.kind} {row.identity}: {reason}", True)
         except (GitHubError, OrcaError, OSError) as error:
             retained[name, row.kind] = (f"keep {row.kind} {name}: {error}", True)
     return list(retained.values())
@@ -261,7 +264,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
             try:
                 if act:
                     target = replace(row, head=None) if exact and row.kind in ("local_branch", "worktree") else row
-                    check = {"confirm": partial(confirm, row)} if confirm else {}
+                    check = {"confirm": partial(confirm, row), "strict": True} if confirm else {}
                     remove_one(project, orcas.get(row.host), target, *proof(row), **check)
                     if retired is None:
                         store.forget_owned(row)
@@ -273,7 +276,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
                         continue
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
-                if isinstance(error, OwnershipChanged):
+                if isinstance(error, OwnershipChanged) or (confirm and row.kind != "terminal"):
                     stopped = str(error)
                 if row.kind == "terminal":
                     blocked.setdefault(row.host, f"terminal cleanup refused: {error}")
@@ -281,7 +284,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), re
         return results
 
 
-def remove_one(project, orca, row, branch, sha, confirm=lambda: None):
+def remove_one(project, orca, row, branch, sha, confirm=lambda: None, strict=False):
     from fleet.loop.run.ownership import guarded_close
 
     confirm()
@@ -289,23 +292,25 @@ def remove_one(project, orca, row, branch, sha, confirm=lambda: None):
         guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host,
                       confirm=confirm)
     elif row.kind == "worktree":
-        remove_worktree(orca, project.repository, row, branch, sha, confirm)
+        remove_worktree(orca, project.repository, row, branch, sha, confirm, strict)
     elif row.kind == "local_branch":
-        delete_local(project, orca, row, branch, sha, confirm)
+        delete_local(project, orca, row, branch, sha, confirm, strict)
     elif row.kind == "advisor":
         remove_checkout(Path(row.identity))
     elif row.kind == "remote_branch":
         delete_remote(project.root, row.identity, branch, sha)
 
 
-def remove_worktree(orca, repo, row, branch, sha, confirm):
+def remove_worktree(orca, repo, row, branch, sha, confirm, strict=False):
     path, recorded_branch = row.identity, row.detail
     try:
         current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     except OrcaError as error:
-        if error.code == "selector_not_found":
-            return
-        raise
+        if error.code != "selector_not_found":
+            raise
+        if strict and checkout_exists(orca, path):
+            raise OwnershipChanged(f"worktree {path} changed during cleanup: Orca no longer lists it") from error
+        return
     if (current.get("isMainWorktree") or (current.get("projectId") or "").casefold() != f"github:{repo}".casefold()
             or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
             or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
@@ -350,7 +355,7 @@ def local_head(project, orca, row):
     return head.strip()
 
 
-def delete_local(project, orca, row, branch, sha, confirm):
+def delete_local(project, orca, row, branch, sha, confirm, strict=False):
     name = row.identity
     if task_branch_problem(name) or name == project.base_branch:
         raise GitHubError("the owned local branch is outside task refs")
@@ -363,7 +368,7 @@ def delete_local(project, orca, row, branch, sha, confirm):
     delete = ("branch", "-d", "--", name)
     confirm()
     code, output = host_git(project, orca, row.host, *delete)
-    if code:
+    if code and strict:
         if local_head(project, orca, row) != head:
             raise OwnershipChanged(f"local_branch {name} changed during cleanup: its head moved")
         upstream = ("-c", f"branch.{name}.remote=origin", "-c", f"branch.{name}.merge=refs/heads/{project.base_branch}")

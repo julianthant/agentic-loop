@@ -149,21 +149,34 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(self.migrate(tracking)[0], 0)
         self.assertEqual(tracking.cards, [(1, "status", "Waiting")])
 
-    def test_migrate_keeps_a_wait_on_another_pull_request(self):
+    def test_migrate_keeps_a_wait_the_reviewed_pull_request_cannot_answer(self):
+        head, old = "a" * 40, "b" * 40
         harness = {"turn": {"phase": "generating", "at": time.time(), "tools": {}}}
+        linked = {"number": 90, "state": "open", "head": {"sha": head}}
+        unread = {"number": 90, "state": "OPEN", "repository": {"nameWithOwner": REPO}}
+        foreign = unread | {"repository": {"nameWithOwner": "other/repo"}}
+        cases = ((" of PR #90", linked, True), (" of PR #90", None, True), ("", None, True),
+                 (" of PR #91 before #90 can merge", linked, False), (" of PR #91", None, False),
+                 (f" of https://github.com/{REPO}/pull/91", linked, False), (" of pull request #92", linked, False),
+                 ("", unread, False), ("", foreign, False), (" of PR other/repo#90", foreign, False))
         rows = []
-        for number, name in enumerate(("PR #90", "PR #91 before #90 can merge", "pull request #91",
-                                       f"https://github.com/{REPO}/pull/91"), 1):
+        for number, (detail, pull, _) in enumerate(cases, 1):
             ticket = row(number, "Waiting") | {
-                "labels": [{"name": "wait:evidence"}],
-                "pull_request": {"number": 90, "state": "open", "head": {"sha": "a" * 40}},
-                "leases": [{"role": "reviewer", "stage": "Reviewing", "commit": "a" * 40, "harness": harness}]}
-            ticket["card"]["step"] = {"text": f"Waiting on: review of {name}"}
+                "labels": [{"name": "wait:evidence"}], "pull_request": pull,
+                "leases": [{"role": "reviewer", "stage": "Reviewing", "commit": head, "harness": harness}]}
+            ticket["card"]["step"] = {"text": f"Waiting on: review{detail}"}
             rows.append(ticket)
         tracking = FakeTracking(rows)
+        tracking.branch_heads = {"task/a": head}
+        tracking.pull_requests = {
+            str(number): {"number": number, "state": state, "head": {"ref": branch, "sha": sha, "repo": {"full_name": REPO}}}
+            for number, state, branch, sha in ((90, "open", "task/a", head), (91, "closed", "task/a", old),
+                                               (92, "open", "task/b", head))}
         self.assertEqual(self.migrate(tracking)[::2], (0, ""))
-        self.assertEqual(tracking.cards, [(1, "status", "Active")])
-        self.assertEqual([{"name": "wait:evidence"} in ticket["labels"] for ticket in rows], [False, True, True, True])
+        for (detail, pull, active), ticket in zip(cases, rows):
+            with self.subTest(detail=detail, pull=pull):
+                self.assertEqual(ticket["card"]["status"]["name"], "Active" if active else "Waiting")
+                self.assertEqual({"name": "wait:evidence"} in ticket["labels"], not active)
 
     def test_a_second_process_reading_the_same_sample_reports_and_mutates_nothing(self):
         names = ("later", "tier:normal", "kind:backend", "wait:ci")

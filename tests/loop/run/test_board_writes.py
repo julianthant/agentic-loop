@@ -92,9 +92,12 @@ class ActiveReviewTest(LoopCase):
         self.loop.paused = True
         self.tracking.branch_heads = {"task/a": HEAD}
         self.tracking.pull_requests = {
-            str(number): {"number": number, "state": "open", "head": {"ref": branch, "sha": sha, "repo": {"full_name": source}}}
-            for number, branch, sha, source in ((90, "task/a", HEAD, REPO), (91, "task/b", OLD, REPO),
-                                                (92, "task/a", OLD, "fork/example-app"))}
+            str(number): {"number": number, "state": state,
+                          "head": {"ref": branch, "sha": sha, "repo": {"full_name": source}}}
+            for number, state, branch, sha, source in (
+                (90, "open", "task/a", HEAD, REPO), (91, "open", "task/b", HEAD, REPO),
+                (92, "open", "task/a", HEAD, "fork/example-app"), (93, "closed", "task/a", OLD, REPO),
+                (94, "closed", "task/a", HEAD, REPO), (95, "open", "task/a", OLD, REPO))}
         self.open_lease(age=60)
         self.record("coder", turn=self.turn("idle"))
 
@@ -184,7 +187,7 @@ class ActiveReviewTest(LoopCase):
         url = "https://github.com/{}/pull/{}".format
         own = ("PR #90", "pull request #90", "PR 90", "#90", f"PR {REPO}#90", url(REPO, 90), f"PR {url(REPO, 90)}/files")
         other = ("PR #91 before #90 can merge", "PR #90 and PR #91", "pull request #91", "PR 91", "PRs #90 and #91",
-                 "PR #92", "PR other/repo#90", url(REPO, 91), url("other/repo", 90))
+                 "PR #92", "PR #93 before #90 can merge", "PR #94", "PR #95", "PR other/repo#90", url(REPO, 91), url("other/repo", 90))
         linked = {"number": 90, "state": "open", "head": {"sha": HEAD}}
         for pull in (linked, None):
             for names, status, wait in ((own, "Active", None), (other, "Waiting", "wait:evidence")):
@@ -193,13 +196,19 @@ class ActiveReviewTest(LoopCase):
                         ticket = self.waiting(f"Waiting on: review of {name}", pull_request=pull)
                         self.assertBoard(ticket, status, wait)
 
-    def test_a_linked_pull_request_in_another_repository_keeps_its_repository(self):
+    def test_a_linked_open_pull_request_excludes_others_from_the_same_branch(self):
         self.review()
-        linked = {"number": 90, "state": "open", "head": {"sha": HEAD}, "repository": {"nameWithOwner": "other/repo"}}
-        self.tracking.pull_requests = {}
-        for name, status, wait in (("PR other/repo#90", "Active", None), ("PR #90", "Waiting", "wait:evidence")):
-            with self.subTest(name=name):
-                self.assertBoard(self.waiting(f"Waiting on: review of {name}", pull_request=linked), status, wait)
+        self.tracking.pull_requests["96"] = self.tracking.pull_requests["90"] | {"number": 96}
+        linked = {"number": 90, "state": "open", "head": {"sha": HEAD}}
+        self.assertBoard(self.waiting("Waiting on: review of PR #96", pull_request=linked), "Waiting", "wait:evidence")
+
+    def test_a_linked_open_pull_request_without_a_head_leaves_the_wait(self):
+        self.review()
+        for repository in ("other/repo", REPO):
+            linked = {"number": 90, "state": "OPEN", "repository": {"nameWithOwner": repository}}
+            for step in ("Waiting on: review", f"Waiting on: review of PR {repository}#90", "Waiting on: review of PR #90"):
+                with self.subTest(repository=repository, step=step):
+                    self.assertBoard(self.waiting(step, pull_request=linked), "Waiting", "wait:evidence")
 
     def test_other_waits_and_holds_survive_a_live_review(self):
         self.review()

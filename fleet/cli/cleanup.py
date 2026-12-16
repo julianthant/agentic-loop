@@ -11,6 +11,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
+from fleet.finish.branches import base_head, descends
 from fleet.finish.cleanup import (
     clean_worktrees, task_worktree, unlanded_work, worktree_leftovers, worktree_listing,
 )
@@ -30,7 +31,7 @@ sleep, clock = time.sleep, time.monotonic
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees left by finished tickets")
+    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees and branches left by finished tickets")
     session_arguments(parser, ("repo",))
     parser.add_argument("--project", type=Path, default=Path(os.getenv("FLEET_PROJECT") or Path.cwd()))
     parser.add_argument("--branch", help="only the worktree on this branch")
@@ -55,7 +56,10 @@ def run(args):
         return fail(str(error))
     results.extend(clean_worktrees(orca, found, act=args.act))
     if project is not None:
+        from fleet.cli.cleanup_branches import clean_branches
+
         results.extend(clean_closed(args, project, orca, listing))
+        results.extend(clean_branches(args, project, listing, pulls, heads, tuple(results)))
     for message, _ in results:
         print(message)
     return int(any(failed for _, failed in results))
@@ -68,20 +72,26 @@ def closed_project(args):
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
         return None
-    return SimpleNamespace(repository=args.repo, database=root / "roadmap" / "project.sqlite3",
-                           base_branch=config["base_branch"])
+    return SimpleNamespace(repository=args.repo, root=root, database=root / "roadmap" / "project.sqlite3",
+                           base_branch=config["base_branch"],
+                           protected=protected_branches(config))
+
+
+def protected_branches(config):
+    return {"main", "staging", *(config[name] for name in ("base_branch", "staging_branch", "production_branch"))}
 
 
 def clean_closed(args, project, orca, listing):
     results, find_owner = [], owner_finder(args)
     for worktree in listing.get("worktrees") or []:
         path, branch = worktree["path"], task_worktree(worktree, args.repo, project.base_branch)
-        if branch is None or args.branch not in (None, branch):
+        if branch is None or branch in project.protected or args.branch not in (None, branch):
             continue
         try:
             if claimed(project, path, branch) or (issue := closed_ticket(args.repo, branch)) is None:
                 continue
             with advisor_lock(args.repo, issue):
+                project.base_commit = base_head(project.root, project.base_branch)
                 if reason := removal_block(project, orca, issue, path, branch, find_owner):
                     results.append((f"keep {path}: {reason}", True))
                 else:
@@ -113,7 +123,16 @@ def current_block(project, orca, issue, path, branch):
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     if task_worktree(current, project.repository, project.base_branch) != branch:
         return f"Orca no longer lists it as the {branch} worktree"
-    return unlanded_work(path, branch, project.base_branch)
+    if reason := rewound(project):
+        return reason
+    return unlanded_work(path, branch, project.base_branch, project.base_commit)
+
+
+def rewound(project):
+    previous, project.base_commit = project.base_commit, base_head(project.root, project.base_branch)
+    if not descends(project.root, project.base_commit, previous):
+        return f"origin/{project.base_branch} was rewound during cleanup"
+    return None
 
 
 def declared_branches(ticket):
@@ -222,7 +241,7 @@ def finish_ledger(args, orca, pulls, heads):
         return [], set()
     hosts = {host: entry["checkout"] for host, entry in config["hosts"].items() if host != WSL_HOST}
     project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"],
-                              hosts=hosts)
+                              hosts=hosts, protected=protected_branches(config))
     with open_project(database) as store:
         ledger = store.owned()
     if not ledger:
@@ -257,7 +276,7 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
     results, states, find_owner = [], {}, owner_finder(args)
     for issue in sorted({issue for issue, _ in owned}):
         branches = {branch for number, branch in owned if number == issue}
-        if branches & in_use or args.branch is not None and args.branch not in branches:
+        if branches & (in_use | project.protected) or args.branch is not None and args.branch not in branches:
             continue
         try:
             for number in sorted({number for number, branch in owned if branch in branches}):
@@ -267,10 +286,11 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
                     break
             else:
                 rows = [row for row in ledger if row.issue == issue]
+                project.base_commit = base_head(project.root, project.base_branch)
                 clean = partial(clean_abandoned, project, rows, heads, orcas, set(), act=args.act,
                                 guard=partial(shared_resources, project, find_owner, issue, branches))
                 results.extend(unleased(project, issue, clean))
-        except TrackingError as error:
+        except (GitHubError, TrackingError) as error:
             results.append((f"keep owned resources for #{issue}: {error}", True))
     return results
 
@@ -279,6 +299,8 @@ def shared_resources(project, find_owner, issue, branches, verified):
     if (owner := find_owner(issue, branches, project, verified)) is None:
         if branches & branches_in_use(sample("pulls", project.repository)):
             return [(f"keep owned resources for #{issue}: its branch has an open or merged pull request", True)]
+        if reason := rewound(project):
+            return [(f"keep branch {branch} of #{issue}: {reason}", True) for branch in sorted(branches)]
         return []
     return [(f"keep owned resources for #{issue}: #{owner} claims its branch or checkout and is open or has a live lease",
              True)]

@@ -71,12 +71,12 @@ def branch_head(project, row, orcas, heads):
     return worktree.get("head") or ""
 
 
-def unlanded(project, row, orcas, head):
+def unlanded(project, row, orcas, head, base=None):
     if not COMMIT.fullmatch(head):
         raise GitHubError("cannot verify branch head")
     remote = row.kind == "remote_branch"
     orca = None if remote else orcas[row.host]
-    args = ("rev-list", "--count", f"refs/remotes/origin/{project.base_branch}..{head}", "--")
+    args = ("rev-list", "--count", f"{base or f'refs/remotes/origin/{project.base_branch}'}..{head}", "--")
     code, count = host_git(project, orca, row.host, *args)
     if code and remote:
         try:
@@ -87,6 +87,8 @@ def unlanded(project, row, orcas, head):
         code, count = host_git(project, orca, row.host, *args)
     if code or not count.strip().isdigit():
         raise GitHubError(f"cannot count commits outside origin/{project.base_branch}")
+    if base is None and not int(count) and (current := getattr(project, "base_commit", None)):
+        return unlanded(project, row, orcas, head, current)
     return int(count)
 
 
@@ -185,7 +187,6 @@ def owned_branch(row):
 def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     issue = rows[0].issue
     changed = [(f"keep owned resources for #{issue}: its ownership or leases changed during the check", True)]
-
     with open_project(project.database) as store:
         if store.owned(issue) != rows:
             return changed

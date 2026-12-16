@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fleet.finish.owned import cleanup_git
 from fleet.github.checkout import git
 from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import open_project
@@ -101,3 +102,51 @@ class ClosedCleanupCase(unittest.TestCase):
             return reply
 
         return run
+
+
+class ClosedBranchCase(ClosedCleanupCase):
+    def setUp(self):
+        super().setUp()
+        self.bundle = self.root / "roadmap" / "tickets" / "15" / "branch.bundle"
+
+    def leave_branch(self, *, commits=0, remote=True, local=True):
+        for number in range(commits):
+            self.commit(f"Unique {number}", at=self.path)
+        head = self.command("rev-parse", "HEAD", at=self.path)
+        if remote:
+            self.command("push", "origin", self.branch)
+            self.command("update-ref", "-d", f"refs/remotes/origin/{self.branch}")
+            self.tracking.heads[self.branch] = head
+        self.command("worktree", "remove", "--force", str(self.path))
+        self.orca.worktrees = self.orca.worktrees[:1]
+        if not local:
+            self.command("branch", "-D", self.branch)
+        return head
+
+    def local(self, branch=None):
+        return self.command("for-each-ref", "--format=%(objectname)", f"refs/heads/{branch or self.branch}")
+
+    def remote(self, branch=None):
+        return self.command("ls-remote", "origin", f"refs/heads/{branch or self.branch}").partition("\t")[0]
+
+    def assert_branch_kept(self, reason, *, code=0, head=None):
+        head = head or self.local()
+        for args in ((), ("--act",)):
+            with self.subTest(args=args):
+                result, out, err = self.cleanup(*args)
+                self.assertEqual((result, err), (code, ""), out)
+                self.assertIn(f"keep branch {self.branch}", out)
+                self.assertIn(reason, out)
+                self.assertEqual((self.local(), self.remote()), (head, head))
+        self.assertFalse(self.bundle.exists())
+
+    def before(self, word, change, module="branches"):
+        done = []
+
+        def run(root, command, *args, **options):
+            if command == word and not done:
+                done.append(command)
+                change()
+            return cleanup_git(root, command, *args, **options)
+
+        return patch(f"fleet.finish.{module}.cleanup_git", side_effect=run)

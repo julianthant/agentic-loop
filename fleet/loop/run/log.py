@@ -28,6 +28,7 @@ SAFE_STATES = frozenset({
     "waiting: restart in progress",
     "waiting: the top tier only advises: no coder starts on it",
     "released: held",
+    "released: reviewer limit reached",
     "needs a decision: the claimed account is no longer configured or allows no sessions",
     "ticket changed",
     "wake cancelled: former lease no longer owns the round",

@@ -15,6 +15,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.board import status_for
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.release import release
+from fleet.loop.run.review_custody import forget_attempt
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.events import by_hand
 
@@ -113,6 +114,9 @@ class Release:
             self._done(field)
         else:
             self.c.accounts.reservations(seats.clear_uncertain, self.operation["holds"].get("uncertain", []), time())
+        if not forget_attempt(self.c.accounts, self.c.project, self.number):
+            raise Refused(f"#{self.number}: a reviewer start is still unproven; the loop settles it, "
+                          "then run fleet release again")
         with open_project(self.c.project.database) as store:
             store.finish_release(self.operation["id"])
 

@@ -318,6 +318,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                                      "AND role = 'reviewer'", (self._clock(), current.issue))
             return True
 
+    def give_up_review(self, current, session, reason):
+        with self._transaction(immediate=True):
+            if not self.match_dead_review(current, session) or self.canonical_verdict(*current.key, current.head_sha):
+                return False
+            self.hold_round(current, reason)
+            return self.delete_lease(current.issue, "reviewer", session=session, log=("ended", reason))
+
     def clear_review(self, current):
         with self._transaction(immediate=True):
             if current.state == "ci_green" and self.match_unleased_round(current):

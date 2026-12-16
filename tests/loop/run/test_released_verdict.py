@@ -4,6 +4,7 @@ from fleet.cli.release import release_ticket
 from fleet.cli.start import Controls, Refused
 from fleet.loop.run import reviews, rounds
 from fleet.orca import OrcaError
+from fleet.orca.adapter import retry_id
 from fleet.store import LeaseSession, open_project, seats
 
 from .support import REPO, ROUTE
@@ -120,6 +121,93 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
         self.assertNotEqual(self.reviewer().session.dispatch, old.dispatch)
         self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 2))
+
+    def test_release_keeps_a_lost_reviewer_start_until_the_loop_proves_its_exit(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def lost(**launch):
+            start(**launch)
+            raise OrcaError("start_worker failed: reply lost")
+
+        def attempt():
+            with open_project(self.project.database) as store:
+                return store.review_attempt(1)
+
+        with patch.object(orca, "start_worker", side_effect=lost):
+            self.green()
+        [worker] = orca.workers
+        [issued] = orca.starts
+        pending = attempt()
+        self.assertEqual((pending.phase, self.leases()), ("starting", []))
+        with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+            self.release()
+        self.assertEqual((attempt(), worker["state"]), (pending, "ready"))
+        orca.request_receipts[(None, retry_id(issued))] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": worker["dispatchId"], "accountId": worker["account"],
+                        "effects": [{"kind": "terminal", "role": "agent", "id": worker["terminal"]}]},
+        }
+        self.clock.now += 61
+        self.check()
+        self.assertEqual((attempt(), worker["state"]), (None, "stopped"))
+        self.release()
+
+    def test_release_recovers_a_lost_goal_first_start_through_its_original_operation(self):
+        def reused():
+            with open_project(self.project.database) as store:
+                store.own_worktree(1, "mac", str(self.dir / "another"), "task/another")
+
+        self.recover_goal_first_release(reused)
+
+    def test_a_release_saved_without_its_worktree_recovers_from_the_one_the_ticket_owns(self):
+        def forgotten():
+            with open_project(self.project.database) as store, store._transaction(immediate=True):
+                store._connection.execute("UPDATE release_operations SET holds = json_remove(holds, '$.worktree')")
+
+        self.recover_goal_first_release(forgotten)
+
+    def recover_goal_first_release(self, change):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        replies = [OrcaError("lost launch reply", "runtime_timeout"), OrcaError("lost replay reply", "runtime_timeout")]
+
+        def launch(**fields):
+            started = start(**fields) | {"pane": "tab:leaf", "execution_host": "local"}
+            if "reviewer" in fields["title"] and replies:
+                raise replies.pop(0)
+            return started
+
+        def commands(*args, **_):
+            if args[:2] != ("terminal", "close"):
+                raise OrcaError("unavailable")
+            orca.close_terminal(args[3])
+            return {}
+
+        def attempt():
+            with open_project(self.project.database) as store:
+                return store.review_attempt(1)
+
+        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", side_effect=commands):
+            self.green()
+            [worker], [original], pending = orca.workers, self.reviewers(), attempt()
+            self.assertEqual((pending.phase, bool(original["operation"])), ("starting", True))
+            with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+                self.release()
+            change()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual((replies, attempt(), worker["state"]), ([], pending, "ready"))
+            with self.assertRaisesRegex(Refused, "reviewer start is still unproven"):
+                self.release()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual((attempt(), worker["state"]), (None, "stopped"))
+            self.release()
+        self.assertEqual([(fields["operation"], fields["worktree"]) for fields in self.reviewers()],
+                         [(original["operation"], str(self.worktree))] * 3)
+        self.assertFalse([lease for lease in self.leases() if lease.role == "reviewer"])
 
     def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}

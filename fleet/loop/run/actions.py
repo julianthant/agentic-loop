@@ -140,8 +140,10 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             raise OrcaError(f"{agent} starts with agent launch only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
         prompt = launch_prompt(agent, brief) if goal_first else brief
+    investigation = saved.get("investigation") if saved else authority and not authority(None)
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
+              **({"investigation": True} if investigation else {}),
               **({"same_model_fallback": True} if seat.same_model_fallback else {}),
               **({"receipt": seat.receipt} if seat.receipt else {})}
 

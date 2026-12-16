@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fleet.github.tickets import TicketRefused, owned_pathspecs, ref, ticket_fields
 from fleet.loop.decide.approval import approvals
@@ -11,10 +11,20 @@ GRANT = re.compile(r"^(Outcome|Owned paths):(.*)$")
 GRANT_OPENING = "ruling: approved follow-up"
 HEADER = re.compile(r"Ruling: approved follow-up for (\S+?)\.?")
 UNCHANGED = re.compile(r"Ruling: follow-up for (\S+) unchanged\.?(?:\nResets: (?:CI|FIX) count)?")
-HANDBACK = re.compile(r"fleet done --pushed\b|\b(?:is|are) (?:pushed|merged|landed)\b", re.IGNORECASE)
-NOT_A_HANDBACK = re.compile(
-    r"^\W*(?:#\d|(?:report|explain|describe|determine|identify|find|confirm|show)\b)"
-    r"|\b(?:no|not|never|without|why|whether|how|what|which)\b", re.IGNORECASE)
+WORK = (r"(?:(?:the|a|each|every|its|all)\s+)?"
+        r"(?:(?:completed?|finished|final|last|full|whole|entire|approved|reviewed|pushed|merged|green|coder|task)\s+)*"
+        r"(?:head|fix|fixes|changes?|scope|branch|work|batch|commits?|implementation|round|pull\s+request|PR)")
+DONE = r"`?fleet\s+done\s+--pushed\b"
+LOOP = r"to\s+(?:fleet|the\s+loop)"
+HANDBACK = re.compile(rf"""\s*(?:
+    (?:the\s+)?(?:(?:final|last|coder)\s+)*(?:(?:round|coder)\s+)?(?:
+        push(?:es)?\s+{WORK}(?:[\s.]*$|\s+(?:and|after|with|for)\b)
+        | hands?\s+(?:{WORK}|it)\s+(?:(?:over|back)\s+)?(?:{LOOP}\s+)?with\s+{DONE}
+        | hands?\s+{WORK}\s+(?:(?:over|back)\s+)?{LOOP}(?:[\s.]*$|\s+for\s+(?:task\s+)?(?:CI|review|landing)\b))
+    | (?:the\s+reviewer\s+(?:clears|approves)\s+(?:{WORK}|it)\s+and\s+(?:{WORK}|it)|{WORK})
+        \s+(?:is|are)\s+(?:pushed|merged|landed|handed\s+(?:back|over))(?:[\s.]*$|\s+(?:and|with|after)\b))
+    """, re.IGNORECASE | re.VERBOSE)
+NARRATIVE = re.compile(r"\b(?:no|not|never|without|why|whether|how|what|when|which|that)\b", re.IGNORECASE)
 READ_ONLY = "This ticket is a read-only investigation"
 APPROVED_FIX = "This ticket is an investigation with one approved follow-up"
 
@@ -26,6 +36,11 @@ class FollowUp:
     text: str = ""
     source: str = ""
     granted_at: float = 0
+    ended: tuple = ()
+
+    def in_force(self, at):
+        windows = (*self.ended, (self, float("inf")))
+        return next((grant for grant, end in windows if grant.granted_at <= at < end), None)
 
 
 def is_investigation(body):
@@ -33,33 +48,38 @@ def is_investigation(body):
     if not re.match(r"none\b", fields.get("Owned paths", [""])[0].strip("`"), re.IGNORECASE):
         return False
     stop = fields.get("Stop when", [""])[0]
-    return bool(stop) and not any(hands_back(clause) for clause in re.split(r"[.;]\s|,?\s(?:and\s)?then\s", stop))
+    return bool(stop) and not any(hands_back(sentence) for sentence in re.split(r"[.;]\s", stop))
 
 
-def hands_back(clause):
-    match = HANDBACK.search(clause)
-    return bool(match) and not NOT_A_HANDBACK.search(clause[:match.start()])
+def hands_back(sentence):
+    lead, *steps = re.split(r",?\s(?:and\s)?then\s", sentence)
+    return bool(HANDBACK.match(lead)) or not NARRATIVE.search(lead) and any(HANDBACK.match(step) for step in steps)
 
 
 def follow_up(repository, number, body, comments, pulls=(), protected=()):
     if not is_investigation(body):
         return None
     decision = granted = FollowUp("no follow-up grant is recorded on the issue")
+    ended = []
     for row in rulings(comments):
+        before = decision
         if row["body"].strip().lower().startswith(GRANT_OPENING):
             decision = granted = read_grant(repository, number, row, (*PROTECTED, *protected))
         elif continues(repository, number, row):
             decision = granted
+            ended = [window for window in ended if window[0] is not granted]
         elif not decision.reason and not approves_head(row):
             decision = FollowUp(f"{named(row)} is newer than the grant, and no later "
                                 f"`Ruling: follow-up for #{number} unchanged.` keeps it")
+        if decision is not before and not before.reason:
+            ended.append((before, changed_at(row)))
     if decision.reason:
         return decision
     if any(gate.strip("`").casefold() not in ("", "none") for gate in ticket_fields(body, BRIEF).get("Gate", ())):
         return FollowUp("the ticket's Gate needs its own decision, which a follow-up grant cannot give")
     if any(spends(pull, decision, repository) for pull in pulls):
         return FollowUp(f"{decision.source} was already used by a merged pull request")
-    return decision
+    return replace(decision, ended=tuple(ended))
 
 
 def rulings(comments):
@@ -195,8 +215,13 @@ def grant_lines(decision):
 def carries_authority(project, info, brief):
     decision = project_follow_up(project, info)
     if decision is None:
-        return READ_ONLY not in (brief or "")
+        return not any(line.startswith((READ_ONLY, APPROVED_FIX)) for line in (brief or "").splitlines())
     return (READ_ONLY if decision.reason else "\n".join(grant_lines(decision))) in (brief or "")
+
+
+def outdated_brief(project, info, saved):
+    brief = saved.get("brief")
+    return not carries_authority(project, info, brief) or (not brief and bool(saved.get("investigation")))
 
 
 def findings_request(repository, number, comments):

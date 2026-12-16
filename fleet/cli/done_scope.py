@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-from fleet.cli.done_evidence import diagnosis_problem
+from fleet.cli.done_evidence import diagnosis_problem, retroactive_problem
 from fleet.config.project import load_project
 from fleet.github.checkout import git
 from fleet.github.scope import path_problem
@@ -54,6 +54,7 @@ def follow_up_problem(decision, tickets, base, ticket, worktree, sha, issue):
                         "fleet ask for a new grant. Naming one in pr-body.md does not extend the grant")
     problems.append(path_problem(None, tickets, pr_body(ticket), lambda specs: changed(worktree, base, sha, specs)))
     problems.append(diagnosis_problem(worktree, issue, sha, f"origin/{base}", decision.paths))
+    problems.append(retroactive_problem(worktree, decision, sha, f"origin/{base}"))
     return "; ".join(problem for problem in problems if problem) or None
 
 

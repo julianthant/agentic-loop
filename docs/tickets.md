@@ -150,8 +150,14 @@ Milestone: First cut
 ## Investigations and follow-ups
 
 A ticket is an investigation when its `Owned paths:` value starts with `none` and its `Stop when:` line does not
-hand back work. `fleet done --pushed`, or work that "is pushed", "is merged" or "is landed", hands back work and keeps
-the normal route. A line that only mentions a push does not, such as `Report why the pushed head failed CI.`
+hand back work. A line hands back work, and keeps the normal route, when a sentence in it opens in one of these ways:
+
+- `Push the completed scope` or `The final coder round pushes the completed scope`
+- `Hand the pushed head to Fleet`, or `Hand it back with fleet done --pushed <sha>`
+- `The completed scope is pushed`, or `is merged`, `is landed` or `is handed back`
+
+Any other wording stays read-only, also when it mentions a push: `Report why the pushed head failed CI.` or
+`Document the failure of fleet done --pushed.`
 
 An investigation's coder edits nothing and pushes nothing. It posts its diagnosis as one issue comment whose first
 line is `Evidence: diagnosis`, with the full SHA of the base commit it read. Then it runs `fleet ask --findings`
@@ -189,12 +195,15 @@ from a path, so the brief forbids them and the reviewer checks for them. They ne
 `fleet done --pushed` reads the issue again. It refuses a path outside the grant, even one named in `pr-body.md` or
 listed in `tickets.always_allowed`. It also refuses a fix unless the diagnosis was posted, and last edited, before the
 first commit. The diagnosis names a base commit, and the approved files must be unchanged from that commit to the one
-the fix started on. A base merged after the fix began does not make it stale. The ruling map, evidence, task CI and
-review stay required.
+the fix started on. A base merged after the fix began does not make it stale.
 
-Fleet checks a saved brief against the issue before it starts or recovers a coder. If the grant changed after a
-launch was sent and its reply was lost, Fleet holds that launch and raises a decision instead of sending the old
-grant or starting a second coder. Inspect the terminal, then run `fleet release`.
+Each commit must also come after a grant that covers the paths it changes, so a grant never approves a fix that was
+already committed. Earlier grants keep the work done while they were current, and `Ruling: follow-up for #12 unchanged.`
+keeps the grant for the whole time. The ruling map, evidence, task CI and review stay required.
+
+Fleet checks a saved brief against the issue before it starts or recovers a coder. If the grant changed, or the ticket
+became an implementation ticket, after a launch was sent and its reply was lost, Fleet holds that launch and raises a
+decision instead of sending the old grant or starting a second coder. Inspect the terminal, then run `fleet release`.
 
 ### Stop an unresolved investigation
 

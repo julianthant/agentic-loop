@@ -55,6 +55,25 @@ def diagnosis_problem(worktree, issue, sha, base, paths):
             "one with the same approved files. If the fix came first, use fleet ask")
 
 
+def retroactive_problem(worktree, decision, sha, base):
+    code, output = git(worktree, "log", "--no-merges", "--format=%H %ct", f"{base}..{sha}")
+    if code:
+        raise OSError(f"could not read the commits {sha} adds to {base}: {output}")
+    early = set()
+    for commit, at in map(str.split, output.splitlines()):
+        grant = decision.in_force(int(at))
+        specs = [f":(glob){path}" for path in decision.paths]
+        specs += [f":(exclude,glob){path}" for path in (grant.paths if grant else ())]
+        code, names = git(worktree, "show", "--format=", "--name-only", "--no-renames", "-z", commit, "--", *specs)
+        if code:
+            raise OSError(f"could not list the paths {commit} changes: {names}")
+        early.update(names.split("\0")[:-1])
+    if early:
+        return (f"commits changed paths before a grant covered them: {', '.join(sorted(early))}. A grant does not "
+                "approve work that came before it. Use fleet ask")
+    return None
+
+
 def covers(worktree, token, baseline, paths):
     return (in_history(worktree, token, baseline) and git(
         worktree, "diff", "--quiet", token, baseline, "--", *(f":(glob){path}" for path in paths))[0] == 0)

@@ -131,7 +131,7 @@ def note_brief(accounts, terminal, dispatch, *, sent):
 def recovered_session(loop, project, state, orca, request, issued, saved, found):
     from fleet.loop.run.actions import MANAGED_LEASE_ROUTES
     from fleet.loop.run.briefs import round_brief
-    from fleet.loop.run.followups import carries_authority
+    from fleet.loop.run.followups import outdated_brief
     from fleet.loop.run.conflicts import brief_outstanding, holds_dispatch, receipt_account
     from fleet.loop.run.inputs import TrackingError, read_ticket
 
@@ -160,9 +160,9 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
                                     session.dispatch)
     try:
         _, info = read_ticket(decision_issue(loop.tracking, project.repository, state.issue), loop.machine["tiers"])
-        saved_brief = saved.get("brief") if carries_authority(project, info, saved.get("brief")) else None
-        if not held or outstanding or not (saved_brief or carries_authority(project, info, None)):
-            brief = saved_brief or round_brief(orca, project, info, state, remote=remote)
+        outdated = outdated_brief(project, info, saved)
+        if not held or outstanding or outdated:
+            brief = (not outdated and saved.get("brief")) or round_brief(orca, project, info, state, remote=remote)
             note_brief(loop.accounts, session.terminal, session.dispatch, sent=False)
             if not held:
                 values = lease_environment(project.repository, state.issue, "coder", project.database,

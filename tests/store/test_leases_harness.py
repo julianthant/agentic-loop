@@ -60,6 +60,22 @@ class HarnessLeaseTest(unittest.TestCase):
         self.event("tool-end", id="first")
         self.assertEqual(self.lease().harness["turn"], {"phase": "idle", "at": 1300, "tools": {}})
 
+    def test_parallel_call_gets_its_own_interrupt_after_the_first_settles(self):
+        self.event("tool-start", id="first", timeout=10)
+        self.event("tool-start", id="second", timeout=90)
+        self.now = 1010
+        self.assertEqual(liveness_action(self.lease(), self.now, 600, 900), "interrupt")
+        self.store.mark_interrupted(self.lease())
+        self.now = 1030
+        self.event("tool-end", id="first")
+        lease = self.lease()
+        self.assertEqual(lease.harness["turn"]["tools"], {"second": 1090})
+        self.assertIsNone(liveness_action(lease, 1089, 600, 900))
+        self.now = 1090
+        self.assertEqual(liveness_action(lease, self.now, 600, 900), "interrupt")
+        self.store.mark_interrupted(lease)
+        self.assertEqual(liveness_action(self.lease(), 1990, 600, 900), "restart")
+
     def test_interrupt_cannot_mark_a_new_call_from_an_old_snapshot(self):
         self.event("tool-start", id="first", timeout=60)
         seen = self.lease()

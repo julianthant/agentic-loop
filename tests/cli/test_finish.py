@@ -36,6 +36,7 @@ class FakeTracking:
     def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one", state="open"):
         self.states = {15: state}
         self.titles = {}
+        self.fail_lookup = None
         self.pull = pull or {}
         self.dispatch = dispatch
         self.heads = heads or {}
@@ -71,9 +72,14 @@ class FakeTracking:
         if route == "leases":
             return reply(leases)
         if route == "issue-lookup":
-            prefix = dict(parse_qsl(urlsplit(request.full_url).query))["prefix"]
-            return reply([{"number": number, "title": prefix + " title", "state": state}
-                          for number, state in self.states.items() if self.titles.get(number, "").startswith(prefix)])
+            query = dict(parse_qsl(urlsplit(request.full_url).query))
+            if self.fail_lookup is not None and query.get("prefix") == self.fail_lookup:
+                raise OSError("connection reset")
+            if "number" in query:
+                number = int(query["number"])
+                return reply({"number": number, "state": self.states.get(number, "open")})
+            return reply([{"number": number, "title": title, "state": self.states.get(number, "open")}
+                          for number, title in self.titles.items() if title.startswith(query["prefix"])])
         number = int(dict(parse_qsl(urlsplit(request.full_url).query)).get("number", 15))
         issue = {"number": number, "state": self.states.get(number, "open"), "pull_request": self.pull, "leases": leases}
         data = {"issues": issue,
@@ -106,8 +112,6 @@ class FakeOrcaCli:
         if verb == "terminal close" and self.refuse_stop:
             self.refuse_stop = False
             return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
-        if verb == "terminal list":
-            return ok({"terminals": getattr(self, "terminals", [])})
         if verb == "worktree show":
             path = argv[argv.index("--worktree") + 1].removeprefix("path:")
             row = next((entry for entry in self.worktrees if entry["path"] == path), None)

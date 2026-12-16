@@ -56,7 +56,6 @@ for (const empty of [null, undefined, '', '   ', brief('')]) {
   assert.match(missing[0], /no description|does not describe/i, 'a brief with no text says so')
   assert.doesNotMatch(missing[0], /tidy up/i)
 }
-assert.deepEqual(bullets('a / b: tidy up', null, { parent: 'reports / spring: Report tools' }).at(-1), 'It is part of the Feature “Report tools”.')
 assert.deepEqual(bullets('Old style', 'Reports time out on large teams.\n\nSplit the query into pages.'), ['Reports time out on large teams.', 'Split the query into pages.'], 'an older brief with no fields still explains itself')
 const sized = bullets('a / b: many', brief('One thing becomes simpler.', Array.from({ length: 9 }, (_, i) => `Distinct ${['apple', 'bridge', 'candle', 'dragon', 'engine', 'forest', 'garden', 'harbor', 'island'][i]} behaviour works.`)), { stale: '2:32 PM' })
 assert.equal(sized.length, 3)

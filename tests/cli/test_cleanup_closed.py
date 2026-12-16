@@ -178,7 +178,8 @@ class ClosedWithoutPullCleanupTest(ClosedCleanupCase):
                 (self.path / "notes.txt").unlink(missing_ok=True)
                 if ledger:
                     with self.store() as store:
-                        store.own_worktree(15, "mac", str(self.path), self.branch)
+                        head = self.command("rev-parse", "HEAD", at=self.path)
+                        store.own_worktree(15, "mac", str(self.path), self.branch, head)
                         store.record_owned(15, "terminal", "mac", "pane-one")
                 with patch("fleet.cli.cleanup.other_owner", side_effect=find) as owner:
                     code, out, err = self.cleanup("--act")

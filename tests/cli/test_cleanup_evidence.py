@@ -1,6 +1,8 @@
+import shutil
 from unittest.mock import patch
 
 from fleet.cli.cleanup import decision_issue
+from fleet.finish.owned import cleanup_git, host_git
 from fleet.orca.advisor import ADVISOR_MARKER
 from fleet.store import LeaseSession, open_project
 from tests.cli.cleanup_support import ClosedCleanupCase
@@ -116,6 +118,67 @@ class CleanupEvidenceTest(ClosedCleanupCase):
         self.assertEqual(self.owned(), [])
         with self.store() as store:
             self.assertEqual(len(store.owned(16)), 2)
+
+    def claim(self):
+        self.tracking.states[16] = "open"
+        with self.store() as store:
+            store.own_worktree(16, "mac", str(self.path), "task/dashboard/open-work")
+
+    def on_second_status(self, real, change):
+        seen = []
+
+        def run(*args):
+            reply = real(*args)
+            if "status" in args:
+                seen.append(args)
+                if len(seen) == 2:
+                    change()
+            return reply
+
+        return run
+
+    def test_keeps_everything_when_ownership_changes_during_the_last_status_check(self):
+        def grow():
+            with self.store() as store:
+                store.record_owned(15, "terminal", "mac", "pane-two")
+
+        def lease():
+            with self.store() as store:
+                coder = LeaseSession("ctx_one", "pane-two", "mac", "", "codex/sol/medium", "normal")
+                store.open_lease(15, "coder", repository=REPO, stage="Coding", session=coder)
+
+        for change in (self.claim, grow, lease):
+            for args in ((), ("--act",)):
+                with self.subTest(change=change.__name__, args=args):
+                    shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                    self.own()
+                    before = self.owned()
+                    with patch("fleet.finish.owned.host_git", side_effect=self.on_second_status(host_git, change)):
+                        code, out, err = self.cleanup(*args)
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(out, "keep owned resources for #15: its ownership or leases changed during the check\n")
+                    self.assertEqual(self.owned()[:len(before)], before)
+        self.assertNotIn("terminal close", self.orca.verbs())
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_an_unrecorded_checkout_claimed_during_the_last_status_check(self):
+        for args in ((), ("--act",)):
+            with self.subTest(args=args):
+                shutil.rmtree(self.root / "roadmap", ignore_errors=True)
+                with patch("fleet.finish.cleanup.cleanup_git", side_effect=self.on_second_status(cleanup_git, self.claim)):
+                    code, out, err = self.cleanup(*args)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("the project ledger records it for #16", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_the_checkout_when_it_is_claimed_while_terminals_close(self):
+        self.own()
+        with patch("fleet.loop.run.ownership.guarded_close", side_effect=lambda *args, **options: self.claim()):
+            code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep worktree {self.path}: another ticket claimed it during cleanup", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+        self.assertEqual([row.kind for row in self.owned()], ["worktree", "local_branch"])
 
     def test_looks_up_a_checkout_owner_the_issue_list_omits(self):
         self.share_checkout("open")

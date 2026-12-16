@@ -51,7 +51,8 @@ class ContextHookTest(unittest.TestCase):
             row | {"message": message | {"role": "assistant"}},
             row | {"message": message | {"content": [json.dumps(row), {"type": "text", "text": json.dumps(row)},
                                                       {"type": "tool_result", "content": [block]},
-                                                      block | {"tool_use_id": ["call"]}]}},
+                                                      {"type": "tool_result", "tool_use_id": "call"},
+                                                      block | {"is_error": "yes"}, block | {"tool_use_id": ["call"]}]}},
         )
         with self.transcript.open("a") as stream:
             stream.write('{"tool_result":bad}\n' + json.dumps(row))

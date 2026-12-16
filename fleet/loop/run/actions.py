@@ -151,6 +151,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             before_reserve()
         now = time()
         record = intent | {"checked_at": now, "prepare_base": prepare is not None}
+        if prepare is None and occupant and occupant[2] == "coder":
+            record["base"] = None
         try:
             prior, held = accounts.admit(
                 key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,

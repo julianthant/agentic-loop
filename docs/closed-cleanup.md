@@ -33,5 +33,8 @@ changes keeps all of its ticket's resources, including terminals, and so does a 
 still exists after Orca stopped listing it or an advisor checkout with changes
 beyond the Fleet marker. Fleet reads ledger ownership and leases again after
 its last check and before each removal, and stops if another ticket has claimed
-a resource. Fleet can fetch a missing remote head by commit ID for the count
+a resource. Just before removing a checkout or deleting a local branch, Fleet
+reads its head and local changes again after its terminals close. It removes only the head
+that passed the base check, even when the branch was published later. A changed or
+unreadable head or new changes stop the ticket's cleanup and keep its remaining records. Fleet can fetch a missing remote head by commit ID for the count
 without updating refs. A failed lookup, fetch or count still needs attention.

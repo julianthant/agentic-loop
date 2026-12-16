@@ -128,7 +128,7 @@ def advisor_block(path):
     return "it has commits on no branch" if int(count) else None
 
 
-def retained_work(project, issue, rows, heads, orcas):
+def retained_work(project, issue, rows, heads, orcas, validated=None):
     retained = {}
     for row in rows:
         if row.kind not in ("worktree", "local_branch", "remote_branch", "advisor"):
@@ -140,6 +140,8 @@ def retained_work(project, issue, rows, heads, orcas):
                     retained[row.identity, row.kind] = (f"keep advisor {row.identity}: {reason}", True)
                 continue
             head = branch_head(project, row, orcas, heads)
+            if validated is not None:
+                validated[row] = head
             if head is not None and (count := unlanded(project, row, orcas, head)):
                 retained[name, head] = (f"#{issue} {name}: unlanded ({count} commit{'s' if count != 1 else ''})", False)
             elif row.kind == "worktree" and (reason := worktree_block(project, orcas[row.host], row, head is not None)):
@@ -178,8 +180,8 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     if not any(row.kind in ("worktree", "local_branch") for row in rows):
         return []
     branches = {owned_branch(row) for row in rows} - {None}
-    verified, retired = set(), []
-    if retained := guard(verified) or retained_work(project, issue, rows, heads, orcas):
+    verified, retired, validated = set(), [], {}
+    if retained := guard(verified) or retained_work(project, issue, rows, heads, orcas, validated):
         return retained
 
     def intact():
@@ -190,20 +192,39 @@ def clean_abandoned(project, rows, heads, orcas, down, *, act, guard):
     if not intact():
         return changed
 
+    def drift(row):
+        if row.kind == "advisor":
+            return advisor_block(row.identity)
+        if row.kind not in ("worktree", "local_branch"):
+            return None
+        orca, expected = orcas[row.host], validated[row]
+        if row.kind == "local_branch":
+            return None if local_head(project, orca, row) == expected else "its head moved"
+        if expected is None:
+            return "it appeared" if checkout_exists(orca, row.identity) else None
+        code, head = host_git(project, orca, row.host, "-C", row.identity, "rev-parse", "--verify", "HEAD")
+        if code or head.strip() != expected:
+            return "its head moved"
+        return worktree_block(project, orca, row, True)
+
     def confirm(row):
         reason = "its ownership changed during cleanup"
         try:
-            if row in rows and row not in retired and intact():
-                return
+            if row in rows and row not in retired:
+                if moved := drift(row):
+                    reason = f"{row.kind} {row.identity} changed during cleanup: {moved}"
+                elif intact():
+                    return
         except StoreError as failure:
             reason = f"cannot recheck its ownership: {failure}"
+        except (GitHubError, OrcaError, OSError) as failure:
+            reason = f"cannot recheck {row.kind} {row.identity}: {failure}"
         raise OwnershipChanged(reason)
 
-    def published(row):
-        name = row.detail if row.kind == "worktree" else row.identity
-        return name, heads.get(name)
+    def checked(row):
+        return (row.detail if row.kind == "worktree" else row.identity), validated.get(row)
 
-    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"},
+    return remove_rows(project, issue, checked, orcas, down, act=act, keep={"remote_branch", "pr"}, exact=True,
                        confirm=confirm, retired=retired)
 
 
@@ -342,6 +363,8 @@ def delete_local(project, orca, row, branch, sha, confirm):
     confirm()
     code, output = host_git(project, orca, row.host, *delete)
     if code:
+        if local_head(project, orca, row) != head:
+            raise OwnershipChanged(f"local_branch {name} changed during cleanup: its head moved")
         upstream = ("-c", f"branch.{name}.remote=origin", "-c", f"branch.{name}.merge=refs/heads/{project.base_branch}")
         confirm()
         code, output = host_git(project, orca, row.host, *upstream, *delete)

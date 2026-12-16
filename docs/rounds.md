@@ -88,15 +88,16 @@ pending CI or landing wait, or planned action. Moving or leasing the round clear
 
 In `fleet.toml`, give each resource a table such as `[custody.timing-window]` with `host = "mac"`. By default `quiet_start` is `false`.
 
-Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
-only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
-SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
-Without this digest tracking refuses operator writes. Keep the usual API token and use an encrypted connection off host.
+An Orca launch identifies the host context. It proves neither worker assignment nor operator authority. A title or claimed role grants no access.
+Run `redirect-wait`, `force-land`, `batch add-pr`, `landing drain` and `landing switch` in a private operator shell outside Orca.
+Fleet refuses these commands before relay on any worker role, issue or dispatch marker or an Orca launch. Coders and reviewers can still read `landing status`.
 
-From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
-outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
-Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time.
-`GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
+Set `FLEET_OPERATOR_TOKEN` only in the operator's private shell, never in a shared profile. Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`.
+If operator authentication is unconfigured, give `fleet serve` or `fleet install` only the token's lowercase SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
+Without this digest tracking refuses operator writes. For a missing, shared or invalid token, check the private shell. Keep the usual API token and use an encrypted connection off host.
+
+From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"` outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
+Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time. `GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
 At the budget, Fleet raises a decision and keeps the hold. Run `fleet custody release <resource> --operator` to grant the next waiter.
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.

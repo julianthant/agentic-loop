@@ -2,6 +2,7 @@ import os
 import sys
 from pathlib import Path
 from threading import Event, Thread
+from time import time
 
 from fleet.config.machine import WSL_HOST, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError, check_landing_owners, load_project
@@ -84,6 +85,8 @@ def run(args):
     try:
         accounts.reservations(backfill_execution_host, local_host, LOCAL_EXECUTION_HOST)
         run_id = bind(local, handle, accounts)
+        accounts.record_check("loop_projects", {"checked_at": time(), "projects": [
+            [project.repository, str(project.database)] for project in projects]})
     except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
         log(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
         return 1
@@ -105,7 +108,6 @@ def run(args):
     stop = Event()
     try:
         record_loop_start(accounts, CODE_ROOT, started)
-        accounts.record_check("loop_projects", {"projects": [[project.repository, str(project.database)] for project in projects]})
     except (AccountsStoreError, ValueError) as error:
         print(f"fleet loop: could not record its commit: {error}", file=sys.stderr)
     Thread(target=watch_code, args=(CODE_ROOT, started, stop, log), daemon=True).start()

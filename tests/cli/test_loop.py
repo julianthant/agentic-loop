@@ -121,6 +121,8 @@ class LoopStartupTest(unittest.TestCase):
                 (root / "config.toml").write_text("[loop]\npaused = true\n", encoding="utf-8")
                 self.assertEqual(main(["loop", folder]), 0)
                 self.assertEqual(coordinator(AccountsStore(root / "accounts.sqlite3")), "pane-second")
+                recorded = accounts.check_state("loop_projects")["result"]
+                self.assertEqual(recorded["projects"], [["example-org/example-app", str(root / "project.sqlite3")]])
             self.assertEqual([argv[2] for argv in runner.calls if argv[1] == "orchestration"],
                              ["run-create", "run-use", "run-use"])
 

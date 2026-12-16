@@ -26,7 +26,8 @@ class LandingSwitchTest(ControlsCase):
         self.own(self.database)
 
     def own(self, *databases):
-        self.accounts.record_check("loop_projects", {"projects": [[REPO, str(path.resolve())] for path in databases]})
+        self.accounts.record_check("loop_projects", {
+            "checked_at": time(), "projects": [[REPO, str(path.resolve())] for path in databases]})
 
     def mode(self):
         with open_project(self.database) as store:

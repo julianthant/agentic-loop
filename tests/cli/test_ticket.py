@@ -9,7 +9,7 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.github.client import GitHub
 from fleet.loop.run.inputs import read_ticket, unknown_tier
-from tests.cli.test_ticket_publish import PublicationGh as FakeGh
+from tests.github.fake import FakeGh
 from tests.loop.run.support import row
 
 BODY = """# area / slice: one complete ticket
@@ -93,7 +93,55 @@ TIER_KIND_CASES = (
 )
 
 
-class TicketCommandTest(unittest.TestCase):
+class PublicationGh(FakeGh):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.labels = set()
+        self.parent_type = "Feature"
+        self.parent_state = "OPEN"
+        self.permission = "WRITE"
+        self.drift = {}
+        self.brief = None
+
+    def __call__(self, args, payload):
+        result = super().__call__(args, payload)
+        if args[1] != "graphql" and args[2] == "POST" and not result.returncode:
+            body = json.loads(payload)
+            if args[3].endswith("/issues"):
+                self.labels.update(body.get("labels", []))
+                self.resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": None,
+                                "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
+            elif args[3].endswith("/issues/41/labels"):
+                self.labels.update(body["labels"])
+        return result
+
+    def graphql(self, name, variables):
+        data = super().graphql(name, variables)
+        if name == "Resolve":
+            data["repository"] = {"viewerPermission": self.permission}
+            for key, value in data.items():
+                if key.startswith("r") and value.get("issue"):
+                    value["issue"].update(state=self.parent_state if value["issue"]["id"] == "I9" else "OPEN",
+                                          issueType={"name": self.parent_type})
+            if self.resumed:
+                title, body = self.brief.split("\n", 1)
+                row = {"state": "OPEN", "title": title[2:], "body": body.strip() + "\n",
+                       "issueType": {"name": self.role}, "milestone": {"number": 2, "state": "OPEN"},
+                       "authorAssociation": "OWNER", "labels": {"nodes": [{"name": n} for n in self.labels]}}
+                row.update(self.resumed)
+                for card in row["projectItems"]["nodes"]:
+                    card.update(isArchived=False, status=self.status and {"name": self.status})
+                data["target"]["issue"] = row | self.drift
+        elif name == "AddSubIssue":
+            self.resumed["parent"] = {"id": variables["parent"]}
+        elif name == "AddBlockedBy":
+            self.resumed["blockedBy"]["nodes"].append({"id": variables["blocker"]})
+        elif name in ("AddCard", "Cards"):
+            self.resumed["projectItems"]["nodes"] = [{"id": "CARD", "project": {"id": "BOARD"}}]
+        return data
+
+
+class TicketInvocation:
     def invoke(self, body, gh, *args):
         gh.brief = body
         gh.role = args[args.index("--type") + 1] if "--type" in args else "Task"
@@ -107,8 +155,10 @@ class TicketCommandTest(unittest.TestCase):
             code = main(["ticket", "--project", "project", "--body-file", str(path), *args])
         return code, out.getvalue(), err.getvalue()
 
+
+class TicketCommandTest(TicketInvocation, unittest.TestCase):
     def test_full_ticket_write_sequence(self):
-        gh = FakeGh()
+        gh = PublicationGh()
         code, out, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
@@ -131,13 +181,13 @@ class TicketCommandTest(unittest.TestCase):
         for body, message in ((BODY.replace("Milestone: First cut\n", ""), "missing 'Milestone:'"),
                               (BODY.replace("First cut", "Unknown cut"), "no open milestone"),
                               (BODY.replace("First cut", "Done cut"), "no open milestone")):
-            gh = FakeGh()
+            gh = PublicationGh()
             code, out, err = self.invoke(body, gh)
             self.assertEqual((code, out, gh.calls), (1, "", []))
             self.assertIn(message, err)
 
     def test_duplicated_label_line_is_refused_with_no_write(self):
-        gh = FakeGh()
+        gh = PublicationGh()
         code, _, err = self.invoke(BODY + "Tier: hard\n", gh)
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
@@ -148,7 +198,7 @@ class TicketCommandTest(unittest.TestCase):
             for old, new in edits:
                 body = body.replace(old, new)
             with self.subTest(edits=edits):
-                gh = FakeGh()
+                gh = PublicationGh()
                 code, _, err = self.invoke(body, gh)
                 if refusal is None:
                     self.assertEqual(code, 0, err)
@@ -162,59 +212,59 @@ class TicketCommandTest(unittest.TestCase):
 
     def test_other_labels_stay_case_sensitive(self):
         for owned in ("../outside", "src/**"):
-            gh = FakeGh()
+            gh = PublicationGh()
             code, out, err = self.invoke(BODY.replace("Owned paths: src/**", f"owned paths: {owned}"), gh)
             self.assertEqual((code, out, gh.calls), (1, "", []), owned)
             self.assertIn("missing 'Owned paths:' line", err)
 
     def test_prose_owned_paths_are_refused_with_no_write(self):
         for owned in ("the cleanup command and its tests", "`docs/a.md` (only the table)", "../outside"):
-            gh = FakeGh()
+            gh = PublicationGh()
             code, out, err = self.invoke(BODY.replace("Owned paths: src/**", f"Owned paths: {owned}"), gh)
             self.assertEqual((code, out, gh.calls), (1, "", []), owned)
             self.assertIn("'Owned paths:' must be comma-separated repository-relative pathspecs", err)
 
     def test_pathspec_and_none_owned_paths_are_accepted(self):
         for owned in ("none", "`src/a.ts`, tests/**/a*.test.ts, `docs/reference/`"):
-            code, _, err = self.invoke(BODY.replace("Owned paths: src/**", f"Owned paths: {owned}"), FakeGh())
+            code, _, err = self.invoke(BODY.replace("Owned paths: src/**", f"Owned paths: {owned}"), PublicationGh())
             self.assertEqual(code, 0, err)
 
     def test_branch_outside_task_ci_is_refused_with_no_write(self):
-        gh = FakeGh()
+        gh = PublicationGh()
         body = BODY.replace("`task/area/slice`", "`fix/area/slice`. PR into main.")
         code, out, err = self.invoke(body, gh)
         self.assertEqual((code, out, gh.calls), (1, "", []))
         self.assertIn("branch prefix 'fix/' is outside task CI coverage (task/**, feasibility/**)", err)
 
     def test_feasibility_branch_with_a_pr_target_is_accepted(self):
-        gh = FakeGh()
+        gh = PublicationGh()
         body = BODY.replace("`task/area/slice`", "`feasibility/area/slice`. PR into main.")
         code, _, err = self.invoke(body, gh)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("POST repos/team/project/issues", gh.names())
 
     def test_card_write_failure_reports_the_created_issue(self):
-        code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
+        code, _, err = self.invoke(BODY, PublicationGh(fail={"SetCardField"}))
         report = json.loads(err)
         self.assertEqual((code, report["number"], report["done"]),
                          (1, 41, ["issue", "label", "parent", "blocked by team/project#3", "blocked by other/plans#4",
                                   "card"]))
 
     def test_card_the_board_added_first_is_reused(self):
-        gh = FakeGh(fail={"AddCard"})
+        gh = PublicationGh(fail={"AddCard"})
         code, _, err = self.invoke(BODY, gh)
 
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(gh.names()[8:11], ["AddCard", "Cards", "CardField"])
 
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
-        gh = FakeGh(missing={4})
+        gh = PublicationGh(missing={4})
         code, _, err = self.invoke(BODY, gh)
         self.assertEqual((code, gh.names()), (1, ["Resolve"]))
         self.assertIn("issue other/plans#4 not found", err)
 
     def test_failure_partway_reports_the_issue_and_a_rerun_resumes(self):
-        gh = FakeGh(fail={"AddBlockedBy"})
+        gh = PublicationGh(fail={"AddBlockedBy"})
         code, out, err = self.invoke(BODY, gh)
         report = json.loads(err)
         self.assertEqual((code, out), (1, ""))
@@ -224,7 +274,7 @@ class TicketCommandTest(unittest.TestCase):
 
         resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
                    "projectItems": {"nodes": []}, "blockedBy": {"nodes": [{"id": "I3"}]}}
-        gh = FakeGh(resumed=resumed)
+        gh = PublicationGh(resumed=resumed)
         code, out, err = self.invoke(BODY, gh, "--issue", "41")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
@@ -237,7 +287,7 @@ class TicketCommandTest(unittest.TestCase):
     def test_a_resumed_link_failure_keeps_the_card_out_of_todo(self):
         resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
                    "projectItems": {"nodes": []}, "blockedBy": {"nodes": [{"id": "I3"}]}}
-        gh = FakeGh(fail={"AddBlockedBy"}, resumed=resumed)
+        gh = PublicationGh(fail={"AddBlockedBy"}, resumed=resumed)
         code, _, err = self.invoke(BODY, gh, "--issue", "41")
         report = json.loads(err)
         self.assertEqual((code, report["done"]), (1, ["label"]))
@@ -305,7 +355,7 @@ class TicketAuditTest(unittest.TestCase):
             self.assertIn("--audit takes only --project", err)
 
 
-class RacingLabels(FakeGh):
+class RacingLabels(PublicationGh):
     def __init__(self, before, after, **kwargs):
         super().__init__(**kwargs)
         self.labels, self.after = set(before), set(after)

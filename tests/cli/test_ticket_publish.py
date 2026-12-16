@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from tests.github.fake import FakeGh
+from tests.cli.test_ticket import BODY, PublicationGh, TicketInvocation
 
 FEATURE = """# Reports
 Summary:
@@ -14,59 +14,8 @@ Acceptance:
 BUG = "Observed: Empty file\nExpected: One row\nReproduction: Download report 7\n"
 
 
-class PublicationGh(FakeGh):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.labels = set()
-        self.parent_type = "Feature"
-        self.parent_state = "OPEN"
-        self.permission = "WRITE"
-        self.drift = {}
-        self.brief = None
-
-    def __call__(self, args, payload):
-        result = super().__call__(args, payload)
-        if args[1] != "graphql" and args[2] == "POST" and not result.returncode:
-            body = json.loads(payload)
-            if args[3].endswith("/issues"):
-                self.labels.update(body.get("labels", []))
-                self.resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": None,
-                                "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
-            elif args[3].endswith("/issues/41/labels"):
-                self.labels.update(body["labels"])
-        return result
-
-    def graphql(self, name, variables):
-        data = super().graphql(name, variables)
-        if name == "Resolve":
-            data["repository"] = {"viewerPermission": self.permission}
-            for key, value in data.items():
-                if key.startswith("r") and value.get("issue"):
-                    value["issue"].update(state=self.parent_state if value["issue"]["id"] == "I9" else "OPEN",
-                                          issueType={"name": self.parent_type})
-            if self.resumed:
-                title, body = self.brief.split("\n", 1)
-                row = {"state": "OPEN", "title": title[2:], "body": body.strip() + "\n",
-                       "issueType": {"name": self.role}, "milestone": {"number": 2, "state": "OPEN"},
-                       "authorAssociation": "OWNER", "labels": {"nodes": [{"name": n} for n in self.labels]}}
-                row.update(self.resumed)
-                for card in row["projectItems"]["nodes"]:
-                    card.update(isArchived=False, status=self.status and {"name": self.status})
-                data["target"]["issue"] = row | self.drift
-        elif name == "AddSubIssue":
-            self.resumed["parent"] = {"id": variables["parent"]}
-        elif name == "AddBlockedBy":
-            self.resumed["blockedBy"]["nodes"].append({"id": variables["blocker"]})
-        elif name in ("AddCard", "Cards"):
-            self.resumed["projectItems"]["nodes"] = [{"id": "CARD", "project": {"id": "BOARD"}}]
-        return data
-
-
-class ManualPublicationTest(unittest.TestCase):
-    def setUp(self):
-        from tests.cli.test_ticket import BODY, TicketCommandTest
-        self.body = BODY
-        self.invoke = TicketCommandTest.invoke.__get__(self)
+class ManualPublicationTest(TicketInvocation, unittest.TestCase):
+    body = BODY
 
     def test_feature_and_bug(self):
         for role, brief in (("Feature", FEATURE), ("Bug", self.body + BUG)):
@@ -131,3 +80,15 @@ class ManualPublicationTest(unittest.TestCase):
             code, _, err = self.invoke(self.body, gh, "--issue", "41")
             self.assertEqual(code, int(bool(drift)), (drift, err))
             self.assertTrue(set(gh.names()) <= {"Resolve", "GET repos/team/project/issues/41", "CardField"})
+
+    def test_status_change_on_last_card_read_is_preserved(self):
+        class Started(PublicationGh):
+            def graphql(self, name, variables):
+                if name == "CardField" and self.names().count(name) == 2:
+                    self.status = "In Progress"
+                return super().graphql(name, variables)
+
+        gh = Started()
+        code, _, err = self.invoke(self.body, gh)
+        self.assertEqual((code, gh.status), (1, "In Progress"), err)
+        self.assertNotIn("SetCardField", gh.names())

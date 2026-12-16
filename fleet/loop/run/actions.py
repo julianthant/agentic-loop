@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -11,7 +10,7 @@ from time import time
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, pick_seat, seat_blocker
 from fleet.accounts.usage import configured_usage, launch_evidence
 from fleet.config.machine import orca_account
-from fleet.github.checkout import git
+from fleet.github.checkout import GitTimeout, git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.board import IN_FLIGHT
@@ -29,6 +28,7 @@ from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
+from fleet.store.authors import COMMIT
 from fleet.store.events import by_hand
 
 SIGN_IN_COOLDOWN = 30 * 60
@@ -186,6 +186,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 record = record | {"created_worktree": workspace.created}
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
+        elif restart and prepare and not COMMIT.fullmatch(base or ""):
+            raise OrcaError("reserved replacement has no verified destination HEAD; cannot replay")
         fresh = prior is None
         prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
         check_launch(safe_to_retire=bool(record.get("prepare_base")))
@@ -245,7 +247,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 answers=(), fenced=lambda: True, round_state=None, frozen_dispatch=None, resumed=False,
+                 answers=(), fenced=None, round_state=None, frozen_dispatch=None, resumed=False,
                  before_reserve=None, publish_restart=None, tracking=None):
     from fleet.loop.run import dispatch, worktree_drift
     ensure = partial(worktree_drift.held_worktree, orca, accounts, project.repository, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
@@ -261,14 +263,33 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
             return describe(remote_worktree=worktree)
     else:
         brief = describe(remote_worktree=path if remote else None)
+
+    def prepare():
+        if action.kind != "restart":
+            return worktree_head(orca, workspace.path if workspace else path)
+        fenced()
+        try:
+            if orca.worktree_branch(path) != info.branch:
+                raise OrcaError(f"cannot verify destination HEAD on {info.branch} after stopping the coder")
+            head = worktree_head(orca, path)
+            if not COMMIT.fullmatch(head or ""):
+                raise OrcaError(f"cannot verify destination HEAD on {seat.host} for {info.branch}; retry restart")
+            return head
+        except (OSError, OrcaError, GitTimeout) as error:
+            if isinstance(error, OrcaError):
+                error.refused = True
+                raise
+            refusal = OrcaError(f"destination HEAD lookup failed: {error}")
+            refusal.refused = True
+            raise refusal from error
+
     launch = partial(
         launch_with_base, orca, accounts, machine, run=run, worktree=path, brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lambda: lease_environment(project.repository, info.issue, "coder", project.database,
                                                remote_worktree=(workspace.path if workspace else path) if remote else None,
                                                tracking_url=tracking_url),
-        prepare=(lambda: worktree_head(orca, workspace.path if workspace else path) if fenced() else None)
-        if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
+        prepare=prepare if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
         replacement_locked=frozen_dispatch is not None, frozen_dispatch=frozen_dispatch,
         before_reserve=before_reserve, publish_restart=publish_restart)
     refused = set()
@@ -348,11 +369,11 @@ def seat_full(error):
 
 def worktree_head(orca, path):
     if getattr(orca, "environment", None) in (None, "local"):
-        code, head = git(path, "rev-parse", "--verify", "HEAD")
+        code, head = git(path, "rev-parse", "--verify", "HEAD^{commit}")
     else:
-        code, head = orca.terminal_output(["git", "-C", str(path), "rev-parse", "--verify", "HEAD"], orca.timeout)
+        code, head = orca.terminal_output(["git", "-C", str(path), "rev-parse", "--verify", "HEAD^{commit}"], orca.timeout)
     head = (head or "").strip()
-    return head if code == 0 and re.fullmatch("[0-9a-f]{40}", head) else None
+    return head if code == 0 and COMMIT.fullmatch(head) else None
 
 
 def pr_mid_merge(repository, branch):

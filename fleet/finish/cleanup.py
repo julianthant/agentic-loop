@@ -1,6 +1,5 @@
 from fleet.finish import merged as merged_pull
 from fleet.finish.owned import cleanup_git
-from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
 
 
@@ -33,7 +32,7 @@ def worktree_leftovers(orca, repo, pulls, heads, branch=None, listing=None):
 
 def task_worktree(worktree, repo, base):
     name = (worktree.get("branch") or "").removeprefix("refs/heads/")
-    if (worktree.get("isMainWorktree") or not name or name == base or task_branch_problem(name)
+    if (worktree.get("isMainWorktree") or name == base or not name.startswith("task/")
             or (worktree.get("projectId") or "").casefold() != f"github:{repo}".casefold()):
         return None
     return name

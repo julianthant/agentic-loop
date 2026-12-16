@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 from functools import partial
@@ -15,6 +16,7 @@ from fleet.finish.cleanup import (
 )
 from fleet.finish.owned import clean_abandoned, clean_owned
 from fleet.github.client import GitHubError
+from fleet.github.tickets import branch_name
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
@@ -22,6 +24,7 @@ from fleet.orca.adapter import TERMINAL_GONE
 from fleet.store import StoreError, open_project
 
 WAIT_SECONDS, POLL_SECONDS = 3600, 10
+BRANCH_LINE = re.compile(r"^[ \t]*branch:[ \t]*(\S.*)$", re.MULTILINE | re.IGNORECASE)
 sleep, clock = time.sleep, time.monotonic
 
 
@@ -92,6 +95,9 @@ def removal_block(project, orca, issue, path, branch):
     ticket = decision_issue(track, project.repository, issue)
     if ticket.get("state") != "closed" or ticket.get("leases") != [] or leased(project, issue):
         return f"#{issue} is open or has a live lease"
+    declared = {branch_name(value) for value in BRANCH_LINE.findall(ticket.get("body") or "")}
+    if declared - {branch}:
+        return f"#{issue} names another branch"
     if reason := claimed(project, path, branch):
         return reason
     current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
@@ -115,7 +121,7 @@ def claimed(project, path, branch):
     with open_project(project.database) as store:
         for row in store.owned():
             if (row.kind == "worktree" and (row.identity == path or row.detail == branch)
-                    or row.kind == "local_branch" and row.identity == branch):
+                    or row.kind in ("local_branch", "remote_branch") and row.identity == branch):
                 return f"the project ledger records it for #{row.issue}"
     return None
 

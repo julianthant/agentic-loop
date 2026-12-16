@@ -26,7 +26,7 @@ Fleet still tries the other terminals and reports the refusal separately
 from an unreachable host.
 
 For a ticket closed without a merge, `fleet cleanup` counts commits outside the
-configured base branch and lists these heads as `unlanded` with the commit
+configured base branch on `origin` and lists these heads as `unlanded` with the commit
 count. They stay in place even with `--act`. When the ticket was closed as not
 planned, they also do not trigger a cleanup decision. Fleet can fetch a missing remote head by commit ID for the count
 without updating refs. A failed lookup, fetch or count still needs attention.

@@ -59,7 +59,7 @@ def unlanded(project, row, orcas, head):
         raise GitHubError("cannot verify branch head")
     remote = row.kind == "remote_branch"
     orca = None if remote else orcas[row.host]
-    args = ("rev-list", "--count", f"refs/heads/{project.base_branch}..{head}", "--")
+    args = ("rev-list", "--count", f"refs/remotes/origin/{project.base_branch}..{head}", "--")
     code, count = host_git(project, orca, row.host, *args)
     if code and remote:
         try:
@@ -69,7 +69,7 @@ def unlanded(project, row, orcas, head):
             raise GitHubError("checking the remote branch head timed out") from error
         code, count = host_git(project, orca, row.host, *args)
     if code or not count.strip().isdigit():
-        raise GitHubError(f"cannot count commits outside {project.base_branch}")
+        raise GitHubError(f"cannot count commits outside origin/{project.base_branch}")
     return int(count)
 
 
@@ -214,7 +214,11 @@ def delete_local(project, orca, row, branch, sha):
         return
     if not safe_ref(name, head, row.head, branch, sha):
         raise GitHubError("local branch no longer matches the owned or finished head")
-    code, output = host_git(project, orca, row.host, "branch", "-d", "--", name)
+    delete = ("branch", "-d", "--", name)
+    code, output = host_git(project, orca, row.host, *delete)
+    if code:
+        upstream = ("-c", f"branch.{name}.remote=origin", "-c", f"branch.{name}.merge=refs/heads/{project.base_branch}")
+        code, output = host_git(project, orca, row.host, *upstream, *delete)
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")
 

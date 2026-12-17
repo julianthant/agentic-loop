@@ -31,7 +31,7 @@ class TicketFeedTest(TestCase):
 
     def test_only_a_confirmed_closed_dependency_clears_a_wait(self):
         sources = FakePoller().snapshot(REPO)
-        row = issue(11, "[Auth] Add field", blocked_by=[link(4, "CLOSED")],
+        row = issue(11, "[Auth] Add field", leases=[], blocked_by=[link(4, "CLOSED")],
                     card={"status": {"name": "Blocked"}, "step": {"text": "Waiting for #4"}})
 
         def project(item, questions=None):
@@ -57,7 +57,7 @@ class TicketFeedTest(TestCase):
         sources = FakePoller().snapshot(REPO)
         closed = link(4, "CLOSED", "sample/tools")
         step = "Waiting on: issue:4 in tools; cutover requires approval"
-        row = issue(11, "[Auth] End session", blocked_by=[closed],
+        row = issue(11, "[Auth] End session", leases=[], blocked_by=[closed],
                     card={"status": {"name": "Waiting"}, "step": {"text": step}})
         projected = attention(row, REPO, Questions(), sources, lambda key: "open")
         self.assertEqual(projected["resolved_wait"], {"closed": "sample/tools#4", "remaining": "cutover requires approval"})

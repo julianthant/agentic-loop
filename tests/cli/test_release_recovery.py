@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 from unittest.mock import patch
 
 from fleet.loop.run.ownership import guarded_close
@@ -9,7 +9,7 @@ from tests.cli.controls_support import ControlsCase
 from tests.cli.test_release import ARGS, REQUEUED
 
 
-class ReleaseRecoveryTest(ControlsCase):
+class StaleRestartCase(ControlsCase):
     def setUp(self):
         super().setUp()
         self.allow_successor()
@@ -31,6 +31,11 @@ class ReleaseRecoveryTest(ControlsCase):
         self.assertEqual(self.hold[3:7], (self.session.dispatch, STALE_HANDLE, "mac", self.session.terminal))
         with self.assertRaisesRegex(OrcaError, "worker action awaits operator release"):
             guarded_close(self.orca, self.session.terminal, dispatch=self.session.dispatch, accounts=self.accounts)
+
+
+class ReleaseRecoveryTest(StaleRestartCase):
+    def setUp(self):
+        super().setUp()
         self.refused()
         with open_project(self.database) as store:
             receipt = store.release_operation(7)
@@ -106,3 +111,54 @@ class ReleaseRecoveryTest(ControlsCase):
         self.assertEqual(self.tracking.cards, [])
         self.assertEqual(self.accounts.reservations(seats.release_targets, self.database, 7), [self.hold])
         self.comment.assert_called_once()
+
+
+class ReleaseCaptureTest(StaleRestartCase):
+    def test_pre_upgrade_receipt_needs_recorded_exit_after_retarget_before_retry(self):
+        targets = [{"role": "coder", "session": asdict(self.session)}]
+        with open_project(self.database) as store:
+            store.begin_release(7, ARGS[-1], ARGS[3], targets, None, uncertain=[self.hold[:8]])
+            store.release_step_done(ARGS[-1], "comment")
+        self.accounts.reservations(seats.note_dispatch, self.hold[0], self.session.dispatch, host="mac",
+                                   terminal=self.session.terminal, pane="new", worktree="/new", execution_host="host-a")
+        self.orca.titles.pop(self.session.terminal)
+        self.listing["truncated"] = False
+        code, _, error = self.fleet(*ARGS)
+        self.assertNotEqual(code, 0)
+        self.assertIn("recorded exit", error)
+        self.assertIn("--request orchestrator-7", error)
+        self.assertFalse(self.accounts.reservations(seats.verified_exit, self.session.dispatch, "mac", self.session.terminal))
+        self.assertTrue(self.accounts.reservations(seats.uncertain, self.hold[0]))
+        self.assertEqual([row.session for row in self.leases()], [self.session])
+        self.assertEqual(self.tracking.cards, [])
+
+        self.accounts.reservations(seats.record_exit, self.session.dispatch, 1, host="mac", terminal=self.session.terminal)
+        for _ in range(2):
+            code, _, error = self.fleet(*ARGS)
+            self.assertEqual((code, error), (0, ""))
+        self.comment.assert_not_called()
+        self.assertEqual(self.tracking.cards, REQUEUED)
+        self.assertEqual(self.leases(), [])
+        self.assertFalse(self.accounts.reservations(seats.uncertain, self.hold[0]))
+
+    def assert_unmatched(self, expected):
+        code, _, error = self.fleet(*ARGS)
+        self.assertNotEqual(code, 0)
+        self.assertIn("stale reservation", error)
+        self.assertIn("--request orchestrator-7", error)
+        self.assertEqual(self.accounts.reservations(seats.release_targets, self.database, 7), [self.hold])
+        self.assertEqual([row.session for row in self.leases()], expected)
+        self.assertEqual(self.tracking.cards, [])
+        self.comment.assert_not_called()
+        self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
+
+    def test_orphan_stale_hold_survives_release_without_a_coder(self):
+        with open_project(self.database) as store:
+            store.delete_lease(7, "coder", session=self.session)
+        self.assert_unmatched([])
+
+    def test_stale_hold_cannot_authorize_release_of_a_different_coder(self):
+        successor = replace(self.session, dispatch="launch-other", terminal="other-terminal")
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", successor, previously=self.session)
+        self.assert_unmatched([successor])

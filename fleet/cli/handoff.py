@@ -6,7 +6,8 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import pick_seat
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, configured_usage
+from fleet.accounts.worker_limits import worker_id
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
@@ -21,7 +22,7 @@ from fleet.loop.run.followups import carries_authority, is_investigation
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.restart import clear_replacement_decisions, held_predecessor, report_replacement, seat_refused
-from fleet.loop.run.seating import seatable
+from fleet.loop.run.seating import fleet_leases, seatable
 from fleet.loop.run.worktree_drift import held_worktree
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
@@ -178,10 +179,10 @@ def transfer(c, info, number, role, dispatch, handoff):
 def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     check_accounts(c.accounts, c.machine)
     now = time()
-    with open_project(c.project.database) as store:
-        seats = [other for other in store.list_leases()
-                 if not departing or (other.issue, other.role) != (lease.issue, lease.role)]
-    free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
+    seats = fleet_leases(c.accounts, c.project.database, (lease.issue, lease.role) if departing else None)
+    moving = worker_id(lease) in c.machine.get("worker_handoffs", ())
+    free = [account for account in seatable(configured_usage(c.accounts, c.machine, now=now), c.machine)
+            if account.key.host == c.host and (not moving or account.key.account != lease.session.account)]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
                      limits=c.machine["limits"], author_models=excluded_models, split=c.machine.get("split"))

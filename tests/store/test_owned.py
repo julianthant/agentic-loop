@@ -25,6 +25,9 @@ class OwnedMigrationTest(unittest.TestCase):
             with old._connection as connection:
                 connection.execute("DROP TRIGGER owned_lease_terminal")
                 connection.execute("DROP TRIGGER owned_replacement_terminal")
+                for table in ("leases", "tickets", "owned"):
+                    connection.execute(f"DROP TRIGGER release_group_{table}")
+                connection.execute("DROP TABLE ticket_groups")
                 connection.execute("DROP TABLE owned")
                 connection.execute("ALTER TABLE tickets DROP COLUMN reviewed_sha")
                 connection.execute("ALTER TABLE tickets DROP COLUMN landing_base")

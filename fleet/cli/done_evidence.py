@@ -138,8 +138,10 @@ def ruling_map(progress):
 
 
 def mapping_problem(worktree, issue, sha, progress):
-    items = [("Acceptance", number, text) for number, text in enumerate(acceptance_items(issue.get("body")), 1)]
-    for number, row in enumerate(rulings(issue), 1):
+    members = issue.get("ticket_members", [issue])
+    acceptance = (text for member in members for text in acceptance_items(member.get("body")))
+    items = [("Acceptance", number, text) for number, text in enumerate(acceptance, 1)]
+    for number, row in enumerate((row for member in members for row in rulings(member)), 1):
         text = row["body"].lstrip().removeprefix("Ruling:").strip().partition("\n")[0]
         items.append(("Ruling", number, f"{row['html_url']}: {text}" if row.get("html_url") else text))
     entries = ruling_map(progress)

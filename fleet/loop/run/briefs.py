@@ -9,6 +9,16 @@ from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
 
+def ticket_lines(plan):
+    if not plan:
+        return []
+    numbers = ", ".join(f"#{number}" for number in plan["issues"])
+    return [f"One ticket and one PR under feature #{plan['feature']}. Read every issue and its rulings via Fleet tracking.",
+            f"Cover all acceptance items for {numbers}. Use only #{plan['issues'][0]} for lease commands and progress.",
+            "Number acceptance items and rulings consecutively in child order. Post evidence on its own issue.",
+            f"Use the assigned branch {plan['branch']} for the whole ticket."]
+
+
 def session_lines():
     return [
         "Run `fleet` commands directly. Fleet supplies the lease environment for this terminal.",
@@ -83,6 +93,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         "Follow this repository's coder controls in README.md, including when to request advice.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
         f"Work on branch {info.branch} in this worktree.",
+        *ticket_lines(info.plan),
         *session_lines(),
         *ruling_lines(progress, info.comments, orca=orca),
         f"Keep your progress in {progress}.",
@@ -103,10 +114,16 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
 
 
 def handback_lines(project, info, progress, round_head, same_head):
+    draft = f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
+    if plan := info.plan:
+        draft += ("Use Conventional Commits ending in the relevant child number. Examples\n"
+                  + "\n".join(plan["commits"]) + "\nStart the draft with this template and keep project requirements.\n"
+                  + f"Title: {plan['pr_title']}\n\n{plan['pr_body']}")
+    else:
+        draft += ("Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
+                  "and holds landing without it.")
     return (
-        f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
-        "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
-        "and holds landing without it.",
+        draft,
         ("The head is already pushed: do not commit or push. Record its full SHA in progress.md, then run "
          "fleet done --pushed <sha> with that same SHA.") if same_head else
         metadata_steps(project, info, progress.with_name("pr-body.md")) if round_head and round_head[1] == "metadata" else
@@ -121,12 +138,13 @@ def launch_prompt(agent, brief):
     return opening + brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."
 
 
-def reviewer_brief(repo, number, commit):
+def reviewer_brief(repo, number, commit, plan=None):
     return "\n".join([
         f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
+        *ticket_lines(plan),
         "Finish with one command, which records the verdict for the loop to publish and ends your work: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
     ])

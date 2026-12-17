@@ -2,6 +2,12 @@
 
 [INSTALL.md](../INSTALL.md) installs fleet on a new host, step by step, and is safe to run again.
 
+## Roadmap without workers
+
+Use `fleet install --roadmap-only` with the project roots, then load the printed launchd entry. For a foreground session use `fleet serve --roadmap-only` with the same roots. Both commands default to localhost. Tracking continues to read GitHub and Roadmap can save local settings and ticket selections. The server rejects project starts and operational writes. It starts no scheduler and sends no release alerts. Stop any existing loop separately before switching modes.
+
+To resume scheduling, reinstall with the same roots and connection settings, omit `--roadmap-only` and reload the entry. Check the global pause setting and each project's selections before starting work.
+
 ## What runs where
 
 - launchd on the main host keeps one service alive: `fleet serve`, from the entry that

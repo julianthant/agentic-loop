@@ -20,7 +20,7 @@ from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
 from fleet.loop.run.log import failure_message
 from fleet.loop.run.seating import fleet_leases, reserved_claim, seatable, unreserved_off_host_claim
 from fleet.orca import Orca
-from fleet.store import open_project
+from fleet.store import open_project, ticket_capacity
 from fleet.store.accounts import AccountsStore
 from fleet.store.events import by_hand
 
@@ -148,12 +148,16 @@ def start(c, number, route=None, host=None, force=False):
     if host is not None and host not in c.project.hosts:
         raise Refused(f"{host!r} is not one of the project's hosts: {', '.join(c.project.hosts)}")
     ticket, info = find_ticket(c, number)
+    if ticket.start_problem:
+        raise Refused(ticket.start_problem)
     if ticket.type not in TICKET_TYPES:
         raise Refused(f"#{number} {f'is a {ticket.type}' if ticket.type else 'has no issue type'}; "
                       "only a Task or Bug issue starts")
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
     actions.admit_start(c.project, number, force)
+    if ticket_capacity.full(c.project.database, number, c.machine.get("project_limits", {}).get(c.project.repository)):
+        raise Waiting("project ticket limit")
     if reason := unknown_tier(ticket.tier, c.machine["tiers"]):
         raise Waiting(reason)
     action = Action("start", number, "coder", 0, ticket.tier)

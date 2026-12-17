@@ -1,14 +1,31 @@
+import json
 import os
 from dataclasses import replace
 from time import time
 from unittest.mock import patch
 
+from fleet.accounts.worker_limits import worker_id
 from fleet.orca import OrcaError
 from fleet.store import custody, events, open_project
 from tests.cli.controls_support import ControlsCase, REPO
 
 
 class HandoffCustodyTest(ControlsCase):
+    def test_selected_worker_hands_off_to_a_different_account(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        (self.config / "worker-settings.json").write_text(json.dumps({
+            "accounts": {lease.session.account: {"enabled": False}}, "projects": {}, "handoffs": [worker_id(lease)],
+        }))
+        path = self.root.parent / "handoff.md"
+        path.write_text("Finish the change.")
+        code, _, error = self.fleet("handoff", "--file", str(path), "--issue", "7", "--role", "coder",
+                                    "--dispatch", lease.session.dispatch)
+        self.assertEqual(code, 0, error)
+        [successor] = self.leases()
+        self.assertNotEqual(lease.session.account, successor.session.account)
+        self.assertNotEqual(worker_id(lease), worker_id(successor))
+
     def line(self, resource):
         with open_project(self.database) as store:
             result = custody.listing(store, resource)

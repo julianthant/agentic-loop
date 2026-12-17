@@ -6,15 +6,16 @@ from threading import Lock
 from time import time
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import task_branch_problem
+from fleet.github.branches import numbered_branch, worker_branch_problem
 from fleet.loop.escalation import RED
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.blocked import close_blocked
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.rounds import latest_run
+from fleet.orca.custody import host_lock
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
-                         seats, valid_route, validate_lease_event, write_head_author)
+                         seats, ticket_capacity, valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
@@ -23,6 +24,7 @@ from fleet.tracking.poller.quota import BudgetReached
 
 from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata, tree_change_base
 from .state import APIError, stable_lease
+from .worker_settings import check_project_handoff
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
 OWNER_FIELDS = {"dispatch", "terminal"}
@@ -98,7 +100,7 @@ def lease_arguments(body):
                     raise APIError(400, "Expected pr-body.md text")
             else:
                 require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or task_branch_problem(body["branch"])
+        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or worker_branch_problem(body["branch"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -203,6 +205,9 @@ def write_lease(tracking, repo, number, body):
             return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
         tree_change = tree_change_base(tracking, repo, number, body)
+    project_handoff = body.get("blocked") == ticket_capacity.WAITING
+    if project_handoff and tracking.accounts is None:
+        raise APIError(503, "Worker reservations unavailable")
     blocked = action == "done" and body.get("blocked") and tracking.accounts is not None
     with replacement_lock(project.database, number, role) if blocked else nullcontext():
         with tracking.lease_locks[repo]:
@@ -218,8 +223,11 @@ def write_lease(tracking, repo, number, body):
                     return {"url": url}
                 try:
                     if blocked:
-                        with store._transaction(immediate=True):
+                        settings_lock = host_lock("worker-settings") if project_handoff else nullcontext()
+                        with settings_lock, store._transaction(immediate=True):
                             departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+                            if project_handoff:
+                                check_project_handoff(store, repo, departing)
                             result = apply_lease(store, repo, number, role, action, body, recheck, same_head, tree_change)
                             if departing:
                                 key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
@@ -260,7 +268,7 @@ def validate_round_head(tracking, repo, number, body):
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")
     ticket, info = read_ticket(row)
-    if not ticket.open or info.branch != body["branch"]:
+    if not ticket.open or info.branch != body["branch"] or (numbered_branch(info.branch) and not info.plan):
         raise APIError(409, "The branch does not match the open ticket")
     if sha := body.get("pushed"):
         try:

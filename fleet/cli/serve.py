@@ -35,6 +35,7 @@ def add_parser(verbs):
     parser.add_argument("--bind", default="127.0.0.1", help="IPv4 address to bind")
     parser.add_argument("--port", type=int, default=8790, help="HTTP port")
     parser.add_argument("--host-name", action="append", default=[], help="additional permitted HTTP hostname")
+    parser.add_argument("--roadmap-only", action="store_true", help="serve tracking and settings without running the scheduler")
     parser.set_defaults(run_serve=serve)
 
 
@@ -108,7 +109,7 @@ def run_watch(stop, *parts):
 
 
 def serve(args, *, clock=time):
-    launchd = started_by_launchd()
+    launchd = started_by_launchd() and not args.roadmap_only
     started = checkout_head(CODE_ROOT)
     directory = config_dir()
     accounts = AccountsStore(directory / "accounts.sqlite3")
@@ -133,7 +134,7 @@ def serve(args, *, clock=time):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         poller = Poller(configs, transport, hourly_limits=machine.get("hourly_limits"))
         tracking = CodeTracking(projects, poller, root=CODE_ROOT, started=started,
-                                card_writer=CardWriter(poller.card_field, transport.graphql),
+                                card_writer=None if args.roadmap_only else CardWriter(poller.card_field, transport.graphql),
                                 accounts_database=accounts.path, restart=restart)
         page = prepare_page(CODE_ROOT)
         api_token = os.environ.get("FLEET_API_TOKEN")
@@ -141,7 +142,7 @@ def serve(args, *, clock=time):
         if api_token and digest == sha256(api_token.encode()).hexdigest():
             digest = None
         with make_server((args.bind, args.port), tracking, token=api_token, operator_digest=digest,
-                         host_names=args.host_name, page=page) as server:
+                         host_names=args.host_name, page=page, roadmap_only=args.roadmap_only) as server:
             flight = InFlight()
             flight.watch(server)
             tracking.register_projects()
@@ -170,7 +171,8 @@ def serve(args, *, clock=time):
                     tracking.restart = wake_after_failures(Orca(timeout=30), accounts, tracking.restart)
 
             try:
-                supervisor_worker.start()
+                if not args.roadmap_only:
+                    supervisor_worker.start()
                 watchdog.start()
                 if restart and restart["outcome"] in PENDING:
                     tracking.restart = record_started(accounts, restart)

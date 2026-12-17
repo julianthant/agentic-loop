@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 from fleet.github.checkout import PINNED, _credentials, git
 from fleet.github.client import GitHub, GitHubError, gh
-from fleet.github.tickets import task_branch_problem
+from fleet.github.branches import worker_branch_problem
 from fleet.store.authors import COMMIT
 
 SAFE_GITHUB_REASONS = frozenset({
@@ -76,7 +76,7 @@ def conflicting(pull):
 
 class LandingGit:
     def __init__(self, orca, path, branch, base):
-        if task_branch_problem(branch) or branch == base:
+        if worker_branch_problem(branch) or branch == base:
             raise GitHubError("landing requires the ticket's configured task branch")
         self.orca, self.path, self.branch, self.base = orca, path, branch, base
         self.local = getattr(orca, "environment", None) in (None, "local")

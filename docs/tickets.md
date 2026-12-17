@@ -5,6 +5,43 @@ tickets. The project defaults to the current checkout. The command makes two tra
 list and the issue list, and changes nothing. Findings do not change the exit code, and nothing in
 publishing, admission or dispatch reads them. Exit 1 means the report could not be made.
 
+## Fleet ticket preview
+
+Open **Fleet tickets** in the Roadmap section. The preview groups open work by milestone and feature. Expand a branch to see suggested commit messages, a PR title and a description. Opening the preview makes no assignments or GitHub changes. When Fleet is running, the scheduler uses the plan for labelled groups and for native sub-issues without an explicit legacy branch.
+
+1. Put a feature in an open GitHub milestone. Give its issues short titles such as `[Auth] Add email verification`.
+2. Add each piece of work as a native sub-issue. A child can inherit the feature’s milestone. Give each child a project card and the Task or Bug type. A conflicting milestone or missing parent link needs correction.
+3. Leave a sub-issue unlabelled for one ticket and one PR. To combine siblings, give each the same GitHub label, such as `fleet:batch:email-verification`. Use a short kebab-case name after `fleet:batch:`. The same label on another feature, milestone or repository creates a separate group. Before work starts, removing a label returns the issue to its own ticket on the next tracking update.
+4. Use GitHub’s blocked-by relationship for dependencies. An open blocker on a feature or any member holds the whole ticket. A blocker between two members still counts. Split them if the first needs to merge before the second can start.
+
+### Naming
+
+For sub-issue #11, the preview suggests a branch like `feat/11-add-verified-at-column`. For #11, #12 and #13 under #10, the shared label above gives `feat/10-11-12-13-email-verification`. Branches list child numbers in ascending order. A group with one remaining open child uses the single-issue form.
+
+Commit messages use the child’s scope, title and number. PR titles use the feature for a group and the child for a single ticket. A Bug defaults to `fix` and other work defaults to `feat`. A single change-type label can specify `feat`, `fix`, `test`, `refactor` or `chore`. Each child gets its own closing line in the PR description. The feature stays open.
+
+### Reading the plan
+
+**Ready** means the proposed ticket has no known holds, active work or open dependencies in the current snapshot. Worker availability, existing admission checks and rollout approval still apply. **Check setup** identifies stale data, broken links, invalid labels or conflicting PR coverage. A shared PR alone never groups issues. GitHub labels determine membership.
+
+### Running a project
+
+A new project starts paused with no tickets selected. In **Fleet tickets**, choose **Activate** for a ticket, feature or milestone. A feature or milestone selects its current tickets. New children and changed groups need a fresh selection. **Hold** removes a selection. These controls save locally and leave GitHub unchanged.
+
+**Start** admits selected, ready tickets while the global loop is running. Higher priority goes first, from 9 down to 0. Ties favor the ticket with more downstream dependents, then the lower issue number. A queue position does not override dependencies, project limits or account capacity.
+
+**Pause** prevents new starts and lets current work finish. **Stop** asks available coders to save a handoff at a safe point. Open questions and reviews can delay a handoff. Saved work can resume when the project is running, the ticket is selected and capacity is available. Lowering worker or project limits separately prompts you to choose the affected sessions when you save.
+
+### Dispatch and review
+
+The lowest child number identifies the ticket. To start a group manually, activate it in a running project and start that number. Fleet reserves every member together, uses one project slot and keeps one branch, progress file and PR draft under the leader. Review covers every child. After dispatch the project database holds that assignment through restarts, handoffs and cleanup. Restore the original group in GitHub if a label, title or relationship changes during work. A sibling cannot start separately during the assignment.
+
+Use the same tier, kind and gate across a group. Keep read-only investigations separate. If a member declares owned paths, give every member an explicit writable scope. Fleet checks the combined paths. Number acceptance items and rulings consecutively in issue order and post the required evidence on each issue.
+
+Use the suggested scoped commit format and end each non-merge commit subject with its child number. Keep closing keywords out of commits. Write `pr-body.md` with a `Title: ` first line and the project’s required evidence. Fleet reuses the branch’s draft PR, applies the planned title and writes one closing line per child. A conflicting closing reference stops handoff. The usual CI, review and landing gates still apply.
+
+Unlabelled tickets with an explicit `task/` or `feasibility/` branch keep that branch and their existing handoff rules. Before enabling dispatch, check that the project’s workflow and PR checks accept the generated branches and titles. The fields below describe the existing ticket filing and audit commands.
+
 ## Canonical fields
 
 Write each label once, at the start of a line, with its value on that line. `Summary:` and `Acceptance:`

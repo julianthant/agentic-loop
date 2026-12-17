@@ -5,17 +5,20 @@ from threading import Lock, local
 from time import time
 
 from fleet.config.machine import WSL_HOST
+from fleet.execution import apply_selection
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.loop.mail import overdue_question
 from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.loop.run._dependency_wait import PROSE_REF, blockers
-from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
+from fleet.store import DecisionsStore, StoreError, coder_sessions, execution, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
+from fleet.store.ticket_groups import assignments
+from fleet.loop.run.ticket_groups import attach_plans
 from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
-from .attention import attention_sample, question_sample
+from .attention import attention_sample, question_sample, stale
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
@@ -113,6 +116,7 @@ class Tracking:
         pulls = sources["pulls"]["data"] or {}
         rounds = self.rounds(repo)
         with open_project(self.project(repo).database) as store:
+            pins = assignments(store)
             states = store.ticket_rounds(repo)
             leases, now = store.list_leases(), time()
             waiting, questions = question_sample(store, leases, self.decisions, now)
@@ -121,6 +125,8 @@ class Tracking:
         def build(number, row, details, leases, *, tracked=True):
             built = issue_row(self.cards, repo, number, row, details, leases, pulls, contract,
                               round_state=rounds.get(number), waiting=waiting.get(number), tracked=tracked)
+            if number in pins:
+                built["assignment"] = pins[number]
             return attention(built, questions[number])
 
         return build
@@ -259,11 +265,16 @@ class Tracking:
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
         build = self.issue_builder(repo, sources, whole=True)
-        return sample | {"data": [
-            build(number, row, details.get(number, {}), leases.get(number, []))
+        issues = {
+            number: build(number, row, details.get(number, {}), leases.get(number, []))
             | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
-        ]}
+        }
+        outdated = any(stale(sources[key]) for key in ("issues", "issue_details", "pulls"))
+        attach_plans(repo, issues, stale=outdated)
+        with open_project(self.project(repo).database) as store:
+            apply_selection(issues.values(), execution.snapshot(store))
+        return sample | {"data": list(issues.values()), "execution_fresh": not outdated}
 
     def test_slots(self):
         return {"capacity": 0, "holders": []}

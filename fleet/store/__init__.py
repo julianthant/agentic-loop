@@ -26,6 +26,7 @@ from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
+from .execution import create_execution
 from .landing import SLOT_SCHEMA
 from .outcomes import create_outcomes
 from .owned import OWNED_SCHEMA, backfill_owned
@@ -33,6 +34,7 @@ from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA, migrate_releases
 from .seats import LEASE_SEAT_SCHEMA, UNLEASED_DISPLACED, displaced, prior_matches
 from .submissions import PUBLICATION_SCHEMA, guard_submissions
+from .ticket_groups import create_groups
 from .tickets import migrate_tickets
 
 from .activity import MAX_COMPLETIONS, lease_activity as lease_activity, lease_occupied as lease_occupied
@@ -300,6 +302,8 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 create_authors(connection)
                 migrate_tickets(connection)
+                create_groups(connection)
+                create_execution(connection)
                 for statement in SLOT_SCHEMA:
                     connection.execute(statement)
                 if "held_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(landing_slot)")}:

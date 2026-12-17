@@ -19,6 +19,7 @@ def add_parser(verbs):
     install.add_argument("--bind", help="IPv4 address for fleet serve to bind")
     install.add_argument("--port", type=int, help="HTTP port for fleet serve")
     install.add_argument("--host-name", action="append", default=[], help="additional permitted HTTP hostname")
+    install.add_argument("--roadmap-only", action="store_true", help="serve Roadmap without starting the scheduler")
     install.add_argument("--worker-hooks", action="store_true", help="install managed lifecycle hooks on this host")
     install.set_defaults(run_install=run_install)
     uninstall = verbs.add_parser("uninstall", help="remove the launchd entry for fleet serve")
@@ -45,7 +46,7 @@ def entry(plist_label, home):
 
 def run_install(args, *, environ=os.environ, home=None, uid=None):
     if getattr(args, "worker_hooks", False):
-        if args.roots or args.bind or args.port or args.host_name:
+        if args.roots or args.bind or args.port or args.host_name or args.roadmap_only:
             print("fleet install: use --worker-hooks separately from launchd options", file=sys.stderr)
             return 1
         return worker_hooks(remove=False)
@@ -57,6 +58,8 @@ def run_install(args, *, environ=os.environ, home=None, uid=None):
         for root in roots:
             load_project(root)
         serve_arguments = [str(root) for root in roots]
+        if args.roadmap_only:
+            serve_arguments.append("--roadmap-only")
         for flag, value in (("--bind", args.bind), ("--port", args.port)):
             if value is not None:
                 serve_arguments += [flag, str(value)]

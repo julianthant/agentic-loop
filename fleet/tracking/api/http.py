@@ -19,11 +19,11 @@ from fleet.tracking.poller.deadline import Deadline, DeadlineReached
 from fleet.tracking.poller.quota import CARD_ORIGIN, BudgetReached, PollUnavailable
 
 from .checks import check_result
-from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
-                        cursor)
+from .ci_errors import ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha, cursor
 from .ci_skips import write_ci_skip
 from .custody import read_custody, write_custody
 from .events import Observer
+from .execution import execution_settings
 from .holds import card_arguments, write_field
 from .leases import write_lease
 from .outcomes import read_outcomes
@@ -31,6 +31,7 @@ from .page import page_token_for, serve_static
 from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
+from .worker_settings import worker_settings
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "workflow", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
@@ -42,7 +43,6 @@ GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slo
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 HANDLERS = 8
 QUEUE_SECONDS = 10
-
 
 def parse_target(target):
     try:
@@ -59,8 +59,7 @@ def parse_target(target):
     allowed = QUERIES.get(route, {"repo", "number"})
     if query.keys() - allowed or any(len(values) != 1 for values in query.values()):
         raise APIError(400, "Invalid repo or number parameter")
-    params = {key: values[0] for key, values in query.items()}
-    return route, params.pop("repo", None), params
+    return route, query.pop("repo", [None])[0], {key: values[0] for key, values in query.items()}
 
 
 def issue_number(raw, label="Issue number"):
@@ -71,7 +70,7 @@ def issue_number(raw, label="Issue number"):
     return int(raw)
 
 
-def make_server(address, tracking, *, token=None, operator_digest=None, host_names=(), page=None):
+def make_server(address, tracking, *, token=None, operator_digest=None, host_names=(), page=None, roadmap_only=False):
     host, _ = address
     ip = ip_address(host)
     if ip.version != 4:
@@ -191,6 +190,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             return body
 
         def write(self, route, repo, params):
+            if roadmap_only:
+                raise APIError(403, "Only settings can change in Roadmap-only mode")
             raw_number = params.get("number")
             if route in CHECK_WRITES:
                 if repo is not None or raw_number is not None:
@@ -265,6 +266,10 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                         raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
                 try:
+                    if route == "execution":
+                        return execution_settings(self, tracking, repo, params, bool(operator_digest), roadmap_only)
+                    if route == "worker-settings":
+                        return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
                     handler(route, repo, params)
                 finally:
                     slots.release()

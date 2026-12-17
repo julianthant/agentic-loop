@@ -5,6 +5,7 @@ import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
 import { ActiveTable, Milestones, RoadmapGrid } from './components/board.tsx'
 import { StaleSince } from './components/details.tsx'
+import { TicketPlan } from './components/ticket-plan.tsx'
 import { Toast } from './components/toast.tsx'
 import { Region, card, cn } from './components/ui.tsx'
 import { activeView } from './lib/active.ts'
@@ -15,6 +16,8 @@ import { useFeed } from './lib/use-data.ts'
 import { clock, custodyLines, staleSources, withSignals } from './lib/panels.ts'
 import { updateNotice } from './lib/updates.ts'
 import { CiPanel, LoopButton, UpdateStatus } from './panels.tsx'
+import { WorkerSettings } from './worker-settings.tsx'
+import { ExecutionControls } from './components/execution.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
@@ -71,6 +74,7 @@ export default function App() {
             {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
+            <WorkerSettings issues={store.issues} needed={loopResult?.handoffs_needed ?? 0} />
           </div>
         </div>
         {m && view && <StatusStrip key={repo} m={m} view={view} />}
@@ -86,7 +90,7 @@ export default function App() {
               <a key={jump.href} href={jump.href} className="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground">{jump.label}</a>
             ))}
           </nav>
-          <div key={repo} className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
+          <ExecutionControls key={repo} repo={repo}><div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
             <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
               {(custodyShown || needsShown) && (
                 <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
@@ -98,14 +102,14 @@ export default function App() {
             </Region>
             {m && view && (
               <>
-                <Region id="h-road" title="Roadmap" meta="Select a ticket for what it is about or a Feature for its dependencies">
+                <Region id="h-road" title="Roadmap" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
                   <div className={card}><RoadmapGrid m={m} /></div>
                 </Region>
                 <Region id="h-ms" title="Milestones" meta="Closed of total tickets and open work by state"><Milestones m={m} /></Region>
               </>
             )}
             <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
-          </div>
+          </div></ExecutionControls>
         </>
       )}
       <Toast toast={toast} onDismiss={dismissToast} />

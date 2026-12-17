@@ -3,9 +3,11 @@ import json
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.metadata import parse_body
 from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
 from fleet.store import LeaseNotFound, open_project
+from fleet.store.ticket_groups import assignments
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
@@ -33,7 +35,11 @@ def prepare_metadata(store, repo, number, body, owner, lock):
         failure = json.loads(current.failure or "{}")
         if not failure.get("metadata") or failure["head"] != current.head_sha:
             raise APIError(409, "Expected a failed metadata check on this head.")
-    desired = parse_body(number, body["prepare_metadata"])
+        plan = assignments(store).get(number)
+    try:
+        desired = parse_body(number, body["prepare_metadata"], plan)
+    except TrackingError as error:
+        raise APIError(409, str(error)) from error
     if not desired or desired == (failure["failed_title"], failure["failed_body"]):
         raise APIError(409, "Correct pr-body.md before preparing metadata.")
     pulls = LandingPulls(repo, current.branch, failure["base"])

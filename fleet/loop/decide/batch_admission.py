@@ -1,17 +1,19 @@
-from fleet.github.tickets import task_branch_problem
+from fleet.github.branches import worker_branch_problem
 from fleet.loop.decide import held_or_nonwork
 from fleet.store.authors import COMMIT
 
 
 def ready(states):
     return sorted((state for state in states if state.state in ("push", "landing") and not state.blocked
-                   and COMMIT.fullmatch(state.head_sha or "") and not task_branch_problem(state.branch)),
+                   and COMMIT.fullmatch(state.head_sha or "") and not worker_branch_problem(state.branch)),
                   key=lambda state: (state.updated_at, state.issue))
 
 
 def eligible_ticket(state, row, ticket, info):
     lines = row["body"].splitlines()
     for label in ("Branch", "Gate", "Kind", "Owned paths"):
+        if label == "Branch" and info.plan:
+            continue
         fields = [line.partition(":")[2].strip() for line in lines if line.lower().startswith(label.lower() + ":")]
         if len(fields) != 1 or not fields[0].strip("` "):
             return False

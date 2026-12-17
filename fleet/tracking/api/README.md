@@ -29,6 +29,11 @@ clients. If clients use an alternate hostname, pass `--host-name` to allow it.
 
 Use the configured `owner/repository` string as the `repo` query parameter.
 
+The issue list and its live updates include the [proposed Fleet ticket](../../../docs/tickets.md#fleet-ticket-preview) once per group.
+The lowest numbered open member carries `fleet_ticket`. Its `issues` array lists the members, and `feature`, `milestone` and
+`batch_label` identify the grouping. The proposal includes status, blockers, reasons, linked PRs, branch, commits and PR text.
+Single-issue lookups omit the plan because they do not have the complete set of siblings.
+
 | GET route | Response |
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |

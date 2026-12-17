@@ -7,6 +7,7 @@ from time import time
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
 from fleet.loop.run.custody import note_worker_refusal, quiet_hosts
+from fleet.loop.run.execution import resume_allowed
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -14,7 +15,7 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
-from fleet.store import Lease, LeaseSession, open_project
+from fleet.store import Lease, LeaseSession, StoreError, execution, open_project, ticket_capacity, ticket_groups
 
 
 @dataclass
@@ -25,10 +26,24 @@ class NewWorktree:
     host: str
     path: str | None = None
     created: str | None = None
+    plan: dict | None = None
 
     def resolve(self):
         if self.path is None:
-            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+            with open_project(self.database) as store:
+                try:
+                    if self.plan:
+                        ticket_groups.reserve(store, self.plan)
+                    elif self.issue in ticket_groups.assignments(store):
+                        raise StoreError("Issue already belongs to a planned ticket")
+                except StoreError as error:
+                    raise OrcaError(str(error)) from error
+                try:
+                    self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+                except (OrcaError, OSError, StoreError):
+                    if self.plan and self.created is None:
+                        ticket_groups.cancel_unused(store, self.issue)
+                    raise
         return self.path
 
     def record_created(self, path):
@@ -128,9 +143,15 @@ def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire,
         raise
 
 
-def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None, project_rounds=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
+    if starting or action.kind == "restart":
+        with open_project(project.database) as store:
+            if execution.stopped(store):
+                return "waiting: project stopped"
+            if ticket_capacity.deferred(round_state) and not resume_allowed(store, action.issue):
+                return "waiting: project execution paused or ticket on hold"
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
         return f"waiting: {reason}"
     down = loop._down()
@@ -142,6 +163,11 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return "skipped: host down" if action.kind == "prompt" else "waiting: host down"
     if (state := loop.jobs.state(key)) != "idle":
         return state
+    limit = loop.machine.get("project_limits", {}).get(project.repository)
+    if limit is not None and (action.kind == "start" or ticket_capacity.deferred(round_state)):
+        active = ticket_capacity.active(project_rounds or {}, (s for s in seats if s.repository == project.repository))
+        if action.issue not in active and len(active) >= limit:
+            return "waiting: project ticket limit"
     if action.kind == "release":
         restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
         if loop.jobs.state(restart_key) == "running":

@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -7,6 +8,8 @@ from fleet.github.checkout import git
 from fleet.github.scope import path_problem
 from fleet.github.tickets import owned_pathspecs
 from fleet.loop.run.followups import follow_up, linked_pulls
+from fleet.loop.run.metadata import CLOSING, parse_body
+from fleet.loop.run.ticket_groups import check_members
 
 
 def net_change_problem(project, worktree, sha):
@@ -24,6 +27,21 @@ def fetch_base(worktree, base):
         raise OSError(f"could not fetch origin/{base}: {output}")
 
 
+def commit_problem(worktree, base, head, plan):
+    code, log = git(worktree, "log", "--no-merges", "--format=%B%x00", f"origin/{base}..{head}")
+    if code:
+        raise OSError("could not read ticket commit messages")
+    allowed = {str(number) for number in plan["issues"]}
+    for message in log.split("\0"):
+        if not message.strip():
+            continue
+        subject = message.strip().splitlines()[0]
+        match = re.fullmatch(r"(?:feat|fix|refactor|test|chore)\([a-z0-9-]+\)!?: .+ \(#([0-9]+)\)", subject)
+        if not match or match[1] not in allowed or CLOSING.search(message):
+            return "Use scoped Conventional Commits ending in a child issue number. Leave closing keywords to the PR."
+    return None
+
+
 def scope_problem(project, ticket, worktree, args, issue):
     config = load_project(Path(project))
     tickets = config.get("tickets", {})
@@ -32,6 +50,12 @@ def scope_problem(project, ticket, worktree, args, issue):
     if decision is not None:
         return follow_up_problem(decision, tickets, config["base_branch"], ticket, worktree, args.pushed, issue)
     owned = owned_pathspecs(issue.get("body"))
+    if plan := issue.get("assignment"):
+        owned = check_members(issue["ticket_members"])
+        if not parse_body(args.issue, pr_body(ticket), plan):
+            return "Write pr-body.md with a Title: first line before handoff"
+        if problem := commit_problem(worktree, config["base_branch"], args.pushed, plan):
+            return problem
     listed = tickets.get("name_in_pr_body", [])
     if owned is None:
         print("fleet done: the ticket's Owned paths line is not a pathspec list, so paths outside it were not checked",

@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from .database import connect
 from .seat_schema import HOSTLESS_LAUNCH as HOSTLESS_LAUNCH, LEASE_SEAT_SCHEMA as LEASE_SEAT_SCHEMA
+from .ticket_capacity import full as tickets_full
 
 BLOCKED_CLOSE = "blocked worker close unconfirmed"
 CLOSE_REFUSED = "blocked worker close refused"
@@ -54,7 +55,7 @@ def expire_start(connection, key, now):
         connection.execute("DELETE FROM fleet_checks WHERE kind = ?", (key,))
 
 
-def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None, incumbent=None):
+def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None, incumbent=None, ticket_limit=None):
     create(connection)
     databases = served(connection)
     if not databases:
@@ -67,12 +68,15 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
     gone = exits(connection)
     live, matched = occupancy(databases, {(slot, dispatch) for _, _, _, _, slot, dispatch in pending if slot and dispatch},
                               gone)
-    held = []
+    held, slots = [], []
     for issued, agent, account, effective, target, dispatch in pending:
         if (target, dispatch) in matched or dispatch in gone:
             settle(connection, issued, now)
         else:
             held.append((agent, account, effective))
+            slots.append(target)
+    if slot and tickets_full(slot[0], slot[1], ticket_limit, slots):
+        return "project ticket limit"
     reason = "account has no usage reading" if usage is None else decide(usage, live + held)
     if not reason:
         connection.execute("""DELETE FROM seat_reservations WHERE request = ? AND settled_at IS NOT NULL
@@ -199,9 +203,7 @@ def dispatched(connection, request, dispatch):
 
 
 def settle(connection, request, now):
-    connection.execute(
-        "UPDATE seat_reservations SET settled_at = ? WHERE request = ? AND settled_at IS NULL", (now, request),
-    )
+    connection.execute("UPDATE seat_reservations SET settled_at = ? WHERE request = ? AND settled_at IS NULL", (now, request))
 
 
 def serve(connection, databases):

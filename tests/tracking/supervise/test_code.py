@@ -260,7 +260,7 @@ class FailedRestartTest(CodeCase):
         exit_when_stale(self.root, self.started, InFlight(), stop, launchd=True, accounts=self.accounts)()
         stop.assert_not_called()
 
-        args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[])
+        args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[], roadmap_only=False)
         servers = Queue()
 
         def capture(*args, **kwargs):

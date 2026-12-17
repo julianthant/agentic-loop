@@ -8,7 +8,7 @@ from pathlib import Path
 from fleet.finish import merged
 from fleet.github.checkout import PINNED, GitTimeout, _credentials, ensure_commit, git
 from fleet.github.client import GitHubError
-from fleet.github.tickets import task_branch_problem
+from fleet.github.branches import worker_branch_problem
 from fleet.orca import OrcaError
 from fleet.orca.advisor import ADVISOR_MARKER, remove_checkout
 from fleet.store import StoreError, open_project
@@ -38,7 +38,7 @@ def clean_owned(project, issue, pull, orcas, down, *, act, reasons=None):
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
     if (not merged(pull) or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()
-            or not branch or not sha or not COMMIT.fullmatch(sha) or task_branch_problem(branch)
+            or not branch or not sha or not COMMIT.fullmatch(sha) or worker_branch_problem(branch)
             or branch == project.base_branch
             or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
         if reasons is not None:
@@ -376,7 +376,7 @@ def local_head(project, orca, row):
 
 def delete_local(project, orca, row, branch, sha, confirm, strict=False):
     name = row.identity
-    if task_branch_problem(name) or name == project.base_branch:
+    if worker_branch_problem(name) or name == project.base_branch:
         raise GitHubError("the owned local branch is outside task refs")
 
     head = local_head(project, orca, row)

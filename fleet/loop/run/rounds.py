@@ -6,7 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import actions, gates, landing, landing_cycle, landing_tracking, parking, settlement
+from fleet.loop.run import actions, execution, gates, landing, landing_cycle, landing_tracking, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -16,14 +16,12 @@ from fleet.loop.run.dependency_resume import (RESUME, RESUME_HOLD, fresh_blocker
                                              ticket_refusal)
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
-from fleet.store import lease_occupied, open_project
+from fleet.store import lease_occupied, open_project, ticket_capacity
 from fleet.store.ci_skips import ci_skip
 from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
-
-ROUND_LIMIT = 3
-FIX_LIMIT = 3
+ROUND_LIMIT = FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
@@ -53,6 +51,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                               "condition": "landing-round", "reason": "landing waits for the ticket's lease to end"})
             continue
         if held:
+            continue
+        if ticket_capacity.deferred(state):
+            if issue not in leased and not ticket.open_blockers:
+                planned.append(Action(RESUME, issue, "coder", 0, state.tier))
             continue
         reason, condition = state.blocked, "ci-round"
         if refs := blockers(state):
@@ -300,16 +302,19 @@ def request_key(state, replacing=None):
         return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
-
 def start(loop, project, seat, action, state, parked=None):
     resume = action.kind == RESUME
     held = partial(hold_resume, loop, state) if resume else lambda reason: None
     repo, issue = state.key
-    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume else None
+    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume and not ticket_capacity.deferred(state) else None
     ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
+    if current_info.plan:
+        landing_tracking.verify_group(loop.tracking, repo, row, current_info.plan)
     if reason := ticket_refusal(ticket, current_info, state, evidence):
         return held(reason)
     with open_project(project.database) as store:
+        if resume and ticket_capacity.deferred(state) and not execution.resume_allowed(store, state.issue):
+            return held("the ticket is not selected for execution")
         if not store.match_unleased_round(state):
             return held("the round changed or gained a lease before the resume")
         if not current_head(store, state):
@@ -348,7 +353,7 @@ def start(loop, project, seat, action, state, parked=None):
         return seat
     session, base = actions.start_worker(
         loop.orcas[seat.host], loop.accounts, project, current_info, seat, action, request, run=loop.run_id,
-        machine=loop.machine, round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
+        machine=loop.machine, round_state=state, before_reserve=partial(execution.check_round, loop, seat.host, project, state),
         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
@@ -361,7 +366,6 @@ def start(loop, project, seat, action, state, parked=None):
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
-
 
 def current_head(store, state):
     if state.state == "coding" and state.blocked and state.head_sha is None:

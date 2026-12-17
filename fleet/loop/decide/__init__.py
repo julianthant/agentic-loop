@@ -26,6 +26,8 @@ class Ticket:
     agent_state: str | None = None
     type: str | None = None
     blocker_refs: tuple = ()
+    start_problem: str | None = None
+    queue_rank: int | None = None
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,8 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
                 if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting, answered, generating_cap,
                                                    linked))]
     taken = live | {lease.issue for lease in coders}
-    for issue, ticket in sorted(open_tickets.items()):
+    for ticket in sorted(open_tickets.values(), key=lambda t: (t.queue_rank is None, t.queue_rank, t.issue)):
+        issue = ticket.issue
         if _ready(ticket, taken, busy_files):
             actions.append(Action("start", issue, "coder", 0, ticket.tier))
             busy_files |= ticket.ceiling_files
@@ -70,7 +73,7 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
 
 def _ready(ticket, taken, busy_files):
     return (
-        ticket.card == "Todo"
+        ticket.card == "Todo" and not ticket.start_problem
         and not held_or_nonwork(ticket)
         and ticket.milestone is not None
         and not ticket.open_blockers

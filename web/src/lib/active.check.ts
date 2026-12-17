@@ -85,6 +85,16 @@ assert.equal(waitingReason(attention('answered')), 'Answered')
 assert.equal(waitingReason({ ...asks, ...attention('orchestrator') }), 'Worker question')
 assert.equal(activeView([R(45, 'Blocked', attention('waiting', { blockers: [{ repository: 'x/y', number: 4 }] }))], REPO).counts.Blocked[0].reason, 'Blocked by x/y#4',
   'a recorded dependency names the blocker without a GitHub link')
+
+const deferred = R(46, 'Held', { labels: label('later'), ...attention('none'),
+  card: { status: { name: 'Held' }, stage: { name: 'Needs you' }, step: { text: 'Waiting on: operator (deferred sign-off)' } } })
+const heldView = (row: Row) => {
+  const { counts, needsYou } = activeView([row], REPO)
+  return [counts.Held.map((e) => [e.row.number, e.reason]), needsYou.map((e) => e.reason)]
+}
+assert.deepEqual(heldView(deferred), [[[46, 'Labelled later']], []], 'a deferred ticket counts as Held with its reason and asks nothing')
+assert.deepEqual(heldView({ ...deferred, ...decides({ id: 'm5', text: 'Keep A or B?' }) }), [[[46, 'Labelled later']], ['Keep A or B?']],
+  'a real question on the same Held ticket still needs action')
 for (const hold of ['held', 'later']) {
   const waits = activeView([R(46, 'Todo', { labels: label(hold) })], REPO)
   assert.deepEqual([waits.counts.Todo.length, waits.counts.Held.map((e) => e.reason)], [0, [`Labelled ${hold}`]], `a Todo ticket labelled ${hold} is held`)

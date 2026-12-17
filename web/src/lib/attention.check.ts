@@ -148,4 +148,9 @@ assert.deepEqual(frames.map((frame) => {
   const m = build([R(1, { ...operatorStep, ...frame })], [], REPO)
   return [m.you, activeView([...m.by.values()], REPO).needsYou.length]
 }), [[1, 1], [0, 0], [0, 0], [1, 1], [1, 1]], 'the roadmap count and Needs action agree after every refresh')
+
+const deferred = R(1, { ...operatorStep, labels: [{ name: 'held' }], card: { ...operatorStep.card, status: { name: 'Held' } }, ...attention('none') })
+const roadmapOf = (row: Row) => { const m = build([row], [], REPO); return [kindOf(m.by.get(1)!), m.you, headlineOf(m.by.get(1)!).label] }
+assert.deepEqual(roadmapOf(deferred), ['held', 0, 'Held'], 'a deferred ticket reads as Held on the roadmap')
+assert.deepEqual(roadmapOf({ ...deferred, ...decides('Use A?') }), ['you', 1, 'Needs you'], 'a question on a Held ticket still reads as Needs you')
 console.log('attention ok')

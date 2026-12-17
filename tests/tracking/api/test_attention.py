@@ -331,3 +331,63 @@ class AttentionTest(TestCase):
         with patch.object(self.store, "_clock", return_value=177):
             self.store.note_step(7, "coder", "worker", "pane", "Waiting on: operator")
         self.assertEqual(self.attention(), {"state": "answered", "decisions": [], "blockers": [], "delivery": None})
+
+    def defer(self, label="held", *, hold=True):
+        self.poller.cached_comments = lambda repository, number: []
+        self.row["labels"] = [{"name": label}]
+        self.card.update(status={"name": "Held"}, step={"text": "Waiting on: operator (deferred sign-off)"})
+        self.store.delete_lease(7, "coder")
+        if hold:
+            self.store.settle_hold(7, self.store.begin_operator_hold(7), True)
+
+    def test_a_parked_held_ticket_asks_nothing_until_the_hold_label_or_status_goes(self):
+        quiet = {"state": "none", "decisions": [], "blockers": [], "delivery": None}
+        hold = [{"id": "hold:2", "text": "Waiting on: operator (deferred sign-off)"}]
+        for label in ("held", "later"):
+            self.defer(label)
+            self.assertEqual(self.attention(), quiet)
+        self.card["stage"] = None
+        self.assertEqual(self.attention(), quiet)
+        self.row["labels"] = []
+        self.assertEqual(self.attention()["decisions"], hold)
+        self.row["labels"] = [{"name": "held"}]
+        self.card["status"]["name"] = "Waiting"
+        self.assertEqual(self.attention()["decisions"], hold)
+        self.card["status"]["name"] = "Held"
+        self.assertEqual(self.attention(), quiet)
+        self.assertEqual(self.store.hold(7)["kind"], "operator")
+
+    def test_a_parked_held_ticket_keeps_its_blockers_and_source_warnings(self):
+        self.defer()
+        self.block()
+        self.assertEqual(self.attention(), {"state": "waiting", "decisions": [], "blockers": [REF], "delivery": None})
+        self.sources["issues"].update(stale=True, restored=True)
+        self.assertEqual(self.attention(), {"state": "stale", "decisions": [], "blockers": [], "delivery": None})
+
+    def test_a_held_ticket_still_shows_a_linked_question(self):
+        self.defer()
+        self.store.open_lease(7, "coder", repository=REPO, stage="Coding", session=self.session)
+        self.ask("first", link=True)
+        self.assertEqual(self.attention()["decisions"], [{"id": "first", "text": "first?"}])
+
+    def test_a_held_ticket_with_a_worker_round_approval_or_unsettled_hold_still_needs_the_operator(self):
+        self.defer()
+        self.card["step"]["text"] = "waiting: operator approval"
+        self.assertIn("gate:waiting: operator approval", [item["id"] for item in self.attention()["decisions"]])
+        self.card["step"]["text"] = "Waiting on: operator"
+        self.assertEqual(self.attention()["decisions"], [])
+        operation = self.store.begin_operator_hold(7)
+        self.assertEqual(self.attention()["state"], "operator")
+        self.store.settle_hold(7, operation, False)
+        self.assertEqual(self.attention()["decisions"], [])
+        self.store.open_lease(7, "coder", repository=REPO, stage="Coding", session=self.session)
+        self.assertEqual(self.attention()["state"], "operator")
+        self.park("Waiting on: operator")
+        self.assertEqual(self.tracking.leases(REPO), [])
+        self.assertEqual(self.attention()["state"], "operator")
+
+    def test_a_held_ticket_without_a_recorded_operator_hold_keeps_its_wait(self):
+        self.defer(hold=False)
+        self.assertEqual(self.attention()["state"], "operator")
+        self.card["stage"] = None
+        self.assertEqual(self.attention()["state"], "operator")

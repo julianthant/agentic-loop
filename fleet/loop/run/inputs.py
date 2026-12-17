@@ -14,6 +14,7 @@ from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.followups import linked_pulls
 from fleet.loop.run.jobs import CARD_RETRY
+from fleet.ticket_plan import managed
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -230,6 +231,7 @@ class TicketInfo:
     comments: tuple = ()
     body: str = ""
     pulls: tuple = ()
+    plan: dict | None = None
 
 
 def _line(body, name):
@@ -262,6 +264,11 @@ def unknown_tier(tier, tiers):
 
 def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     number = row["number"]
+    plan = row.get("assignment") or row.get("planned")
+    problem = row.get("start_problem")
+    if plan and plan["issues"][0] != number:
+        problem = f"Already assigned to #{plan['issues'][0]}."
+        plan = None
     card = row.get("card") or {}
     status = (card.get("status") or {}).get("name")
     milestone = (row.get("milestone") or {}).get("title")
@@ -270,7 +277,8 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(
-        issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
+        issue=number, open=row.get("state") == "open", card=status, start_problem=problem,
+        milestone=milestone or (str(plan["milestone"]) if plan else None),
         open_blockers=tuple(link["number"] for link in links), tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
@@ -278,9 +286,10 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
         blocker_refs=tuple(((link.get("repository") or {}).get("nameWithOwner"), link["number"]) for link in links),
     )
     gate = _line(row.get("body"), "Gate") or "none"
-    info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
+    branch = plan["branch"] if plan else _branch(row.get("body")) or f"task/{number}"
+    info = TicketInfo(number, row.get("title") or "", kind, branch,
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
-                      issue_comments(row), row.get("body") or "", linked_pulls(row))
+                      issue_comments(row), row.get("body") or "", linked_pulls(row), plan)
     return ticket, info
 
 
@@ -291,6 +300,12 @@ def issue_comments(row):
 
 def fresh_coder_info(tracking, project, info, *, starting=False):
     row = decision_issue(tracking, project.repository, info.issue, allow_poll=not starting)
+    if info.plan:
+        from fleet.loop.run.ticket_groups import verify_group
+        verify_group(tracking, project.repository, row, info.plan, starting=starting)
+    elif starting:
+        if row.get("assignment") or managed(row):
+            raise TrackingError("Refresh the ticket plan before starting this issue")
     if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
         raise TrackingError("ticket is held")
     if starting:

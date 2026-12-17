@@ -148,6 +148,8 @@ def start(c, number, route=None, host=None, force=False):
     if host is not None and host not in c.project.hosts:
         raise Refused(f"{host!r} is not one of the project's hosts: {', '.join(c.project.hosts)}")
     ticket, info = find_ticket(c, number)
+    if ticket.start_problem:
+        raise Refused(ticket.start_problem)
     if ticket.type not in TICKET_TYPES:
         raise Refused(f"#{number} {f'is a {ticket.type}' if ticket.type else 'has no issue type'}; "
                       "only a Task or Bug issue starts")

@@ -5,7 +5,7 @@ from functools import cached_property
 
 from fleet.config.machine import load_machine
 
-from . import events, submissions
+from . import events, submissions, ticket_groups
 from .activity import next_turn
 from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
@@ -92,7 +92,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
                    log=None, same_model_fallback=False, base=None):
         self._validate_account(session)
         now = self._clock()
-        with self._transaction():
+        with self._transaction(immediate=True):
+            ticket_groups.require_leader(self, issue)
             result = self._connection.execute(
                 """
                 INSERT INTO leases (

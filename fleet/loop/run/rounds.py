@@ -304,13 +304,14 @@ def request_key(state, replacing=None):
         return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
-
 def start(loop, project, seat, action, state, parked=None):
     resume = action.kind == RESUME
     held = partial(hold_resume, loop, state) if resume else lambda reason: None
     repo, issue = state.key
     evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume and not ticket_capacity.deferred(state) else None
     ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
+    if current_info.plan:
+        landing_tracking.verify_group(loop.tracking, repo, row, current_info.plan)
     if reason := ticket_refusal(ticket, current_info, state, evidence):
         return held(reason)
     with open_project(project.database) as store:
@@ -365,7 +366,6 @@ def start(loop, project, seat, action, state, parked=None):
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
-
 
 def current_head(store, state):
     if state.state == "coding" and state.blocked and state.head_sha is None:

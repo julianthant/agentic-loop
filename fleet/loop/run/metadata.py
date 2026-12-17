@@ -38,19 +38,40 @@ def run_id(row):
     return int(found[1]) if found else None
 
 
-def parse_body(issue, contents):
+CLOSING = re.compile(r"\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[:\s]+"
+                     r"(?:[\w.-]+/[\w.-]+)?#\d+|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[:\s]+https?://", re.I)
+
+
+def parse_body(issue, contents, plan=None):
     contents = contents.replace("\r\n", "\n").replace("\r", "\n")
     first, _, rest = contents.strip().partition("\n")
     title = first.removeprefix("Title: ").strip()
     if first.startswith("Title: ") and title:
-        return with_closing(issue, title, rest.strip())
+        return with_closing(issue, title, rest.strip(), plan)
 
 
-def with_closing(issue, title, body):
+def with_closing(issue, title, body, plan=None):
+    if plan:
+        if issue != plan["issues"][0]:
+            raise TrackingError("Only the ticket leader can prepare its pull request")
+        permitted = {f"closes #{number}" for number in plan["issues"]}
+        lines = [line for line in body.splitlines() if line.strip().lower() not in permitted
+                 and line.strip().lower() != "## resolved issues"]
+        prose = "\n".join(lines).strip()
+        if CLOSING.search(prose) or CLOSING.search(plan["pr_title"]):
+            raise TrackingError("Remove closing keywords outside the ticket's child closing lines")
+        summary, resolved = plan["pr_body"].split("## Resolved Issues\n", 1)
+        return plan["pr_title"], f"{prose or summary.strip()}\n\n## Resolved Issues\n{resolved}"
+
     closing = f"Closes #{issue}"
     if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
         body = f"{closing}\n\n{body}".rstrip()
     return title, body
+
+
+def matches_plan(issue, pull, plan):
+    current = pull["title"], pull["body"]
+    return current == with_closing(issue, *current, plan)
 
 
 def pending(head, runs, rows):

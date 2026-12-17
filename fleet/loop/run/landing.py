@@ -5,7 +5,6 @@ from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import batch_prepare, conflicts, landing_slot, landing_tracking, metadata, parking, rounds
-from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
@@ -24,10 +23,8 @@ LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 METADATA_TIMEOUT = 600
 NO_BASE = "no fresh base branch head for landing"
 
-
 class LandingWait(TrackingError):
     pass
-
 
 def job_key(state):
     return (state.repository, "round " + state.state, state.issue, state.head_sha, state.dispatch)
@@ -142,7 +139,7 @@ def advance_landing(loop, project, state):
         elif state.state == "landing_check":
             if metadata.check_correction(store, state, git):
                 return
-            allowed = configuration(project).get("landing_allow_paths", [])
+            allowed = metadata.configuration(project).get("landing_allow_paths", [])
             carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed, pathless=store.batch_returned(state))
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
@@ -194,6 +191,7 @@ def base_head(project):
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
     pull = pulls.find()
+    landing_tracking.check_group(loop.tracking, repo, row, pull, store)
     if pull and pull["autoMergeRequest"]:
         loop.missing_landing_ci.pop(state.key, None)
     if prepared := metadata.correction(state):
@@ -204,7 +202,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             raise LandingWait("The prepared metadata head is no longer on the task branch.")
         changed = False
     else:
-        title, body = landing_metadata(loop, project, state, pull)
+        title, body = landing_metadata(loop, project, state, pull, info.plan)
         changed = pull is None or (pull["title"], pull["body"]) != (title, body)
     if pull:
         store.record_owned(issue, "pr", "", str(pull["number"]))
@@ -287,7 +285,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     pending, checks = pulls.required_checks(pull)
     current = pulls.find()
-    if not current or (current["number"], current["headRefOid"]) != (number, state.head_sha):
+    if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
+            or info.plan and not metadata.matches_plan(issue, current, info.plan)):
         return
     red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
     if any(row["name"] != rounds.METADATA_CHECK for row in red):
@@ -306,13 +305,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
         return
+    landing_tracking.check_group(loop.tracking, repo, fresh, current, store)
     comments = fresh.get("comments") or []
     if gate_wait:
         if gate_pending(info.gate, comments, state.head_sha):
             store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
                                  failure=gate_record(info.gate, sample, metadata.correction(state)))
         return
-    paths = configuration(project).get("operator_approval_paths", [])
+    paths = metadata.configuration(project).get("operator_approval_paths", [])
     if not git.approved(state.landing_base, state.head_sha, paths, approval.approvals(comments)):
         pulls.draft(current)
         if state.blocked != approval.WAIT:
@@ -375,11 +375,11 @@ def retry_landing(loop, project, store, state, number, notes, compared, **eviden
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 
 
-def landing_metadata(loop, project, state, pull):
+def landing_metadata(loop, project, state, pull, plan=None):
     if pull and rounds.admitted_failure(state):
-        return metadata.with_closing(state.issue, pull["title"], pull["body"].strip())
+        return metadata.with_closing(state.issue, pull["title"], pull["body"].strip(), plan)
     path = progress_path(project.root, state.issue).with_name("pr-body.md")
-    parsed = metadata.parse_body(state.issue, pull_body(loop, project, state, path))
+    parsed = metadata.parse_body(state.issue, pull_body(loop, project, state, path), plan)
     if not parsed:
         raise LandingWait("the landing pr-body.md has no Title: first line")
     return parsed

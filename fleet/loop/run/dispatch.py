@@ -14,7 +14,7 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
-from fleet.store import Lease, LeaseSession, open_project, ticket_capacity
+from fleet.store import Lease, LeaseSession, StoreError, open_project, ticket_capacity, ticket_groups
 
 
 @dataclass
@@ -25,10 +25,24 @@ class NewWorktree:
     host: str
     path: str | None = None
     created: str | None = None
+    plan: dict | None = None
 
     def resolve(self):
         if self.path is None:
-            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+            with open_project(self.database) as store:
+                try:
+                    if self.plan:
+                        ticket_groups.reserve(store, self.plan)
+                    elif self.issue in ticket_groups.assignments(store):
+                        raise StoreError("Issue already belongs to a planned ticket")
+                except StoreError as error:
+                    raise OrcaError(str(error)) from error
+                try:
+                    self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+                except (OrcaError, OSError, StoreError):
+                    if self.plan:
+                        ticket_groups.cancel_unused(store, self.issue)
+                    raise
         return self.path
 
     def record_created(self, path):

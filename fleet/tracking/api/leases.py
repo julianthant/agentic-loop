@@ -6,7 +6,7 @@ from threading import Lock
 from time import time
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import task_branch_problem
+from fleet.github.branches import numbered_branch, worker_branch_problem
 from fleet.loop.escalation import RED
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.blocked import close_blocked
@@ -100,7 +100,7 @@ def lease_arguments(body):
                     raise APIError(400, "Expected pr-body.md text")
             else:
                 require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or task_branch_problem(body["branch"])
+        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or worker_branch_problem(body["branch"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -268,7 +268,7 @@ def validate_round_head(tracking, repo, number, body):
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")
     ticket, info = read_ticket(row)
-    if not ticket.open or info.branch != body["branch"]:
+    if not ticket.open or info.branch != body["branch"] or (numbered_branch(info.branch) and not info.plan):
         raise APIError(409, "The branch does not match the open ticket")
     if sha := body.get("pushed"):
         try:

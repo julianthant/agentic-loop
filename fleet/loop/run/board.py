@@ -34,7 +34,8 @@ def reviewed_commit(role, stage, commit, harness, now):
 
 
 def ticket_branch(row):
-    return _branch(row.get("body")) or f"task/{row['number']}"
+    plan = row.get("assignment") or row.get("planned")
+    return plan["branch"] if plan else _branch(row.get("body")) or f"task/{row['number']}"
 
 
 def review_refs(repo, issue, line):

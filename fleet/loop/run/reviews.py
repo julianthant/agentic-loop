@@ -5,6 +5,7 @@ from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, rounds, settlement
+from fleet.loop.run.ticket_groups import verify_group
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, quiet_hosts,
@@ -20,6 +21,7 @@ from fleet.orca.launch import launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.ci_skips import withdraw_ci_skip
+from fleet.store.ticket_groups import assignments
 from fleet.store.tickets import PUBLISHING, SETTLING
 from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
@@ -84,7 +86,10 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
 
 
 def review_blocked(loop, project, state, dead):
-    ticket = read_ticket(decision_issue(loop.tracking, *state.key), loop.machine["tiers"])
+    row = decision_issue(loop.tracking, *state.key)
+    ticket = read_ticket(row, loop.machine["tiers"])
+    if ticket[1].plan:
+        verify_group(loop.tracking, project.repository, row, ticket[1].plan)
     with open_project(project.database) as store:
         if not reviewable(store, state, dead, *ticket):
             return "waiting: ticket no longer reviewable"
@@ -109,7 +114,9 @@ def launch_review(loop, project, seat, state, dead, occupant, *, recovering, rep
     run = loop.run_id
     orca = loop.orcas[seat.host]
     excluded = author_models(state)
-    brief = reviewer_brief(repo, issue, state.head_sha) + "\n" + WAIT_FOR_LEASE
+    with open_project(project.database) as store:
+        plan = assignments(store).get(issue)
+    brief = reviewer_brief(repo, issue, state.head_sha, plan) + "\n" + WAIT_FOR_LEASE
     outgoing = dead and dead.session
     request = replay.request if replay else rounds.request_key(state, outgoing and outgoing.dispatch)
     if not replay:

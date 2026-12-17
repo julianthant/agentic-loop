@@ -1,6 +1,6 @@
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide import approval
-from fleet.loop.run import batch_admission, landing, metadata, rounds
+from fleet.loop.run import batch_admission, landing, landing_tracking, metadata, rounds
 from fleet.loop.run.gates import gate_pending, gate_record, gate_round_notes, handed_back_at
 
 INELIGIBLE = ("the ticket does not qualify for a batch. Check its Gate, Kind and Owned paths lines, task CI, "
@@ -11,7 +11,8 @@ def prepare(loop, project, state, store, row, info, git):
     repo, issue = state.key
     pulls = LandingPulls(repo, state.branch, project.base_branch)
     pull = pulls.find()
-    title, body = landing.landing_metadata(loop, project, state, None)
+    landing_tracking.check_group(loop.tracking, repo, row, pull, store)
+    title, body = landing.landing_metadata(loop, project, state, None, info.plan)
     if metadata.configured(project) is None:
         raise landing.LandingWait(f"{metadata.UNMATCHED}. Restore it before the pull request is prepared")
     number = (pull or pulls.create(title, body))["number"]

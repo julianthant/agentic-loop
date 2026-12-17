@@ -172,3 +172,14 @@ def plan_tickets(repo, rows, *, stale=False):
                 ticket["status"] = "check"
                 ticket["reasons"].append(f"PR {pull} belongs to more than one ticket.")
     return tickets
+
+
+def managed(row):
+    batch, problem = batch_name(row)
+    return bool(batch or problem or row.get("parent") and not re.search(
+        r"^Branch:[ \t]*`?(?:task|feasibility)/", row.get("body") or "", re.I | re.M))
+
+
+def identity(ticket):
+    return {key: ticket[key] for key in ("issues", "feature", "milestone", "batch_label", "branch",
+                                        "pr_title", "pr_body", "commits")}

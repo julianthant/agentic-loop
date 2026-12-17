@@ -13,12 +13,12 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError
-from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
+from fleet.github.branches import worker_branch_problem
 from fleet.loop.escalation import trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, saved_seat, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
-from fleet.loop.run.briefs import session_lines
+from fleet.loop.run.briefs import session_lines, ticket_lines
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import _branch, ticket_kind
 from fleet.loop.run.reviews import START_IN_PROGRESS, WAIT_FOR_LEASE, publish_reviewer
@@ -83,7 +83,7 @@ def review(args, owner):
     if project is None:
         return fail(f"tracking does not serve {repo}")
     if not project.get("pr_ci_workflow"):
-        if problem := head_branch_problem(api("heads", repo=repo), commit, _branch(issue.get("body"))):
+        if problem := head_branch_problem(api("heads", repo=repo), commit, (issue.get("assignment") or {}).get("branch") or _branch(issue.get("body"))):
             return fail(problem)
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
@@ -157,7 +157,7 @@ def review(args, owner):
     run_id = require_run(store)
     started = start_reviewer(
         orca, store, machine, seat, run=run_id, worktree=str(worktree()), excluded_models=excluded_models,
-        brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
+        brief=brief(repo, number, commit, args.db, issue.get("assignment")), title=f"#{number} reviewer",
         occupant=(args.db, number, "reviewer"), replacement_locked=True, request=request,
     )
     session = asdict(started)
@@ -203,9 +203,9 @@ def head_branch_problem(sample, commit, ticket_branch):
         return None
     branches = [branch for branch, sha in sample["data"].items() if sha == commit]
     if ticket_branch in branches:
-        return task_branch_problem(ticket_branch)
-    if branches and not any(branch.startswith(TASK_BRANCHES) for branch in branches):
-        return task_branch_problem(min(branches))
+        return worker_branch_problem(ticket_branch)
+    if branches and all(worker_branch_problem(branch) for branch in branches):
+        return worker_branch_problem(min(branches))
     return None
 
 
@@ -216,7 +216,7 @@ def ci_problem(sample, workflows, commit):
     for workflow in workflows:
         runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
                 and Path(row.get("path") or "").name == workflow
-                and (workflow == workflows[0] or not row.get("head_branch", "").startswith(TASK_BRANCHES))]
+                and (workflow == workflows[0] or worker_branch_problem(row.get("head_branch", "")))]
         if not runs:
             problems.append(f"no {workflow} run for {commit[:7]} yet")
             continue
@@ -245,12 +245,13 @@ def worktree():
     return next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
 
 
-def brief(repo, number, commit, db):
+def brief(repo, number, commit, db, plan=None):
     return "\n".join([
         f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
+        *ticket_lines(plan),
         WAIT_FOR_LEASE,
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
         "fleet verdict PUSH|FIX --body-file <findings file>",

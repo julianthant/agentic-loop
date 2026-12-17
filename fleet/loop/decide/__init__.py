@@ -26,6 +26,7 @@ class Ticket:
     agent_state: str | None = None
     type: str | None = None
     blocker_refs: tuple = ()
+    start_problem: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
 
 def _ready(ticket, taken, busy_files):
     return (
-        ticket.card == "Todo"
+        ticket.card == "Todo" and not ticket.start_problem
         and not held_or_nonwork(ticket)
         and ticket.milestone is not None
         and not ticket.open_blockers

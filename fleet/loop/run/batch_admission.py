@@ -1,6 +1,5 @@
 """Member checks for the batch builder and merger. Neither pass advances serial landing."""
 
-import re
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -141,7 +140,8 @@ def inspect(loop, project, store, base, state):
     if (not matches_pull(state, pull) or not store.owns_member(state, pull["number"])
             or fresh_head(repo, state.branch) != state.head_sha):
         return
-    title, body = landing.landing_metadata(loop, project, state, None)
+    owned = landing_tracking.check_group(loop.tracking, repo, row, pull, store) if info.plan else owned_pathspecs(row["body"])
+    title, body = landing.landing_metadata(loop, project, state, None, info.plan)
     if (pull.get("title"), pull.get("body")) != (title, body):
         return
     config = metadata.configuration(project)
@@ -151,7 +151,7 @@ def inspect(loop, project, store, base, state):
         return
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
     git.fetch_base(base)
-    if (not scope_ok(git, base, state.head_sha, owned_pathspecs(row["body"]), config, body)
+    if (not scope_ok(git, base, state.head_sha, owned, config, body)
             or not review_ok(store, state, info, git, base, config)
             or not git.approved(git.checked("merge-base", base, state.head_sha), state.head_sha,
                                 config.get("operator_approval_paths", []), approval.approvals(info.comments))):
@@ -223,10 +223,6 @@ def admit(loop, project, store, batch):
     return store.guard_batch(batch, selected, stage="admitted" if assembling else "merge_ready", blockers=[])
 
 
-CLOSING = re.compile(r"\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[:\s]+"
-                     r"(?:[\w.-]+/[\w.-]+)?#\d+|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[:\s]+https?://", re.I)
-
-
 def operator_evidence(loop, project, store, base, request):
     repo, branch, head = request["repository"], request["branch"], request["head"]
     config = metadata.configuration(project)
@@ -267,7 +263,7 @@ def operator_evidence(loop, project, store, base, request):
         return
     git = LandingGit(None, project.root, branch, project.base_branch)
     text = pull["title"] + "\0" + pull["body"]
-    if (CLOSING.search(text) or CLOSING.search(git.checked("log", "--format=%B", f"{base}..{head}"))
+    if (metadata.CLOSING.search(text) or metadata.CLOSING.search(git.checked("log", "--format=%B", f"{base}..{head}"))
             or not scope_ok(git, base, head, request["scope"], config, pull["body"])
             or git.checked("diff", "--name-only", "-z", "--no-renames", f"{base}...{head}", "--", ".",
                            *(f":(exclude,glob){spec}" for spec in request["scope"]))

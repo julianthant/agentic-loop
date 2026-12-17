@@ -6,6 +6,7 @@ from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import file_evidence, metadata, rounds
 from fleet.loop.run.inputs import TrackingError
+from fleet.loop.run.ticket_groups import verify_group
 from fleet.store import open_project
 
 _FRESH = frozenset({"", "0", "False", "None"})
@@ -16,6 +17,14 @@ _READS = {}
 def fresh_issue(tracking, repo, issue):
     with _READS.setdefault(repo, Lock()):
         return decision_issue(tracking, repo, issue)
+
+
+def check_group(tracking, repo, row, pull, store):
+    if plan := row.get("assignment"):
+        number = pull["number"] if pull else 0
+        if any(item.kind == "pr" and item.identity != str(number) for item in store.owned(row["number"])):
+            raise TrackingError("Restore the ticket's original pull request before continuing")
+        return verify_group(tracking, repo, row, plan, pull=number)
 
 
 def _retryable(error, no_base):

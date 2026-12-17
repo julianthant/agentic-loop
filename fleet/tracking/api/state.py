@@ -13,7 +13,8 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
-from fleet.ticket_plan import plan_tickets
+from fleet.store.ticket_groups import assignments
+from fleet.loop.run.ticket_groups import attach_plans
 from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
 from .attention import attention_sample, question_sample, stale
@@ -114,6 +115,7 @@ class Tracking:
         pulls = sources["pulls"]["data"] or {}
         rounds = self.rounds(repo)
         with open_project(self.project(repo).database) as store:
+            pins = assignments(store)
             states = store.ticket_rounds(repo)
             leases, now = store.list_leases(), time()
             waiting, questions = question_sample(store, leases, self.decisions, now)
@@ -122,6 +124,8 @@ class Tracking:
         def build(number, row, details, leases, *, tracked=True):
             built = issue_row(self.cards, repo, number, row, details, leases, pulls, contract,
                               round_state=rounds.get(number), waiting=waiting.get(number), tracked=tracked)
+            if number in pins:
+                built["assignment"] = pins[number]
             return attention(built, questions[number])
 
         return build
@@ -266,8 +270,7 @@ class Tracking:
             for number, row in sample["data"].items()
         }
         outdated = any(stale(sources[key]) for key in ("issues", "issue_details", "pulls"))
-        for ticket in plan_tickets(repo, issues.values(), stale=outdated):
-            issues[ticket["issues"][0]]["fleet_ticket"] = ticket
+        attach_plans(repo, issues, stale=outdated)
         return sample | {"data": list(issues.values())}
 
     def test_slots(self):

@@ -317,7 +317,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     return { kind: kinds[0] ?? 'done', tickets, done: tickets.filter((t) => !isOpen(t)).length, running: kinds.filter((k) => k === 'run').length, waits, frees }
   }
 
-  const views = milestones.map((ms) => {
+  const views = milestones.filter((ms) => ms.state !== 'closed').map((ms) => {
     const list = items.filter((row) => msOf(row) === ms.number)
     const feats = heads.filter(isOpen).flatMap((f) => {
       if (!ticketed(f)) return msOf(f) === ms.number ? [{ f, s: featureState(f, []) }] : []

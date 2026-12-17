@@ -231,6 +231,9 @@ const split = [
 ]
 const sm = build(split, [M(2, 'B', 1, 0), M(1, 'A', 2, 130)], REPO)
 assert.deepEqual(sm.milestones.map((v) => v.milestone.title), ['B', 'A'])
+const archived = build([at('coding')], [{ ...M(1, 'A'), state: 'closed' }, { ...M(2, 'B'), state: 'open' }], REPO)
+assert.deepEqual(archived.milestones.map((v) => v.milestone.title), ['B'])
+assert.deepEqual(archived.now.map((row) => row.number), [1], 'closing a milestone keeps live work visible')
 const onlyB = sm.graph([2])
 assert.deepEqual(onlyB.rows.map((r) => [r.number, [...r.cells.entries()].map(([w, c]) => [w, c.open.map((t) => t.number)])]), [[1, [[2, [4]]]]])
 assert.equal(onlyB.maxWave, 2)

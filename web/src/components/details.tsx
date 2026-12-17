@@ -257,16 +257,16 @@ export function TicketButton({ m, row, status, note, decisions }: { m: Model; ro
   const asks = !decisions && head.question
   const block = !decisions && !asks && head.notes.find((n) => n.tone === 'blk')
   const second = decisions ? null : asks ? head.notes[0].lead : block ? block.lead : head.fleet
-  const label = asks ? head.label : status || note || head.label
+  const label = asks ? '' : note
   return (
     <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-1.5 gap-y-1 px-1.5 py-1.5">
-      <Evidence m={m} row={row} label={label} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
+      <Evidence m={m} row={row} label={status || label || head.label} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
         <Mark kind={kind} />
       </Evidence>
       <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5 pointer-coarse:pt-3"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>
-      {(note || decisions || second || head.counters || head.warnings.length > 0) && (
+      {(label || decisions || second || head.counters || head.warnings.length > 0) && (
         <div className="col-start-2 grid min-w-0 gap-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
-          {note && !asks && <p className="text-xs text-muted-foreground">{note}</p>}
+          {label && <p className="text-xs text-muted-foreground">{label}</p>}
           {decisions && <Decisions decisions={decisions} />}
           {decisions && <WaitsOn m={m} row={row} />}
           {second && <p className={cn('line-clamp-3', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker question: </span>}{second}</p>}

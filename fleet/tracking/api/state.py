@@ -13,9 +13,10 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
+from fleet.ticket_plan import plan_tickets
 from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, issue_deadline, with_oldest
 
-from .attention import attention_sample, question_sample
+from .attention import attention_sample, question_sample, stale
 from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
@@ -259,11 +260,15 @@ class Tracking:
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
         build = self.issue_builder(repo, sources, whole=True)
-        return sample | {"data": [
-            build(number, row, details.get(number, {}), leases.get(number, []))
+        issues = {
+            number: build(number, row, details.get(number, {}), leases.get(number, []))
             | {"batch": batch_of(row, comments(number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
-        ]}
+        }
+        outdated = any(stale(sources[key]) for key in ("issues", "issue_details", "pulls"))
+        for ticket in plan_tickets(repo, issues.values(), stale=outdated):
+            issues[ticket["issues"][0]]["fleet_ticket"] = ticket
+        return sample | {"data": list(issues.values())}
 
     def test_slots(self):
         return {"capacity": 0, "holders": []}

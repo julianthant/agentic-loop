@@ -1,6 +1,9 @@
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from fleet.loop.decide.landing_mode import pinned_checks
+from fleet.loop.run import landing_cycle, landing_switch
 from fleet.store import LeaseSession
 
 from .support import REPO, ROUTE
@@ -69,6 +72,33 @@ class PausedHandbackTest(LandingCycleCase):
             self.check()
         self.assertIsNone(self.store.landing_batch())
         self.assertEqual((self.merges, len(self.starts())), ([40], starts))
+
+    def test_rollback_waits_for_pinned_ci_and_invalidates_queued_checks(self):
+        head, second = self.hand_back()
+        self.review(head, second)
+        self.switch("batch", head=head, cutover=1, others=[2])
+        states = self.store.ticket_rounds(REPO)
+        tickets = {issue: SimpleNamespace(issue=issue, open=True, labels=(), type="Task", agent_state=None)
+                   for issue in states}
+        commit_runs = self.loop.tracking.commit_runs
+
+        def read_during_rollback(repo, sha):
+            # Try the real drain without waiting on the suspended check in this thread.
+            lock = partial(landing_cycle.landing_lock, blocking=False)
+            with patch.object(landing_switch, "landing_lock", lock), self.assertRaises(BlockingIOError):
+                self.drain()
+            return commit_runs(repo, sha)
+
+        with patch.object(self.loop.tracking, "commit_runs", side_effect=read_during_rollback) as read:
+            landing_cycle.check_pinned(self.loop, self.project, states[1], tickets)
+            read.assert_any_call(REPO, head)
+        self.assertEqual(self.ticket().state, "push")
+        self.drain()
+        self.assertEqual(self.switch("serial")["mode"], "serial")
+        before = self.store.ticket_rounds(REPO)
+        self.assertEqual(before[2].state, "ci_pending")
+        landing_cycle.check_pinned(self.loop, self.project, states[2], tickets)
+        self.assertEqual(self.store.ticket_rounds(REPO), before)
 
     def test_a_member_without_an_independent_verdict_admits_no_partial_batch(self):
         head, second = self.hand_back()

@@ -207,3 +207,10 @@ The service emits changed issue lists, leases, milestones, pull requests, runs, 
 loop and account state, and status as it observes them. Use the numbered issue route
 when opening an issue or refreshing its comments. Use lease and source timestamps to
 update age displays between events.
+
+### Health reports
+
+`GET /api/health` returns the overall Fleet status, Roadmap-only flag, per-project modes and saved selection counts,
+and checks with a status, detail and recovery instruction. `GET /api/roadmap-health` limits that report to the
+dashboard process, deployed code and cached GitHub sync and budget data. Both routes use normal API authorization
+and accept no parameters. Read the report status even on HTTP 200. A successful read can describe a critical failure.

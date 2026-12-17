@@ -80,8 +80,9 @@ def request_handoff(loop, project, lease, reason, *, free=False):
         if tell_to_hand_off(loop.orcas[current.session.host], current, reason, database=project.database):
             loop._moves[dispatch] = mode
 
-    loop._submit((project.repository, "move", lease.issue, lease.role, dispatch),
-                 partial(loop._admit, project, lease, tell))
+    report = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "handoff"}
+    loop.jobs.submit((project.repository, "move", lease.issue, lease.role, dispatch),
+                     partial(loop._admit, project, lease, tell), report=report, retry=True)
 
 
 def tell_to_hand_off(orca, lease, reason, *, database):

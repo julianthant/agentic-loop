@@ -26,6 +26,8 @@ export type Contract = {
 }
 export type Row = {
   fleet_ticket?: FleetTicket
+  tracking_ticket?: 'feature' | 'parent' | 'coordination'
+  resolved_wait?: { closed: string; remaining: string }
   number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
@@ -61,7 +63,7 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'card' && repo && store.issues[repo]) {
-    const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card } : row))
+    const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card, resolved_wait: undefined } : row))
     return { ...store, issues: { ...store.issues, [repo]: rows } }
   }
   return store
@@ -69,7 +71,7 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
 
 const HOLD_LABELS = ['held', 'later']
 export const holdLabel = (row: Row) => row.labels?.find((label) => HOLD_LABELS.includes(label.name))?.name
-export const isFeature = (row: Row) => (row.contract ? row.contract.record === 'feature' : row.type?.name === 'Feature' || row.sub_issues.length > 0)
+export const isFeature = (row: Row) => row.tracking_ticket === 'parent' || (row.contract ? row.contract.record === 'feature' : row.type?.name === 'Feature' || row.sub_issues.length > 0)
 export const isCoordination = (row: Row) => row.contract?.record === 'coordination'
 export const isTicket = (row: Row) => !isFeature(row) && !isCoordination(row)
 const held = (row: Row) => row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!holdLabel(row))

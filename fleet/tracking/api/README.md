@@ -32,7 +32,11 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 The issue list and its live updates include the [proposed Fleet ticket](../../../docs/tickets.md#fleet-ticket-preview) once per group.
 The lowest numbered open member carries `fleet_ticket`. Its `issues` array lists the members, and `feature`, `milestone` and
 `batch_label` identify the grouping. The proposal includes status, blockers, reasons, linked PRs, branch, commits and PR text.
-Single-issue lookups omit the plan because they do not have the complete set of siblings.
+Standalone work has a null `feature` and one member. Organizing issues carry a separate `tracking_ticket` value of
+`feature`, `parent` or `coordination` and have no execution selection. Single-issue lookups omit the plan because they lack the complete set of siblings.
+
+A matching closed dependency can set `resolved_wait` on list and numbered reads. Its `closed` field names the dependency.
+A nonempty `remaining` keeps the work held. The original GitHub `card` stays intact.
 
 | GET route | Response |
 | --- | --- |

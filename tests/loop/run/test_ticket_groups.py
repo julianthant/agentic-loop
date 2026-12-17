@@ -9,7 +9,7 @@ from fleet.loop.decide import decide
 from fleet.loop.run import landing, metadata
 from fleet.loop.run.dispatch import NewWorktree
 from fleet.orca import OrcaError
-from fleet.loop.run.briefs import progress_path, reviewer_brief
+from fleet.loop.run.briefs import progress_path, reviewer_brief, ticket_lines
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info, read_ticket
 from fleet.loop.run.ticket_groups import attach_plans, check_members, verify_group
 from fleet.store import LeaseExists, StoreError, execution, open_project, ticket_groups
@@ -106,6 +106,37 @@ class TicketDispatchTest(LoopCase):
         self.assertEqual(first[1].branch, "feat/11-add-field")
         self.assertEqual(second[1].branch, "task/declared")
         self.assertIsNone(second[1].plan)
+
+    def test_standalone_is_rechecked_without_looking_up_a_null_feature(self):
+        row = issue(21, "[Auth] End session", parent=None, type={"name": "Task"})
+        attach_plans(REPO, {21: row})
+        plan = row["planned"]
+        self.assertIsNone(plan["feature"])
+        self.assertNotIn("#None", " ".join(ticket_lines(plan)))
+        self.tracking.rows = [row]
+        with patch.object(self.tracking, "start_issue") as read:
+            verify_group(self.tracking, REPO, row, plan, starting=True)
+            read.assert_not_called()
+        verify_group(self.tracking, REPO, row, plan)
+        for change in ({"parent": link(10)}, {"labels": [{"name": "later"}]}, {"blocked_by": [link(8)]}):
+            with self.subTest(change=change), self.assertRaises(TrackingError):
+                verify_group(self.tracking, REPO, row | change, plan, starting=True)
+
+    def test_legacy_standalone_keeps_the_declared_branch_and_activation_gate(self):
+        row = issue(24, "[Auth] Edit session", parent=None, type={"name": "Task"}, body="Branch: task/session/edit")
+        attach_plans(REPO, {24: row})
+        self.assertEqual(row["fleet_ticket"]["branch"], "task/session/edit")
+        self.assertNotIn("planned", row)
+        row["fleet_ticket"]["selected"] = True
+        info = read_ticket(row)[1]
+        self.tracking.rows = [row]
+        fresh_coder_info(self.tracking, self.project, info, starting=True)
+        for change in ({"labels": [{"name": "held"}]}, {"blocked_by": [link(8)]}, {"body": "Branch: task/session/change"}):
+            self.tracking.rows = [row | change]
+            with self.subTest(change=change), self.assertRaises(TrackingError):
+                fresh_coder_info(self.tracking, self.project, info, starting=True)
+        apply_selection([row], (0, "paused", {}))
+        self.assertEqual(decide([read_ticket(row)[0]], [], 0), [])
 
     def test_claim_released_only_when_its_last_resource_is_retired(self):
         with open_project(self.project.database) as store:

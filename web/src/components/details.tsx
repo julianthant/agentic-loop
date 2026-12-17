@@ -185,6 +185,10 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
       <GitHubStatus m={m} row={row} />
+      {row.resolved_wait && <p className="text-[13px] text-muted-foreground">
+        Dependency closed · {row.resolved_wait.closed}
+        {row.resolved_wait.remaining && <span className="block">Still held · {row.resolved_wait.remaining}</span>}
+      </p>}
       {row.fleet_ticket && row.fleet_ticket.reasons.length > 0 && <Section title="Fleet checks">
         {row.fleet_ticket.reasons.map(reason => <p key={reason} className="text-[13px]">{reason}</p>)}
       </Section>}

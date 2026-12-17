@@ -4,7 +4,7 @@ from fleet.github.tickets import owned_pathspecs
 from fleet.loop.decide import TICKET_TYPES
 from fleet.loop.run.followups import is_investigation
 from fleet.loop.run.inputs import TrackingError, read_ticket
-from fleet.ticket_plan import identity, local, managed, plan_tickets, proposal
+from fleet.ticket_plan import identity, local, managed, plan_tickets, proposal, tracking_kind
 
 
 def group_paths(members):
@@ -32,16 +32,16 @@ def check_members(members):
 
 def verify_group(tracking, repo, leader, plan, *, starting=False, pull=None):
     read = tracking.start_issue if starting else tracking.fresh_issue
-    parent = read(repo, plan["feature"])
+    parent = read(repo, plan["feature"]) if plan["feature"] is not None else None
     members = [leader, *(read(repo, number) for number in plan["issues"][1:])]
     snapshot = {row["number"]: row for row in tracking.issues(repo)} if starting or plan["batch_label"] else {}
     if starting:
         current = snapshot.get(leader["number"], {})
         if current.get("start_problem") or (current.get("assignment") or current.get("planned")) != plan:
             raise TrackingError("The GitHub group no longer matches the assigned ticket")
-    rows = [parent]
+    rows = [parent] if parent else []
     known = set(plan["issues"])
-    for ref in parent.get("sub_issues") or []:
+    for ref in (parent or {}).get("sub_issues") or []:
         if plan["batch_label"] and local(repo, ref) and ref.get("state") == "OPEN" and ref["number"] not in known:
             rows.append(snapshot[ref["number"]] if ref["number"] in snapshot else read(repo, ref["number"]))
     for row in members:
@@ -85,8 +85,7 @@ def attach_plans(repo, issues, *, stale=False):
             continue
         issues[leader]["fleet_ticket"] = ticket
         if not any(managed(row) for row in members):
-            if ticket["feature"]:
-                ticket["branch"] = read_ticket(members[0])[1].branch
+            ticket["branch"] = read_ticket(members[0])[1].branch
             continue
         for row in members[1:]:
             row["start_problem"] = f"Start the shared ticket on #{leader}."
@@ -102,6 +101,8 @@ def attach_plans(repo, issues, *, stale=False):
             issues[leader]["planned"] = identity(ticket)
     for number, row in issues.items():
         if not (plan := row.get("assignment")):
+            if row.get("state") == "open" and (kind := tracking_kind(row)):
+                row["tracking_ticket"] = kind
             continue
         leader = plan["issues"][0]
         if number != leader:

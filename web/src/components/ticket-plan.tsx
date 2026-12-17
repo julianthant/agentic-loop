@@ -1,6 +1,7 @@
 import { ChevronDown, GitBranch, GitPullRequest, Tag, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useMemo } from 'react'
+import type { Row } from '../lib/model.ts'
 import type { Model } from '../lib/roadmap.ts'
 import { standaloneTitle } from '../lib/explain.ts'
 import { readiness, ticketGroups, type FleetTicket } from '../lib/ticket-plan.ts'
@@ -29,6 +30,9 @@ function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
         </ul>
         <div className="grid justify-items-end gap-1"><StatusBadge kind={leader ? readiness(leader) : 'held'} />{!ticket.selected && ticket.status !== 'active' && <span className="text-xs text-muted-foreground">Backlog · not activated</span>}</div>
       </div>
+      {leader?.resolved_wait && <p className="text-[13px] text-muted-foreground">
+        Dependency closed · {leader.resolved_wait.closed}{leader.resolved_wait.remaining && ` · ${leader.resolved_wait.remaining}`}
+      </p>}
       {ticket.blockers.length > 0 && <p className="text-[13px] text-blk">Blocked by {ticket.blockers.join(', ')}</p>}
       {ticket.reasons.map((reason) => <p key={reason} className="text-[13px] text-you">{reason}</p>)}
       {ticket.pulls.length > 0 && <p className="flex items-center gap-1.5 text-[13px] text-run">
@@ -55,11 +59,32 @@ function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
   )
 }
 
+function TrackingTickets({ rows }: { rows: Row[] }) {
+  if (!rows.length) return null
+  return (
+    <details className="group rounded-xl border">
+      <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 text-sm font-semibold">
+        <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />Tracking only · {rows.length}
+      </summary>
+      <p className="px-4 pb-3 text-[13px] text-muted-foreground">These issues organize work. They never start a worker or open a PR.</p>
+      <ul className="divide-y border-t">
+        {rows.map(row => <li key={row.number} className="grid gap-1 px-4 py-3">
+          <IssueLink row={row} className="text-sm font-medium wrap-anywhere hover:underline">#{row.number} · {row.title}</IssueLink>
+          <span className="text-xs text-muted-foreground">
+            {row.tracking_ticket === 'feature' ? 'Feature' : row.tracking_ticket === 'parent' ? 'Untyped parent' : 'Coordination'}
+            {' · '}{row.milestone?.title ?? 'No milestone'}
+          </span>
+        </li>)}
+      </ul>
+    </details>
+  )
+}
+
 export function TicketPlan({ m, repo }: { m: Model; repo: string }) {
-  const { total, issues, groups } = useMemo(() => ticketGroups(m.by), [m.by])
+  const { total, issues, groups, tracking } = useMemo(() => ticketGroups(m.by), [m.by])
   return (
     <Dialog.Root>
-      <Dialog.Trigger className={headerButton}><GitPullRequest className="size-4" aria-hidden />Fleet tickets · {total}</Dialog.Trigger>
+      <Dialog.Trigger className={headerButton}><GitPullRequest className="size-4" aria-hidden />Fleet tickets · {total + tracking.length}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
         <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[94dvh] w-[min(46rem,96vw)] -translate-1/2 flex-col rounded-2xl border bg-card shadow-2xl">
@@ -67,13 +92,14 @@ export function TicketPlan({ m, repo }: { m: Model; repo: string }) {
             <div className="min-w-0">
               <Dialog.Title className="text-lg font-semibold wrap-anywhere">Fleet tickets <span className="text-muted-foreground">· {repo}</span></Dialog.Title>
               <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">
-                {issues} open work {issues === 1 ? 'issue' : 'issues'} · {total} {total === 1 ? 'ticket' : 'tickets'} · One PR per ticket.
+                {issues + tracking.length} open issues · {total} work tickets · {tracking.length} tracking only
               </Dialog.Description>
             </div>
             <Dialog.Close aria-label="Close ticket plan" className="rounded-md p-2 hover:bg-accent"><X className="size-4" /></Dialog.Close>
           </header>
           <div className="grid min-h-0 gap-6 overflow-y-auto overscroll-contain p-5">
             <ExecutionFeedback />
+            <TrackingTickets rows={tracking} />
             {!total && <Empty>No open work issues in this project.</Empty>}
             {groups.map(({ number, features }) => (
               <section key={number ?? 'missing'} className="grid min-w-0 gap-3">

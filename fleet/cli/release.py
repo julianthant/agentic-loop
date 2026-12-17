@@ -51,6 +51,20 @@ def release_ticket(c, number, reason, request):
     return _result(operation)
 
 
+def _stale_coder(number, request, targets, holds):
+    stale = [row for row in holds if row[4] == STALE_HANDLE]
+    if not stale:
+        return None
+    coder = next((t["session"] for t in targets if t["role"] == "coder"), None)
+    row = stale[0]
+    if (len(stale) != 1 or not coder or len(row) not in (8, 11) or json.loads(row[7])[2] != "coder"
+            or (row[3], row[5], row[6]) != (coder["dispatch"], coder["host"], coder["terminal"])):
+        raise Refused(f"#{number}: stale reservation has no unique matching coder. "
+                      "Check the original launch host and let Fleet reconcile the hold before retrying "
+                      f"fleet release with --request {request}")
+    return row
+
+
 def _operation(c, number, reason, request):
     with open_project(c.project.database) as store:
         receipt = store.release_receipt(request)
@@ -67,6 +81,7 @@ def _operation(c, number, reason, request):
                         key=lambda lease: ROLE_ORDER.index(lease.role))
         targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
         uncertain = c.accounts.reservations(seats.release_targets, c.project.database, number)
+        _stale_coder(number, request, targets, uncertain)
         operation = store.begin_release(number, request, reason.strip(), targets, info.agent, uncertain=uncertain)
         if operation is None or operation["id"] != request:
             raise Refused(f"#{number} has another unfinished release; rerun this command")
@@ -94,13 +109,18 @@ class Release:
         self.marker = f"<!-- fleet-release {operation['id']} -->"
 
     def run(self):
+        holds = self.operation["holds"].get("uncertain", [])
+        stale = _stale_coder(self.number, self.operation["id"], self.operation["targets"], holds)
+        if stale and "coder" in self.operation["done"] and not self.c.accounts.reservations(
+                seats.verified_exit, stale[3], stale[5], stale[6]):
+            self._retry("the saved coder step lacks an exact recorded exit")
         if "comment" not in self.operation["done"]:
             if not self._commented():
                 GitHub().comment(self.repo, self.number, f"Fleet release: {self.operation['reason']}\n\n{self.marker}")
             self._done("comment")
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:
-                self._close(target)
+                self._close(target, stale if target["role"] == "coder" else None)
         with open_project(self.c.project.database) as store:
             if "review_restored" in store.release_receipt(self.operation["id"])["done"]:
                 store.finish_release(self.operation["id"])
@@ -117,11 +137,7 @@ class Release:
                 break
             self._done(field)
         else:
-            holds = self.operation["holds"].get("uncertain", [])
-            coders = {t["session"]["dispatch"] for t in self.operation["targets"] if t["role"] == "coder"}
-            if any(row[4] == STALE_HANDLE and row[3] in coders for row in holds):
-                holds = [row for row in holds if row[3] in coders and row[4] == STALE_HANDLE]
-            self.c.accounts.reservations(seats.clear_uncertain, holds, time())
+            self.c.accounts.reservations(seats.clear_uncertain, [stale] if stale else holds, time())
         if not forget_attempt(self.c.accounts, self.c.project, self.number):
             raise Refused(f"#{self.number}: a reviewer start is still unproven; the loop settles it, "
                           "then run fleet release again")
@@ -145,7 +161,7 @@ class Release:
             rows = seats.release_targets(connection, database, self.number)
             worker = seats.unique_stop_evidence(connection, dispatch)
             if (not launched(dispatch) or not worker or worker["request"] != saved[0]
-                    or not worker["replacement"] or len(saved) not in (8, 11)
+                    or not worker["replacement"]
                     or not any(row[:len(saved)] == tuple(saved) for row in rows)):
                 self._retry("the reservation no longer identifies the captured coder")
             if proof is not None:
@@ -163,6 +179,9 @@ class Release:
                     self._retry("the captured coder changed or has a competing claim")
                 worker = accounts.reservations(captured)
                 if worker["exited_at"] is None:
+                    if len(saved) == 8:
+                        self._retry("the original pane and worktree are missing from this receipt, "
+                                    "so Fleet needs an exact recorded exit for the captured coder")
                     verdict = worker_verdict(self.c.orca(host), worker, strict=True)
                     if verdict is Verdict.LIVE:
                         self._retry("the captured terminal is live")
@@ -174,11 +193,9 @@ class Release:
                         self._retry("the coder changed during exit verification")
                 return True
 
-    def _close(self, target):
+    def _close(self, target, stale):
         holds = self.operation["holds"].get("uncertain", [])
         session = LeaseSession(**target["session"])
-        stale = [row for row in holds if target["role"] == "coder" and row[4] == STALE_HANDLE
-                 and row[3] == session.dispatch]
         lease = self._current(target)
         if stale and lease is None:
             with open_project(self.c.project.database) as store:
@@ -189,10 +206,7 @@ class Release:
         if lease is not None:
             database = self.c.project.database
             if stale:
-                if (len(stale) != 1 or len(stale[0]) < 8 or tuple(stale[0][5:7]) != (session.host, session.terminal)
-                        or json.loads(stale[0][7])[2] != lease.role):
-                    self._retry("ambiguous captured coder identity")
-                released = self._recover(lease, stale[0])
+                released = self._recover(lease, stale)
             elif lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))

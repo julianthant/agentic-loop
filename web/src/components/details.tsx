@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, X } from 'lucide-react'
+import { ArrowUpRight, Check, X } from 'lucide-react'
 import { Fragment, createContext, useContext, type ReactNode } from 'react'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
@@ -245,28 +245,28 @@ export function Evidence({ m, row, label, className, children }: { m: Model; row
     <Pop label={`Status of #${row.number}`} trigger={
       <button type="button" aria-label={`Status of #${row.number}: ${label}, show evidence`}
         className={cn('inline-flex items-center gap-1.5 rounded-md text-left hover:bg-accent data-[state=open]:bg-accent', className)}>
-        {children}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        {children}
       </button>
     }><Details m={m} row={row} /></Pop>
   )
 }
 
-export function TicketButton({ m, row, note, decisions }: { m: Model; row: Row; note: string; decisions?: DecisionNote[] }) {
+export function TicketButton({ m, row, status, note, decisions }: { m: Model; row: Row; status?: string; note?: string; decisions?: DecisionNote[] }) {
   const kind = kindOf(row)
   const head = headlineOf(row, m.haltOf(row))
   const asks = !decisions && head.question
   const block = !decisions && !asks && head.notes.find((n) => n.tone === 'blk')
   const second = decisions ? null : asks ? head.notes[0].lead : block ? block.lead : head.fleet
-  const label = asks ? '' : note
+  const label = asks ? head.label : status || note || head.label
   return (
-    <li className="grid grid-cols-[16px_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 px-1.5 py-1.5 sm:grid-cols-[16px_minmax(0,1fr)_auto]">
-      <Mark kind={kind} className="mt-0.5" />
-      <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>
-      <Evidence m={m} row={row} label={label || head.label} className="col-start-2 -mx-1 justify-self-start px-1 text-xs leading-5 text-muted-foreground hover:text-foreground sm:col-start-auto sm:mx-0">
-        <span className="min-w-0 [overflow-wrap:anywhere] sm:max-w-[min(40vw,11rem)] sm:truncate">{label || (asks || decisions ? 'Full question' : 'Evidence')}</span>
+    <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-1.5 gap-y-1 px-1.5 py-1.5">
+      <Evidence m={m} row={row} label={label} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
+        <Mark kind={kind} />
       </Evidence>
-      {(decisions || second || head.counters || head.warnings.length > 0) && (
-        <div className="col-start-2 col-end-[-1] grid min-w-0 gap-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
+      <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5 pointer-coarse:pt-3"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>
+      {(note || decisions || second || head.counters || head.warnings.length > 0) && (
+        <div className="col-start-2 grid min-w-0 gap-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
+          {note && !asks && <p className="text-xs text-muted-foreground">{note}</p>}
           {decisions && <Decisions decisions={decisions} />}
           {decisions && <WaitsOn m={m} row={row} />}
           {second && <p className={cn('line-clamp-3', block && 'text-blk')}>{asks && <span className="font-medium text-you">Worker question: </span>}{second}</p>}

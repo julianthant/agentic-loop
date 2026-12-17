@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 
 from fleet.cli.done_scope import commit_problem
 from fleet.cli.start import Refused, start
-from fleet.execution import digest
+from fleet.execution import apply_selection, digest, edit
 from fleet.github.branches import numbered_branch
 from fleet.loop.decide import decide
 from fleet.loop.run import landing, metadata
@@ -135,14 +135,30 @@ class TicketDispatchTest(LoopCase):
             self.assertFalse(numbered_branch(branch))
 
     def test_landing_creates_one_pr_reuses_it_and_checks_siblings_again(self):
-        row = self.rows[11] | {"assignment": self.plan, "card": {"status": {"name": "Active"}}}
+        store = self.enterContext(open_project(self.project.database))
+        plans = apply_selection(self.rows.values(), execution.snapshot(store))
+        self.assertEqual(list(plans), [11])
+        self.assertFalse(plans[11]["selected"])
+        changes = edit(plans, {"revision": "sample", "scope": "feature", "number": 10, "selected": True})
+        self.assertTrue(execution.update(store, 0, "running", changes))
+        self.rows = group()
+        attach_plans(REPO, self.rows)
+        apply_selection(self.rows.values(), execution.snapshot(store))
+        self.tracking.rows = list(self.rows.values())
+        self.check()
+        self.assertEqual([lease.issue for lease in self.leases()], [11])
+        self.assertEqual(list(self.orcas["mac"].worktrees), ["feat/10-11-12-verify"])
+        pins = ticket_groups.assignments(store)
+        self.assertEqual(pins, {11: self.plan, 12: self.plan})
+        for number, plan in pins.items():
+            self.rows[number]["assignment"] = plan
+        row = self.rows[11]
         _, info = read_ticket(row)
         path = progress_path(self.project.root, 11).with_name("pr-body.md")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("Title: A draft\n\n## Summary\nProof.\n\nCloses #11\nCloses #11\n")
         state = SimpleNamespace(key=(REPO, 11), issue=11, host=self.loop.local_host, worktree=str(self.dir),
                                 head_sha="a" * 40, failure=None, blocked=None, updated_at=self.clock.now)
-        store = self.enterContext(open_project(self.project.database))
         pulls = Mock()
         pulls.find.return_value = None
         pulls.create.return_value = {"number": 71}

@@ -3,9 +3,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from fleet.execution import edit
 from fleet.loop.decide import decide
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.reviews import reviewable
+from fleet.store import execution, open_project
 from fleet.tracking.api import Project, Tracking
 from fleet.tracking.poller import Poller, Response
 from tests.tracking.poller.test_poller import PROJECT, Clock, FakeGitHub
@@ -19,21 +21,37 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.tracking = Tracking({PROJECT["repository"]: Project(database, 2)}, self.poller)
         root = "/repos/sample/first/issues"
         issue = {"number": 41, "node_id": "I41", "state": "open", "updated_at": "unchanged",
-                 "type": {"name": "Task"}, "milestone": {"title": "M1"}, "body": "Kind: backend\nBranch: task/x",
+                 "title": "[App] Add field", "type": {"name": "Task"}, "milestone": {"number": 1, "title": "M1"},
+                 "body": "Kind: backend\nBranch: task/x",
                  "issue_dependencies_summary": {"total_blocked_by": 1}}
-        self.api.serve(root + "?per_page=100&page=1&state=all&sort=updated&direction=desc", [issue], "one")
+        parent = {"number": 40, "node_id": "I40", "state": "open", "updated_at": "unchanged",
+                  "title": "[App] Add form", "type": {"name": "Feature"}, "milestone": issue["milestone"]}
+        self.api.serve(root + "?per_page=100&page=1&state=all&sort=updated&direction=desc", [parent, issue], "one")
+        self.api.serve(root + "/40/sub_issues?per_page=100&page=1",
+                       [{"number": 41, "state": "open", "repository_url": "https://api.github.com/repos/sample/first"}], "child")
         card = {"id": "card", "project": {"number": 2, "owner": {"login": "sample"}}, "status": {"name": "Todo"}}
         details = self.api.issue_details("I41")
         details["projectItems"]["nodes"] = [card]
-        self.api.issue_details = lambda _: details
+        details["parent"] = {"number": 40, "state": "OPEN", "repository": {"nameWithOwner": PROJECT["repository"]}}
+        feature = self.api.issue_details("I40")
+        self.api.issue_details = lambda node: feature if node == "I40" else details
         self.path = root + "/41/dependencies/blocked_by?per_page=100&page=1"
+
+    def child(self):
+        repo = PROJECT["repository"]
+        return next(row for row in self.tracking.read("issues", repo, None)["data"] if row["number"] == 41)
 
     def check_gates(self, state, blocked, *, advance=360):
         if state:
             link = {"number": 3, "state": state, "repository_url": "https://api.github.com/repos/other/project"}
             self.api.serve(self.path, [link], state)
         self.poller.poll()
-        row, = self.tracking.read("issues", PROJECT["repository"], None)["data"]
+        with open_project(self.tracking.project(PROJECT["repository"]).database) as store:
+            if not execution.state(store)[0]:
+                changes = edit({41: self.child()["fleet_ticket"]}, {"scope": "ticket", "number": 41, "selected": True})
+                self.assertTrue(execution.update(store, 0, "running", changes))
+        row = self.child()
+        self.assertTrue(row["fleet_ticket"]["selected"])
         ticket, info = read_ticket(row)
         self.assertEqual(ticket.open_blockers, (3,) if blocked else ())
         self.assertEqual([action.kind for action in decide([ticket], [], self.clock.now)], [] if blocked else ["start"])
@@ -51,7 +69,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.check_gates("open", True)
         self.check_gates("closed", False)
         self.check_gates("open", True)
-        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I41"]])
+        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I40", "I41"]])
 
     def test_refresh_failure_keeps_the_known_blocker_and_retries(self):
         self.check_gates("open", True)
@@ -66,7 +84,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.api.replies[self.path] = lambda tag: Response(503, {}, None)
         self.check_gates(None, True, advance=3)
         self.check_gates("open", True, advance=357)
-        row, = self.tracking.read("issues", PROJECT["repository"], None)["data"]
+        row = self.child()
         self.assertEqual([link["state"] for link in row["blocked_by"]], ["CLOSED"])
         self.check_gates("open", True)
         self.check_gates("closed", False)
@@ -76,7 +94,7 @@ class BlockerFreshnessTest(unittest.TestCase):
         self.check_gates(None, False, advance=3)
         self.check_gates("open", False, advance=357)
         self.check_gates("open", True)
-        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I41"]])
+        self.assertEqual([v["ids"] for _, v in self.api.graph_calls if "ids" in v], [["I40", "I41"]])
 
 
 class BlockerRefreshTest(unittest.TestCase):

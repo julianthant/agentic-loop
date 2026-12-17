@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.run.ownership import guarded_close
@@ -69,3 +70,39 @@ class ReleaseRecoveryTest(ControlsCase):
         self.calls.side_effect = OrcaError("host unavailable")
         self.refused()
         self.assertEqual(self.accounts.reservations(seats.release_targets, self.database, 7), [self.hold])
+
+    def test_exact_recorded_exit_survives_a_missing_host_but_another_identity_does_not(self):
+        self.accounts.reservations(seats.record_exit, self.session.dispatch, 1, host="other",
+                                   terminal=self.session.terminal)
+        self.refused()
+        self.accounts.reservations(seats.record_exit, self.session.dispatch, 2, host="mac",
+                                   terminal=self.session.terminal)
+        self.calls.side_effect = OrcaError("host unavailable")
+        code, _, error = self.fleet(*ARGS)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.tracking.cards, REQUEUED)
+
+    def test_retargeting_during_proof_keeps_the_new_reservation(self):
+        self.orca.titles.pop(self.session.terminal)
+
+        def retarget(*args, **kwargs):
+            self.accounts.reservations(seats.note_dispatch, self.hold[0], self.session.dispatch, host="mac",
+                                       terminal=self.session.terminal, pane="new", worktree="/new", execution_host="host-a")
+            return {"hostScope": {"hostIds": ["host-a"]}, "terminals": []}
+
+        self.calls.side_effect = retarget
+        self.refused()
+        self.assertFalse(self.accounts.reservations(seats.verified_exit, self.session.dispatch, "mac", self.session.terminal))
+        self.assertTrue(self.accounts.reservations(seats.uncertain, self.hold[0]))
+
+    def test_replaced_coder_is_never_closed_or_requeued(self):
+        successor = replace(self.session, dispatch="launch-new", terminal="new-terminal")
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", successor, previously=self.session)
+        code, _, error = self.fleet(*ARGS)
+        self.assertNotEqual(code, 0)
+        self.assertIn("--request orchestrator-7", error)
+        self.assertEqual([row.session for row in self.leases()], [successor])
+        self.assertEqual(self.tracking.cards, [])
+        self.assertEqual(self.accounts.reservations(seats.release_targets, self.database, 7), [self.hold])
+        self.comment.assert_called_once()

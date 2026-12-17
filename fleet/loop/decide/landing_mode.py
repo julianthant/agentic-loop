@@ -1,4 +1,7 @@
 from fleet.config.project import BATCH_KEYS
+from fleet.loop.decide import held_or_nonwork
+
+HANDED_BACK = ("ci_pending", "ci_green")
 
 
 def batch_settings(config):
@@ -20,6 +23,14 @@ def paused_work(mode, pending, holders):
     if mode["phase"] == "cutover" and not mode["cutover"]["generation"]:
         return [state for state in pending if state.state in ("push", "landing") and may_prepare(mode, state, True)]
     return []
+
+
+def pinned_checks(mode, states, tickets):
+    if mode["phase"] != "cutover" or mode["cutover"]["generation"]:
+        return []
+    return [state for issue, state in sorted(states.items()) if state.state in HANDED_BACK and not state.blocked
+            and [issue, state.head_sha] in mode["cutover"]["heads"]
+            and (ticket := tickets.get(issue)) is not None and ticket.open and not held_or_nonwork(ticket)]
 
 
 def closed_work(mode, states, tickets, holders):

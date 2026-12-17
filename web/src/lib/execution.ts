@@ -2,6 +2,7 @@ export type Execution = {
   revision: string
   mode: 'running' | 'paused' | 'stopped'
   writable: boolean
+  roadmap_only: boolean
   operator_required: boolean
   tickets: Record<string, { selected: boolean; priority: number; rank: number | null }>
 }

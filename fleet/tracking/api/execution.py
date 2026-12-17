@@ -5,7 +5,7 @@ from .state import APIError
 from .worker_settings import local_settings
 
 
-def execution_settings(handler, tracking, repo, params, operator_required):
+def execution_settings(handler, tracking, repo, params, operator_required, roadmap_only):
     if not repo or params:
         raise APIError(400, "Expected a project repository")
     project = tracking.project(repo)
@@ -15,6 +15,8 @@ def execution_settings(handler, tracking, repo, params, operator_required):
         if not local:
             handler.authorize_operator()
         body = handler.body()
+        if roadmap_only and body.get("mode") == "running":
+            raise APIError(403, "The scheduler is disabled in Roadmap-only mode")
     sample = tracking.read("issues", repo, None)
     rows = sample.get("data") or []
     with open_project(project.database) as store:
@@ -33,4 +35,5 @@ def execution_settings(handler, tracking, repo, params, operator_required):
                 raise APIError(409, "Another operator changed this plan. Reload and review the selection.")
             view = selection_view(rows, execution.snapshot(store))
             tracking.events.publish("reset", {}, immediate=True)
-    handler.send_json(view | {"writable": local or operator_required, "operator_required": operator_required})
+    handler.send_json(view | {"writable": local or operator_required, "operator_required": operator_required,
+                              "roadmap_only": roadmap_only})

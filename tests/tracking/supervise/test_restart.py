@@ -25,7 +25,7 @@ class RestartCase(CodeCase):
         self.now = time()
         self.serve = partial(serve, clock=lambda: self.now)
         record_restart(self.accounts, self.started, "exiting")
-        self.args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[])
+        self.args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[], roadmap_only=False)
         self.sent = {}
         self.down = False
         self.orca = mock.Mock()
@@ -89,6 +89,22 @@ class RestartCase(CodeCase):
 
 
 class RetriedRestartTest(RestartCase):
+    def test_roadmap_only_serves_status_without_starting_the_loop_or_sending_alerts(self):
+        self.args.roadmap_only = True
+        with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])),
+              mock.patch("fleet.cli.serve.Supervisor") as supervisor,
+              ThreadPoolExecutor(max_workers=1) as executor):
+            worker = executor.submit(self.serve, self.args)
+            server = self.servers.get(timeout=5)
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+                    self.assertEqual(json.load(response)["sources"], {})
+            finally:
+                server.shutdown()
+            self.assertEqual(worker.result(timeout=10), 0)
+        supervisor.return_value.run.assert_not_called()
+        self.assertFalse(self.sent)
+
     def test_a_token_missing_on_the_first_start_and_present_on_the_second_recovers(self):
         with mock.patch.dict("os.environ", {"GH_TOKEN": "", "GITHUB_TOKEN": "",
                                             "FLEET_TOKEN_ERROR": "keyring timed out"}):

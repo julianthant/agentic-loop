@@ -46,10 +46,12 @@ export function ExecutionControls({ repo, children }: { repo: string; children: 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-auto font-semibold">Project execution · {state?.mode ?? 'Loading'}</h2>
         {(['running', 'paused', 'stopped'] as const).map((mode, index) => <button key={mode} className={headerButton} type="button"
-          disabled={busy || !state?.writable || state.mode === mode} onClick={() => void save({ mode })}>{['Start', 'Pause', 'Stop'][index]}</button>)}
+          disabled={busy || !state?.writable || state.mode === mode || (state.roadmap_only && mode === 'running')} onClick={() => void save({ mode })}>{['Start', 'Pause', 'Stop'][index]}</button>)}
         <button type="button" className={headerButton} disabled={busy} onClick={() => void refresh()}>Refresh</button>
       </div>
-      <p className="text-xs text-muted-foreground">Start admits selected work when the global loop is running. Pause lets current work finish. Stop asks coders to save handoffs at safe points. Reviews may finish.</p>
+      <p className="text-xs text-muted-foreground">{state?.roadmap_only
+        ? 'Roadmap only. You can adjust settings and plan tickets. The scheduler is off.'
+        : 'Start admits selected work when the global loop is running. Pause lets current work finish. Stop asks coders to save handoffs at safe points. Reviews may finish.'}</p>
       {state && !state.writable && <p role="status" className="text-sm">Execution controls are read-only on this connection.</p>}
       <ExecutionFeedback />
     </section>

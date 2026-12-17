@@ -39,11 +39,17 @@ class InstallTest(unittest.TestCase):
         self.environ = {"PATH": "/opt/tools/bin:/usr/bin", "FLEET_CONFIG_DIR": str(self.dir / "config")}
 
     def install(self, **flags):
-        args = Namespace(**({"roots": [self.root], "bind": None, "port": None, "host_name": []} | flags))
+        args = Namespace(**({"roots": [self.root], "bind": None, "port": None, "host_name": [], "roadmap_only": False} | flags))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = install.run_install(args, environ=self.environ, home=self.home, uid=501)
         return code, out.getvalue()
+
+    def test_roadmap_only_survives_service_restarts(self):
+        code, out = self.install(roadmap_only=True)
+        self.assertEqual(code, 0, out)
+        path = self.home / "Library" / "LaunchAgents" / "agentic-loop.fleet-serve.plist"
+        self.assertIn("--roadmap-only", plistlib.loads(path.read_bytes())["ProgramArguments"])
 
     def test_template_holds_no_machine_specific_path(self):
         text = install.TEMPLATE.read_text()

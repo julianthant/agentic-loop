@@ -27,7 +27,10 @@ class ExecutionTest(TestCase):
             n: {"cards": [{"id": str(n), "status": {"name": "Todo"}}]} for n in self.rows}
         poller.snapshot = lambda repo: self.sources
         self.tracking = Tracking({REPO: Project(root / "project.sqlite3")}, poller)
-        server = self.enterContext(make_server(("127.0.0.1", 0), self.tracking))
+        self.serve()
+
+    def serve(self, *, roadmap_only=False):
+        server = self.enterContext(make_server(("127.0.0.1", 0), self.tracking, roadmap_only=roadmap_only))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
@@ -48,6 +51,17 @@ class ExecutionTest(TestCase):
     def starts(self):
         rows = self.tracking.read("issues", REPO, None)["data"]
         return [action.issue for action in decide([read_ticket(row)[0] for row in rows], [], 0)]
+
+    def test_roadmap_only_allows_settings_but_refuses_start_and_loop_writes(self):
+        self.serve(roadmap_only=True)
+        view = self.request()
+        self.assertTrue(view["roadmap_only"])
+        selected = self.request(view, scope="ticket", number=11, selected=True)
+        self.assertTrue(selected["tickets"]["11"]["selected"])
+        self.request(selected, 403, mode="running")
+        self.assertEqual(self.request()["mode"], "paused")
+        self.url = self.url.split("/execution")[0] + "/loop/check"
+        self.request(selected, 403)
 
     def test_selection_priority_and_modes_control_dispatch_without_local_credentials(self):
         initial = self.request()

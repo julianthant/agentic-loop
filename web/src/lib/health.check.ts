@@ -1,3 +1,4 @@
+import { parseHealth, type SystemHealth } from './system-health.ts'
 import assert from 'node:assert/strict'
 import { chipOf, healthOf, readRunner, type RunnerReport, type SuiteRun } from './health.ts'
 import { apply, emptyStore } from './model.ts'
@@ -54,3 +55,14 @@ const none = await readRunner(async () => ({ pending: null, last_sha: null }), '
 assert.equal(healthOf(none, 220), null)
 
 assert.deepEqual(apply(emptyStore, 'runner', 'team/project', read).runner['team/project'], read)
+
+const system: SystemHealth = {
+  scope: 'fleet', status: 'healthy', roadmap_only: true, projects: [],
+  checks: [{ name: 'Fleet loop', status: 'healthy', detail: 'Intentionally disabled', recovery: null }],
+}
+assert.equal(parseHealth(system).roadmap_only, true)
+assert.throws(() => parseHealth({ ...system, checks: [] }))
+assert.throws(() => parseHealth({ ...system, status: 'critical' }))
+const outage = { ...system.checks[0], status: 'critical' as const, recovery: 'Check the loop' }
+assert.throws(() => parseHealth({ ...system, checks: [outage] }))
+assert.equal(parseHealth({ ...system, status: 'critical', checks: [outage] }).checks[0].recovery, 'Check the loop')

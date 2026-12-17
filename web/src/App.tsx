@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
+import { SystemHealthButton } from './components/system-health.tsx'
 import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
@@ -72,7 +73,7 @@ export default function App() {
           <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <UpdateStatus live={live} notice={notice} next={repo ? store.status?.next_poll_at?.[repo] : null} now={now} />
             {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
-            <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
+            <SystemHealthButton><LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} /></SystemHealthButton>
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
             <WorkerSettings issues={store.issues} needed={loopResult?.handoffs_needed ?? 0} />
           </div>

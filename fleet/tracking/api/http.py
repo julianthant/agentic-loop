@@ -24,6 +24,7 @@ from .ci_skips import write_ci_skip
 from .custody import read_custody, write_custody
 from .events import Observer
 from .execution import execution_settings
+from .health import health
 from .holds import card_arguments, write_field
 from .leases import write_lease
 from .outcomes import read_outcomes
@@ -35,7 +36,7 @@ from .worker_settings import worker_settings
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "workflow", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
-QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
+QUERIES = {"health": set(), "roadmap-health": set(), "issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
            "issues": {"repo", "number", "fresh", "comments"}, "runs": {"repo", "sha", "fresh"}, "workflow": {"repo", "name"}, "runner": {"repo", "sha", "run", "log", "state"},
            "outcomes": {"repo", "since"}}
@@ -61,7 +62,6 @@ def parse_target(target):
         raise APIError(400, "Invalid repo or number parameter")
     return route, query.pop("repo", [None])[0], {key: values[0] for key, values in query.items()}
 
-
 def issue_number(raw, label="Issue number"):
     if type(raw) is int:
         raw = str(raw)
@@ -79,8 +79,7 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
     if not loopback and not token:
         raise ValueError("A remote bind requires an API token")
 
-    observer = Observer(tracking)
-    slots, queue_seconds = BoundedSemaphore(HANDLERS), QUEUE_SECONDS
+    observer, slots, queue_seconds = Observer(tracking), BoundedSemaphore(HANDLERS), QUEUE_SECONDS
 
     class Server(ThreadingHTTPServer):
         request_queue_size = 128
@@ -288,6 +287,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
 
         def read(self, route, repo, params):
             raw_number = params.get("number")
+            if route in {"health", "roadmap-health"}:
+                return self.send_json(health(tracking, roadmap_only, fleet=route == "health"))
             if route == "events" and (repo is not None or params):
                 if not repo:
                     raise APIError(400, "Expected repo")
@@ -394,7 +395,6 @@ def finite_float(value):
 
 
 def unique_fields(pairs):
-    body = dict(pairs)
-    if len(body) != len(pairs):
+    if len(body := dict(pairs)) != len(pairs):
         raise ValueError("Duplicate JSON field")
     return body

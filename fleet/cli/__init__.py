@@ -12,7 +12,7 @@ from fleet.store.accounts import AccountsStoreError
 def main(argv=None):
     try:
         command = list(sys.argv[1:] if argv is None else argv)
-        if command[:1] not in (["start"], ["restart"], ["release"]) and command[:2] not in (
+        if command[:1] not in (["start"], ["restart"], ["release"], ["health"]) and command[:2] not in (
                 ["lease", "bind"], ["lease", "unbind"], ["lease", "show"]):
             retry = command[:2] in (["verdict", "PUSH"], ["verdict", "FIX"])
             if binding := export_environment(lease.require_claim, receipt=retry):
@@ -35,8 +35,9 @@ def main(argv=None):
     verbs.add_parser("status", help="print the framework version")
     lease.add_parser(verbs)
 
-    from fleet.cli import serve
+    from fleet.cli import health, serve
 
+    health.add_parser(verbs)
     serve.add_parser(verbs)
 
     from fleet.cli import loop

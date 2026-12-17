@@ -57,9 +57,11 @@ export function plannedKind(row: Row) {
 export function ticketGroups(by: Map<number, Row>) {
   const milestones = new Map<number | null, Map<number | null, FleetTicket[]>>()
   const seen = new Set<number>()
+  const tracking: Row[] = []
   let total = 0
   let issues = 0
   for (const row of by.values()) {
+    if (row.tracking_ticket && isOpen(row)) tracking.push(row)
     const ticket = row.fleet_ticket
     if (!ticket || seen.has(ticket.issues[0])) continue
     seen.add(ticket.issues[0])
@@ -80,7 +82,14 @@ export function ticketGroups(by: Map<number, Row>) {
       id, parent: id == null ? null : by.get(id), standalone: id != null && tickets[0].feature == null, tickets: tickets.sort((a, b) => a.issues[0] - b.issues[0]),
     })),
   }))
-  return { total, issues, groups }
+  return { total, issues, groups, tracking: tracking.sort((a, b) => a.number - b.number) }
+}
+
+function currentWait(row: Row): Row {
+  const resolved = row.resolved_wait
+  if (!resolved || !row.card) return row
+  const step = resolved.remaining ? { text: resolved.remaining } : null
+  return { ...row, card: { ...row.card, status: { name: step ? 'Held' : 'Todo' }, step } }
 }
 
 export function ticketRows(rows: Row[], repo: string): Row[] {
@@ -97,7 +106,7 @@ export function ticketRows(rows: Row[], repo: string): Row[] {
     }
   }
   const translate = (refs: Row['blocked_by']) => refs?.map(ref => local(ref) ? { ...ref, number: leaders.get(ref.number) ?? ref.number } : ref)
-  return rows.filter(row => !leaders.has(row.number) || leaders.get(row.number) === row.number).map(row => {
+  return rows.filter(row => !leaders.has(row.number) || leaders.get(row.number) === row.number).map(currentWait).map(row => {
     const plan = row.fleet_ticket
     if (!plan || plan.issues[0] !== row.number) return { ...row, blocked_by: translate(row.blocked_by) }
     const parent = plan.feature == null ? undefined : by.get(plan.feature)

@@ -37,6 +37,24 @@ class TicketPlanTest(TestCase):
         self.assertEqual(second["branch"], "fix/12-fix-token-expiry")
         self.assertEqual(plan_tickets(REPO, list(reversed(rows))), tickets)
 
+    def test_standalone_has_its_own_identity_without_inventing_a_parent(self):
+        row = issue(17, "[Auth] Restore sessions", parent=None, type={"name": "Bug"})
+        [ticket] = plan_tickets(REPO, [row])
+        self.assertEqual((ticket["feature"], ticket["issues"], ticket["status"]), (None, [17], "ready"))
+        self.assertEqual(ticket["branch"], "fix/17-restore-sessions")
+        self.assertIn("Closes #17", ticket["pr_body"])
+        self.assertNotIn("under #", ticket["pr_body"])
+        for change, status in (({"labels": [{"name": "later"}]}, "held"),
+                               ({"blocked_by": [link(19)]}, "blocked"),
+                               ({"milestone": None}, "check"),
+                               ({"sub_issues": [link(20)]}, "check"),
+                               ({"contract": {"findings": [{"field": "Standalone"}]}}, "check"),
+                               ({"labels": [{"name": "fleet:batch:example"}]}, "check")):
+            with self.subTest(change=change):
+                self.assertEqual(plan_tickets(REPO, [row | change])[0]["status"], status)
+        del row["parent"]
+        self.assertEqual(plan_tickets(REPO, [row])[0]["status"], "check")
+
     def test_batch_has_one_pr_and_keeps_commit_references_granular(self):
         rows = [feature(), issue(13, "[Auth] Add endpoint tests", batch="email-verification", labels=[
             {"name": "fleet:batch:email-verification"}, {"name": "test"}]),

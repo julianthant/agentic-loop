@@ -10,7 +10,7 @@ publishing, admission or dispatch reads them. Exit 1 means the report could not 
 Open **Fleet tickets** in the Roadmap section. The preview groups open work by milestone and feature. Expand a branch to see suggested commit messages, a PR title and a description. Opening the preview makes no assignments or GitHub changes. When Fleet is running, the scheduler uses the plan for labelled groups and for native sub-issues without an explicit legacy branch.
 
 1. Put a feature in an open GitHub milestone. Give its issues short titles such as `[Auth] Add email verification`.
-2. Add each piece of work as a native sub-issue. A child can inherit the feature’s milestone. Give each child a project card and the Task or Bug type. A conflicting milestone or missing parent link needs correction.
+2. Add each piece of work as a native sub-issue. A child can inherit the feature’s milestone. Give each child a project card and the Task or Bug type. A conflicting milestone needs correction. A Task or Bug with no parent or children can instead run as a standalone ticket.
 3. Leave a sub-issue unlabelled for one ticket and one PR. To combine siblings, give each the same GitHub label, such as `fleet:batch:email-verification`. Use a short kebab-case name after `fleet:batch:`. The same label on another feature, milestone or repository creates a separate group. Before work starts, removing a label returns the issue to its own ticket on the next tracking update.
 4. Use GitHub’s blocked-by relationship for dependencies. An open blocker on a feature or any member holds the whole ticket. A blocker between two members still counts. Split them if the first needs to merge before the second can start.
 
@@ -24,7 +24,11 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 Each open ticket has one Roadmap status. **Blocked** means an open dependency or a recorded block prevents work. **Held** covers other waits, setup checks and work already underway. **Available** means the ticket has no known hold or blocker. Activation, worker capacity and dispatch checks still apply.
 
-A ticket without a parent gets its own feature row named from its GitHub title. This leaves GitHub links and dispatch rules unchanged. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
+A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
+
+**Tracking only** lists open features, untyped parents and coordination records. These entries have GitHub issue numbers but no separate worker or PR. Selecting a feature activates its current work tickets.
+
+Fleet clears a dependency wait locally when fresh GitHub links confirm every blocker is closed and the card names a matching dependency. The original board status stays visible under GitHub. A separate instruction on the card keeps the ticket held. Reopening a dependency blocks work again.
 
 ### Running a project
 

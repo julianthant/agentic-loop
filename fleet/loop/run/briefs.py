@@ -13,7 +13,8 @@ def ticket_lines(plan):
     if not plan:
         return []
     numbers = ", ".join(f"#{number}" for number in plan["issues"])
-    return [f"One ticket and one PR under feature #{plan['feature']}. Read every issue and its rulings via Fleet tracking.",
+    scope = f" under feature #{plan['feature']}" if plan["feature"] is not None else ""
+    return [f"One ticket and one PR{scope}. Read every issue and its rulings via Fleet tracking.",
             f"Cover all acceptance items for {numbers}. Use only #{plan['issues'][0]} for lease commands and progress.",
             "Number acceptance items and rulings consecutively in child order. Post evidence on its own issue.",
             f"Use the assigned branch {plan['branch']} for the whole ticket."]

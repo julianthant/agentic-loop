@@ -1,7 +1,7 @@
 import re
 from collections import defaultdict
 
-from fleet.loop.decide import HOLD_LABELS, HOLD_STATE
+from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, TICKET_TYPES
 
 BATCH = "fleet:batch:"
 TYPES = {"feat", "fix", "refactor", "test", "chore"}
@@ -61,19 +61,39 @@ def reference(repo, ref):
     return f"{prefix}#{ref['number']}"
 
 
-def feature(row):
+def tracking_kind(row):
     kind = (row.get("type") or {}).get("name")
     if (row.get("contract") or {}).get("record") == "coordination":
-        return False
-    return kind == "Feature" or not kind and bool(row.get("sub_issues"))
+        return "coordination"
+    if kind == "Feature":
+        return "feature"
+    return "parent" if not kind and row.get("sub_issues") else None
+
+
+def standalone(row):
+    return ("parent" in row and row["parent"] is None and row.get("sub_issues") == []
+            and (row.get("type") or {}).get("name") in TICKET_TYPES)
+
+
+def card_status(row):
+    resolved = row.get("resolved_wait")
+    if resolved:
+        return "Held" if resolved["remaining"] else "Todo"
+    return ((row.get("card") or {}).get("status") or {}).get("name")
 
 
 def placement(repo, row, by_number, children):
     link = row.get("parent")
+    if standalone(row):
+        if batch_name(row)[0]:
+            return None, "A batch needs siblings under a shared feature."
+        if any(item["field"] == "Standalone" for item in (row.get("contract") or {}).get("findings", [])):
+            return None, "Check the standalone approval."
+        return None, None
     if not link or not local(repo, link):
         return None, "Link an open feature in this project."
     parent = by_number.get(link["number"])
-    if not parent or parent.get("state") != "open" or link.get("state") != "OPEN" or not feature(parent):
+    if not parent or parent.get("state") != "open" or link.get("state") != "OPEN" or tracking_kind(parent) not in ("feature", "parent"):
         return None, f"Check the parent feature #{link['number']}."
     if (parent["number"], row["number"]) not in children:
         return None, f"Check both sides of the link to #{parent['number']}."
@@ -117,10 +137,11 @@ def inspect_group(repo, parent, members, stale, problems):
             held = True
         if row is parent:
             continue
-        status = (card.get("status") or {}).get("name")
+        status = card_status(row)
         if not status:
             problems.add(f"Check the project card for #{number}.")
-        elif status != "Todo":
+        elif status != "Todo" or row.get("waiting") or (row.get("attention") or {}).get("state") in (
+                "operator", "unknown", "stale", "orchestrator"):
             held = True
         if row.get("leases") or row.get("round"):
             active = True
@@ -147,7 +168,7 @@ def plan_tickets(repo, rows, *, stale=False):
     groups, problems = defaultdict(list), defaultdict(set)
     for number in sorted(by_number):
         row = by_number[number]
-        if feature(row) or (row.get("contract") or {}).get("record") == "coordination":
+        if tracking_kind(row):
             continue
         parent, problem = placement(repo, row, by_number, children)
         batch, invalid = batch_name(row)
@@ -176,7 +197,7 @@ def plan_tickets(repo, rows, *, stale=False):
 
 def managed(row):
     batch, problem = batch_name(row)
-    return bool(batch or problem or row.get("parent") and not re.search(
+    return bool(batch or problem or (row.get("parent") or standalone(row)) and not re.search(
         r"^Branch:[ \t]*`?(?:task|feasibility)/", row.get("body") or "", re.I | re.M))
 
 

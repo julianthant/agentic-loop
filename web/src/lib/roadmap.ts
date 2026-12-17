@@ -316,8 +316,8 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const frees = [...new Map([f, ...list].flatMap((x) => unblocks.get(x.number) ?? []).filter((x) => !own.has(x.number)).map((x) => [x.number, x])).values()]
     return { kind: kinds[0] ?? 'done', tickets, done: tickets.filter((t) => !isOpen(t)).length, running: kinds.filter((k) => k === 'run').length, waits, frees }
   }
-
-  const views = milestones.map((ms) => {
+  const active = new Set(feed.filter(isOpen).map(msOf))
+  const views = milestones.filter((ms) => ms.state === 'open' && active.has(ms.number)).map((ms) => {
     const list = items.filter((row) => msOf(row) === ms.number)
     const feats = heads.filter(isOpen).flatMap((f) => {
       if (!ticketed(f)) return msOf(f) === ms.number ? [{ f, s: featureState(f, []) }] : []

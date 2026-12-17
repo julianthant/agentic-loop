@@ -11,11 +11,11 @@ from fleet.execution import digest
 from fleet.github.client import GitHub
 from fleet.github.labels import update_labels
 from fleet.github.tickets import branch_name, tier_kind_lines
-from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
+from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, TICKET_TYPES, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.followups import linked_pulls
 from fleet.loop.run.jobs import CARD_RETRY
-from fleet.ticket_plan import identity, managed
+from fleet.ticket_plan import card_status, identity, local, managed, plan_tickets
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -272,7 +272,7 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
         problem = f"Already assigned to #{plan['issues'][0]}."
         plan = None
     card = row.get("card") or {}
-    status = (card.get("status") or {}).get("name")
+    status = card_status(row)
     milestone = (row.get("milestone") or {}).get("title")
     links = [link for link in row.get("blocked_by") or []
              if link.get("state") == "OPEN" or row.get("blocked_by_stale")]
@@ -303,6 +303,19 @@ def issue_comments(row):
     return tuple(comments) if isinstance(comments, list) else ()
 
 
+def verify_selection(tracking, repo, row, key):
+    rows = [row]
+    parent = row.get("parent")
+    if parent and local(repo, parent):
+        rows.append(tracking.start_issue(repo, parent["number"]))
+    tickets = [t for t in plan_tickets(repo, rows) if t["issues"] == [row["number"]]]
+    if len(tickets) != 1 or tickets[0]["status"] != "ready" or (row.get("type") or {}).get("name") not in TICKET_TYPES:
+        raise TrackingError("The selected ticket is no longer ready")
+    current = identity(tickets[0]) | {"branch": _branch(row.get("body"))}
+    if digest(current) != key:
+        raise TrackingError("The selected ticket changed before dispatch")
+
+
 def fresh_coder_info(tracking, project, info, *, starting=False):
     row = decision_issue(tracking, project.repository, info.issue, allow_poll=not starting)
     if info.plan:
@@ -311,6 +324,8 @@ def fresh_coder_info(tracking, project, info, *, starting=False):
     elif starting:
         if row.get("assignment") or managed(row):
             raise TrackingError("Refresh the ticket plan before starting this issue")
+        if info.selection_key:
+            verify_selection(tracking, project.repository, row, info.selection_key)
     if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
         raise TrackingError("ticket is held")
     if starting:

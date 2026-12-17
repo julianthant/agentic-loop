@@ -32,6 +32,12 @@ assert.equal(featureReadiness(rows[0], [rows[1], rows[3]]), 'ready')
 assert.equal(featureReadiness(rows[0], [rows[1], solo[1]]), 'blk')
 assert.equal(readiness(row(11, { ...ticket, status: 'active' })), 'held')
 
+const parentEntry = { ...row(10), tracking_ticket: 'feature' as const }
+const entries = ticketGroups(new Map([parentEntry, rows[3], row(12)].map(item => [item.number, item])))
+assert.deepEqual([entries.total, entries.issues, entries.tracking.map(item => item.number)], [1, 2, [10]])
+const organizer = { ...row(16), tracking_ticket: 'parent' as const, sub_issues: [{ number: 17, state: 'CLOSED' }] }
+assert.equal(build([organizer], [], 'owner/repo').overall.total, 0)
+
 const grouped = ticketRows([
   row(11, ticket), row(12),
   { ...row(13), blocked_by: [{ number: 12, state: 'open' }] },
@@ -61,6 +67,16 @@ assert.deepEqual(inherited.find(item => item.number === 11)?.blocked_by?.map(ref
 const busySibling = { ...row(12), leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }
 assert.deepEqual(ticketRows([row(11, ticket), busySibling], 'owner/repo').map(item => item.number), [11, 12])
 assert.deepEqual(ticketRows([row(12, ticket)], 'owner/repo').map(item => item.number), [12])
+
+const oldWait = { ...row(24, { ...ticket, issues: [24] }), card: { status: { name: 'Blocked' }, step: { text: 'Waiting for #9' } },
+  resolved_wait: { closed: '#9', remaining: '' } }
+const cleared = build([oldWait], [], 'owner/repo')
+assert.equal(readiness(cleared.by.get(24)!), 'ready')
+assert.equal(cleared.sourceBy.get(24)?.card?.status?.name, 'Blocked')
+assert.equal(cleared.by.get(24)?.card?.step, null)
+const [deferred] = ticketRows([{ ...oldWait, resolved_wait: { closed: '#9', remaining: 'Keep parked' } }], 'owner/repo')
+assert.equal(readiness(deferred), 'held')
+assert.equal(deferred.card?.step?.text, 'Keep parked')
 
 const dependent: Row = {
   ...row(13, { ...ticket, issues: [13], status: 'blocked' }),

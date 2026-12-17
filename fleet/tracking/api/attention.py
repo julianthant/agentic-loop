@@ -3,9 +3,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 
-from fleet.loop.decide import HOLD_LABELS, approval
+from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, approval
 from fleet.loop.mail import overdue_question
-from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs
+from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs, ref_names
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS, round_waits, settle_key
 from fleet.loop.run.gates import GATE_PENDING, handed_back_at
 from fleet.store.accounts import AccountsStoreError
@@ -100,7 +100,7 @@ def operator_decisions(row, item, reasons):
         decisions.append({"id": linked, "text": item.open[linked]})
     elif hold.get("kind") == "operator":
         decisions.append({"id": f"hold:{hold['op']}", "text": step or None})
-    elif not hold and not item.settled and (card.get("stage") or {}).get("name") == "Needs you":
+    elif not hold and not item.settled and (card.get("stage") or {}).get("name") == HOLD_STATE:
         decisions.append({"id": "card", "text": step or None})
 
     if item.gate:
@@ -134,13 +134,47 @@ def dependencies(row, repo, lookup, step):
     return blockers, unknown
 
 
+def resolved_wait(row, repo, step):
+    card = row.get("card") or {}
+    if ((card.get("status") or {}).get("name") not in ("Blocked", "Waiting")
+            or (card.get("stage") or {}).get("name") == HOLD_STATE or row.get("round")
+            or row.get("leases") or row.get("waiting") or row.get("assignment")):
+        return None
+    labels = {label["name"].casefold() for label in row.get("labels") or []}
+    if labels & HOLD_LABELS or any(name.startswith("wait:") and name != "wait:ticket" for name in labels):
+        return None
+    links = row.get("blocked_by")
+    if not links or any(ref.get("state") != "CLOSED" for ref in links):
+        return None
+    closed = {(((ref.get("repository") or {}).get("nameWithOwner") or repo).casefold(), ref["number"])
+              for ref in links}
+    clause, _, remaining = step.partition(";")
+    match = re.fullmatch(r"Waiting on:\s*(?:issue|ticket):\s*#?(\d+) in ([\w.-]+(?:/[\w.-]+)?)", clause, re.I)
+    if match:
+        project = match[2].casefold()
+        refs = {key for key in closed if key[1] == int(match[1]) and project in (key[0], key[0].split("/")[-1])}
+        if len(refs) != 1:
+            return None
+    elif re.fullmatch(r"Waiting for (?:[\w.-]+/[\w.-]+)?#\d+(?:, (?:[\w.-]+/[\w.-]+)?#\d+)*", clause, re.I):
+        refs = dependency_refs("Waiting on: " + clause[len("Waiting for "):], repo)
+    elif re.fullmatch(r"Waiting on:\s*(?:(?:issue|ticket):\s*#?\d+|(?:[\w.-]+/[\w.-]+)?#\d+)", clause, re.I):
+        refs = dependency_refs(clause, repo)
+    else:
+        return None
+    if refs and refs <= closed:
+        return {"closed": ref_names(repo, refs), "remaining": remaining.strip()}
+    return None
+
+
 def attention(row, repo, item, sources, lookup):
     pull = row.get("pull_request") or {}
     if row.get("state") == "closed" or pull.get("merged_at") or pull.get("state") == "MERGED":
         return row | {"attention": {"state": "none", "decisions": [], "blockers": [], "delivery": None}}
     outdated = bool(row.get("blocked_by_stale") or any(stale(sources[key]) for key in ("issues", "issue_details", "pulls")))
     reasons = wait_reasons(row)
-    refs, missing = ([], False) if outdated else dependencies(row, repo, lookup, reasons[1])
+    resolved = None if outdated or item.hold else resolved_wait(row, repo, reasons[1])
+    step = resolved["remaining"] if resolved else reasons[1]
+    refs, missing = ([], False) if outdated else dependencies(row, repo, lookup, step)
     decisions = operator_decisions(row, item, reasons)
     if outdated:
         state = "stale"
@@ -160,6 +194,8 @@ def attention(row, repo, item, sources, lookup):
         state = "unknown"
     else:
         state = "none"
+    if resolved and state == "none":
+        row = row | {"resolved_wait": resolved}
     return row | {"attention": {"state": state, "decisions": decisions, "blockers": refs, "delivery": item.delivery}}
 
 

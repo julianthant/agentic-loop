@@ -83,7 +83,6 @@ class PausedHandbackTest(LandingCycleCase):
         commit_runs = self.loop.tracking.commit_runs
 
         def read_during_rollback(repo, sha):
-            # Try the real drain without waiting on the suspended check in this thread.
             lock = partial(landing_cycle.landing_lock, blocking=False)
             with patch.object(landing_switch, "landing_lock", lock), self.assertRaises(BlockingIOError):
                 self.drain()

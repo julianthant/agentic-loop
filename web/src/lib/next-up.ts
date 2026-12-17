@@ -1,4 +1,4 @@
-import { awaitsOperator, isOpen, type Ref, type Row } from './model.ts'
+import { awaitsOperator, holdLabel, isOpen, type Ref, type Row } from './model.ts'
 
 const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
 const byNumber = (a: Row, b: Row) => a.number - b.number
@@ -13,7 +13,8 @@ const refName = (ref: Ref, repo: string) => {
 function skipReason(row: Row, repo: string) {
   const type = row.type?.name
   if (!type || !TICKET_TYPES.includes(type)) return type ? `A ${type}, not a Task or Bug` : 'No type, not a Task or Bug'
-  if (row.labels?.some((label) => label.name === 'later')) return 'Labelled later'
+  const hold = holdLabel(row)
+  if (hold) return `Labelled ${hold}`
   if (row.card?.stage?.name === 'Needs you') return row.attention && !awaitsOperator(row) ? 'Fleet has not cleared the answered card' : 'Card is Needs you'
   const status = row.card?.status?.name
   if (status !== 'Todo') return status ? `Card is ${status}, not Todo` : 'No card status, not Todo'

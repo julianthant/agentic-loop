@@ -105,7 +105,7 @@ Issue lists, numbered reads and issue stream updates include `attention`. Read i
 
 | State | Meaning |
 | --- | --- |
-| `operator` | An open linked question, operator hold, explicit person wait or protected approval needs a decision. A pending landing gate appears only after proof handback, regardless of its name. |
+| `operator` | An open linked question, operator hold on a ticket that is not deferred, explicit person wait or protected approval needs a decision. A pending landing gate appears only after proof handback, regardless of its name. |
 | `orchestrator` | Fleet has an ordinary worker question or a wait for the orchestrator. See `waiting.questions` for the messages. |
 | `waiting` | An open dependency blocks the ticket. |
 | `answered` | The answer or settlement matches the current wait. Delivery may still need work. |
@@ -125,6 +125,14 @@ An answer stays tied to the current step when the worker starts its next turn. A
 delivered during active work on a recorded step leaves an inactive receipt and schedules
 no prompt. Recording a new step ends that match even when the wording repeats. A linked
 question keeps its own identity across step changes.
+
+A deferred ticket asks for no decision. Tracking treats a ticket as deferred only when its Status is
+Held, it carries the `held` or `later` label, its recorded hold is a settled operator hold, and it has
+no lease, stored round, open question or approval gate. Its operator hold then adds nothing to
+`decisions`, and `state` is `none`, or `waiting`, `unknown` or `stale` when a dependency or source
+says so. Step text is not read as a request: ask through a linked question or an approval gate, which
+stay visible on a Held ticket. Removing the label or the Held status brings the hold's decision back.
+The stored hold, card and scheduling do not change.
 
 A backstop settlement matches the same round, dispatch, reason and step within the loop's
 settlement window. The display leaves the original card, labels, round and scheduling inputs intact.

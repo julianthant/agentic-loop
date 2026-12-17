@@ -191,13 +191,22 @@ class DecisionsStore:
                 settled.add(question)
         return settled
 
-    def settle_stranded(self, forwards, now=None):
+    def settle_stranded(self, forwards, now=None, *, manual=False):
         settled_at = time() if now is None else now
         outcomes = {}
         with self._connect() as connection:
             for question, forward_id in forwards.items():
                 held = connection.execute(
-                    "SELECT answer IS NOT NULL AND answer != 'held' AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                    "SELECT kind, forward_id, answer IS NOT NULL AND answer != 'held' AS stored "
+                    "FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                if manual:
+                    if held is None:
+                        continue
+                    if held["kind"] in ("question", "stop"):
+                        raise ValueError(
+                            f"cannot settle worker request {question}; answer it through the mail session "
+                            "or let Fleet finish delivering the existing reply")
+                    forward_id = held["forward_id"]
                 connection.execute(
                     "INSERT OR REPLACE INTO backstop_settlements SELECT settle_key, issue, wait, ? FROM decisions "
                     "JOIN backstop_waits USING (message_id) WHERE message_id = ? AND kind = 'stuck'", (settled_at, question))

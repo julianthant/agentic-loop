@@ -11,6 +11,13 @@ const refName = (ref: Ref, repo: string) => {
 }
 
 function skipReason(row: Row, repo: string) {
+  if (row.fleet_ticket) {
+    const ticket = row.fleet_ticket
+    if (!ticket.selected) return 'Not activated'
+    if (ticket.status !== 'ready') return ticket.reasons.join(' · ') || ticket.status
+    if (ticket.rank == null) return 'Waiting for execution admission'
+    return null
+  }
   const type = row.type?.name
   if (!type || !TICKET_TYPES.includes(type)) return type ? `A ${type}, not a Task or Bug` : 'No type, not a Task or Bug'
   const hold = holdLabel(row)
@@ -24,7 +31,7 @@ function skipReason(row: Row, repo: string) {
 }
 
 export function nextUp(rows: Row[], repo = '') {
-  const open = rows.filter(isOpen).sort(byNumber)
+  const open = rows.filter(isOpen).sort((a, b) => (a.fleet_ticket?.rank ?? Infinity) - (b.fleet_ticket?.rank ?? Infinity) || byNumber(a, b))
   const busy = new Map<string, number>()
   for (const row of open) if (row.leases.length) for (const file of ceilingOf(row)) busy.set(file, row.number)
   const next: Row[] = [], waiting: Waiting[] = []

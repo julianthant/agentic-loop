@@ -7,6 +7,7 @@ from time import time
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
 from fleet.loop.run.custody import note_worker_refusal, quiet_hosts
+from fleet.loop.run.execution import resume_allowed
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -14,7 +15,7 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
-from fleet.store import Lease, LeaseSession, StoreError, open_project, ticket_capacity, ticket_groups
+from fleet.store import Lease, LeaseSession, StoreError, execution, open_project, ticket_capacity, ticket_groups
 
 
 @dataclass
@@ -40,7 +41,7 @@ class NewWorktree:
                 try:
                     self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
                 except (OrcaError, OSError, StoreError):
-                    if self.plan:
+                    if self.plan and self.created is None:
                         ticket_groups.cancel_unused(store, self.issue)
                     raise
         return self.path
@@ -145,6 +146,12 @@ def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire,
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None, project_rounds=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
+    if starting or action.kind == "restart":
+        with open_project(project.database) as store:
+            if execution.stopped(store):
+                return "waiting: project stopped"
+            if ticket_capacity.deferred(round_state) and not resume_allowed(store, action.issue):
+                return "waiting: project execution paused or ticket on hold"
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
         return f"waiting: {reason}"
     down = loop._down()

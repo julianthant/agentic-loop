@@ -194,7 +194,7 @@ export function TicketName({ row, className, children }: { row: Row; className?:
     <Pop narrow label={`About #${row.number}`} trigger={
       <button type="button" aria-label={`#${row.number} ${name}, what this ticket is about`}
         className={cn('rounded-sm text-left decoration-faint underline-offset-3 [overflow-wrap:anywhere] hover:underline data-[state=open]:underline', className)}>
-        {children ?? name}
+        {children ?? name}{row.fleet_ticket && row.fleet_ticket.issues.length > 1 && <span className="ml-1 text-muted-foreground">· {row.fleet_ticket.issues.map(n => `#${n}`).join(' + ')}</span>}
       </button>
     }><Explanation row={row} /></Pop>
   )

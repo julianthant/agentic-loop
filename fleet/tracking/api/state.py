@@ -5,11 +5,12 @@ from threading import Lock, local
 from time import time
 
 from fleet.config.machine import WSL_HOST
+from fleet.execution import apply_selection
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.loop.mail import overdue_question
 from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.loop.run._dependency_wait import PROSE_REF, blockers
-from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
+from fleet.store import DecisionsStore, StoreError, coder_sessions, execution, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
@@ -271,7 +272,9 @@ class Tracking:
         }
         outdated = any(stale(sources[key]) for key in ("issues", "issue_details", "pulls"))
         attach_plans(repo, issues, stale=outdated)
-        return sample | {"data": list(issues.values())}
+        with open_project(self.project(repo).database) as store:
+            apply_selection(issues.values(), execution.snapshot(store))
+        return sample | {"data": list(issues.values()), "execution_fresh": not outdated}
 
     def test_slots(self):
         return {"capacity": 0, "holders": []}

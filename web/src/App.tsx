@@ -17,6 +17,7 @@ import { clock, custodyLines, staleSources, withSignals } from './lib/panels.ts'
 import { updateNotice } from './lib/updates.ts'
 import { CiPanel, LoopButton, UpdateStatus } from './panels.tsx'
 import { WorkerSettings } from './worker-settings.tsx'
+import { ExecutionControls } from './components/execution.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
@@ -89,7 +90,7 @@ export default function App() {
               <a key={jump.href} href={jump.href} className="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground">{jump.label}</a>
             ))}
           </nav>
-          <div key={repo} className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
+          <ExecutionControls key={repo} repo={repo}><div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
             <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
               {(custodyShown || needsShown) && (
                 <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
@@ -108,7 +109,7 @@ export default function App() {
               </>
             )}
             <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
-          </div>
+          </div></ExecutionControls>
         </>
       )}
       <Toast toast={toast} onDismiss={dismissToast} />

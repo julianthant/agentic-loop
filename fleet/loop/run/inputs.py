@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
+from fleet.execution import digest
 from fleet.github.client import GitHub
 from fleet.github.labels import update_labels
 from fleet.github.tickets import branch_name, tier_kind_lines
@@ -14,7 +15,7 @@ from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.followups import linked_pulls
 from fleet.loop.run.jobs import CARD_RETRY
-from fleet.ticket_plan import managed
+from fleet.ticket_plan import identity, managed
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -232,6 +233,7 @@ class TicketInfo:
     body: str = ""
     pulls: tuple = ()
     plan: dict | None = None
+    selection_key: str | None = None
 
 
 def _line(body, name):
@@ -283,13 +285,16 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
+        queue_rank=(row.get("fleet_ticket") or {}).get("rank"),
         blocker_refs=tuple(((link.get("repository") or {}).get("nameWithOwner"), link["number"]) for link in links),
     )
     gate = _line(row.get("body"), "Gate") or "none"
     branch = plan["branch"] if plan else _branch(row.get("body")) or f"task/{number}"
+    proposal = row.get("fleet_ticket") or {}
+    selection_key = digest(identity(proposal)) if not plan and proposal.get("selected") else None
     info = TicketInfo(number, row.get("title") or "", kind, branch,
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
-                      issue_comments(row), row.get("body") or "", linked_pulls(row), plan)
+                      issue_comments(row), row.get("body") or "", linked_pulls(row), plan, selection_key)
     return ticket, info
 
 

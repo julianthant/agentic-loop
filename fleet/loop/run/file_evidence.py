@@ -2,6 +2,7 @@ import json
 
 from fleet.github.checkout import ensure_commit, git
 from fleet.github.client import GitHub
+from fleet.github.branches import worker_branch_problem
 from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import failed_run_jobs
@@ -104,7 +105,7 @@ def candidates(tracking, state, tip, base, root, paths, *, after=None):
     heads = tracking.heads(repo)
     runs = tracking.runs(repo).values()
     branches = {run["head_branch"] for run in runs if run.get("path") in paths
-                and (run.get("head_branch") or "").startswith("task/")
+                and not worker_branch_problem(run.get("head_branch") or "")
                 and heads.get(run["head_branch"]) == run.get("head_sha")}
     for branch in sorted(branches):
         head = heads[branch]

@@ -9,7 +9,7 @@ from fleet.config import machine
 from fleet.config.project import ConfigError
 from fleet.config.worker_settings import account_settings, read_overrides, save_settings, updated_settings
 from fleet.orca.custody import host_lock
-from fleet.store import open_project, ticket_capacity
+from fleet.store import execution, open_project, ticket_capacity
 
 from .state import APIError
 
@@ -45,6 +45,9 @@ def check_project_handoff(store, repo, lease):
     except (ConfigError, OSError) as error:
         raise APIError(503, "Cannot verify the current project handoff settings.") from error
     leases = store.list_leases()
+    if (not current["paused"] and lease and lease.role == "coder" and execution.stopped(store)
+            and not store.pending_control(lease.issue) and sum(item.issue == lease.issue for item in leases) == 1):
+        return
     active = {repo: len(ticket_capacity.active(store.ticket_rounds(repo), leases))}
     rows = workers(leases, current.get("worker_accounts", {}), time())
     chosen, _ = project_choices(current["project_limits"], active, rows, current.get("project_handoffs", set()))

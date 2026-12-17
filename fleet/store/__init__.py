@@ -26,6 +26,7 @@ from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
+from .execution import create_execution
 from .landing import SLOT_SCHEMA
 from .outcomes import create_outcomes
 from .owned import OWNED_SCHEMA, backfill_owned
@@ -302,6 +303,7 @@ def open_project(path, *, clock=time, accounts=None):
                 create_authors(connection)
                 migrate_tickets(connection)
                 create_groups(connection)
+                create_execution(connection)
                 for statement in SLOT_SCHEMA:
                     connection.execute(statement)
                 if "held_at" not in {row["name"] for row in connection.execute("PRAGMA table_info(landing_slot)")}:

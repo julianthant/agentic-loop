@@ -34,11 +34,16 @@ def verify_group(tracking, repo, leader, plan, *, starting=False, pull=None):
     read = tracking.start_issue if starting else tracking.fresh_issue
     parent = read(repo, plan["feature"])
     members = [leader, *(read(repo, number) for number in plan["issues"][1:])]
-    if starting or plan["batch_label"]:
-        current = next((row for row in tracking.issues(repo) if row["number"] == leader["number"]), {})
+    snapshot = {row["number"]: row for row in tracking.issues(repo)} if starting or plan["batch_label"] else {}
+    if starting:
+        current = snapshot.get(leader["number"], {})
         if current.get("start_problem") or (current.get("assignment") or current.get("planned")) != plan:
             raise TrackingError("The GitHub group no longer matches the assigned ticket")
     rows = [parent]
+    known = set(plan["issues"])
+    for ref in parent.get("sub_issues") or []:
+        if plan["batch_label"] and local(repo, ref) and ref.get("state") == "OPEN" and ref["number"] not in known:
+            rows.append(snapshot[ref["number"]] if ref["number"] in snapshot else read(repo, ref["number"]))
     for row in members:
         if row.get("assignment") and row["assignment"] != plan:
             raise TrackingError("Another ticket owns a member of this group")
@@ -57,7 +62,7 @@ def verify_group(tracking, repo, leader, plan, *, starting=False, pull=None):
                     raise TrackingError("A member is linked to a different pull request")
             row = row | {"pull_requests": [ref for ref in row.get("pull_requests") or () if ref["state"] != "OPEN"]}
         rows.append(row)
-    tickets = plan_tickets(repo, rows)
+    tickets = [ticket for ticket in plan_tickets(repo, rows) if leader["number"] in ticket["issues"]]
     if len(tickets) != 1 or identity(tickets[0]) != plan or tickets[0]["status"] != "ready":
         raise TrackingError("Check the feature, members, holds and blockers before advancing this ticket")
     return check_members(members)

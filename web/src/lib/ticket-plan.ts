@@ -1,6 +1,9 @@
-import type { Row } from './model.ts'
+import type { Lease, Row } from './model.ts'
 
 export type FleetTicket = {
+  selected?: boolean
+  priority?: number
+  rank?: number | null
   issues: number[]
   batch_label: string | null
   feature: number | null
@@ -15,13 +18,28 @@ export type FleetTicket = {
   pr_body: string
 }
 
+export const unlistedRow = (repo: string, number: number, leases: Lease[]): Row => ({
+  number, title: `Issue #${number} is not in the issue list`, state: 'open', html_url: `https://github.com/${repo}/issues/${number}`,
+  milestone: null, parent: null, sub_issues: [], card: null, leases,
+})
+
+export function plannedKind(row: Row) {
+  const ticket = row.fleet_ticket
+  if (!ticket || row.round || row.leases.length) return
+  if (ticket.status === 'active') return 'run'
+  if (ticket.status === 'check' || ticket.status === 'blocked') return 'blk'
+  if (!ticket.selected || ticket.status === 'held') return 'held'
+}
+
 export function ticketGroups(by: Map<number, Row>) {
   const milestones = new Map<number | null, Map<number | null, FleetTicket[]>>()
+  const seen = new Set<number>()
   let total = 0
   let issues = 0
   for (const row of by.values()) {
     const ticket = row.fleet_ticket
-    if (!ticket) continue
+    if (!ticket || seen.has(ticket.issues[0])) continue
+    seen.add(ticket.issues[0])
     const features = milestones.get(ticket.milestone) ?? new Map<number | null, FleetTicket[]>()
     const tickets = features.get(ticket.feature) ?? []
     tickets.push(ticket)
@@ -38,4 +56,29 @@ export function ticketGroups(by: Map<number, Row>) {
     })),
   }))
   return { total, issues, groups }
+}
+
+export function ticketRows(rows: Row[], repo: string): Row[] {
+  const by = new Map(rows.map(row => [row.number, row]))
+  const leaders = new Map<number, number>()
+  const plans = rows.flatMap(row => row.fleet_ticket ? [row.fleet_ticket] : [])
+  const local = (ref: NonNullable<Row['blocked_by']>[number]) => !ref.repository || ref.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()
+  const busy = (row: Row) => row.leases.length > 0 || !!row.round
+  for (const plan of plans) {
+    if (!by.has(plan.issues[0])) continue
+    for (const number of plan.issues) {
+      const member = by.get(number)
+      if (number === plan.issues[0] || !member || !busy(member)) leaders.set(number, plan.issues[0])
+    }
+  }
+  const translate = (refs: Row['blocked_by']) => refs?.map(ref => local(ref) ? { ...ref, number: leaders.get(ref.number) ?? ref.number } : ref)
+  return rows.filter(row => !leaders.has(row.number) || leaders.get(row.number) === row.number).map(row => {
+    const plan = row.fleet_ticket
+    if (!plan || plan.issues[0] !== row.number) return { ...row, blocked_by: translate(row.blocked_by) }
+    const parent = plan.feature == null ? undefined : by.get(plan.feature)
+    const members = plan.issues.flatMap(number => by.get(number) ? [by.get(number)!] : [])
+    const refs = [...members, ...(parent ? [parent] : [])].flatMap(member => member.blocked_by ?? []).filter(ref =>
+      !local(ref) || !plan.issues.includes(ref.number))
+    return { ...row, milestone: row.milestone ?? parent?.milestone ?? null, blocked_by: translate([...new Map(refs.map(ref => [`${ref.repository?.nameWithOwner.toLowerCase() ?? repo.toLowerCase()}#${ref.number}`, ref])).values()]) }
+  })
 }

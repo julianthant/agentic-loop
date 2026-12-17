@@ -39,7 +39,7 @@ def run_id(row):
 
 
 CLOSING = re.compile(r"\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[:\s]+"
-                     r"(?:[\w.-]+/[\w.-]+)?#\d+|\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[:\s]+https?://", re.I)
+                     r"(?:[\w.-]+/[\w.-]+)?#\d+|\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[:\s]+https?://", re.I)
 
 
 def parse_body(issue, contents, plan=None):

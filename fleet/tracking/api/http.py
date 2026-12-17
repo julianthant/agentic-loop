@@ -24,6 +24,7 @@ from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artif
 from .ci_skips import write_ci_skip
 from .custody import read_custody, write_custody
 from .events import Observer
+from .execution import execution_settings
 from .holds import card_arguments, write_field
 from .leases import write_lease
 from .outcomes import read_outcomes
@@ -43,7 +44,6 @@ GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slo
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 HANDLERS = 8
 QUEUE_SECONDS = 10
-
 
 def parse_target(target):
     try:
@@ -192,8 +192,6 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             return body
 
         def write(self, route, repo, params):
-            if route == "worker-settings":
-                return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
             raw_number = params.get("number")
             if route in CHECK_WRITES:
                 if repo is not None or raw_number is not None:
@@ -268,6 +266,10 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                         raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
                 try:
+                    if route == "execution":
+                        return execution_settings(self, tracking, repo, params, bool(operator_digest))
+                    if route == "worker-settings":
+                        return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
                     handler(route, repo, params)
                 finally:
                     slots.release()
@@ -285,8 +287,6 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 
         def read(self, route, repo, params):
-            if route == "worker-settings":
-                return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
             raw_number = params.get("number")
             if route == "events" and (repo is not None or params):
                 if not repo:

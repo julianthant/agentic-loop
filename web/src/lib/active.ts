@@ -1,5 +1,6 @@
 import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, settled, type Ref, type Row } from './model.ts'
 import { decisionNotes, excerptOf, type DecisionNote } from './attention.ts'
+import { plannedKind } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { statusOf } from './roadmap.ts'
 
@@ -16,6 +17,10 @@ const labels = (row: Row) => (row.labels ?? []).map((label) => label.name)
 
 export function boardStatus(row: Row): BoardStatus {
   if (!isOpen(row)) return 'Done'
+  const kind = plannedKind(row)
+  if (kind === 'run' || row.leases.length || row.round) return 'Active'
+  if (kind === 'blk') return 'Blocked'
+  if (kind === 'held') return 'Held'
   const name = row.card?.status?.name
   if (name === 'In Progress') return 'Active'
   if (name === 'Todo' && holdLabel(row)) return 'Held'
@@ -36,8 +41,8 @@ const openBlockers = (row: Row, repo: string) => {
 function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<typeof nextUp>) {
   const step = briefStep(settled(row))
   if (bucket === 'Blocked') {
-    const open = openBlockers(row, repo)
-    return open ? `Blocked by ${open}` : step || 'Blocked'
+    const open = row.fleet_ticket?.blockers.join(', ') || openBlockers(row, repo)
+    return open ? `Blocked by ${open}` : row.fleet_ticket?.reasons.join(' · ') || step || 'Blocked'
   }
   if (bucket === 'Waiting') {
     const open = row.attention?.state === 'waiting' && openBlockers(row, repo)

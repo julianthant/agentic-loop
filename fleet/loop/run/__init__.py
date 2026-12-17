@@ -17,6 +17,7 @@ from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backs
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
+from fleet.loop.run.execution import stop_requests
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
@@ -27,7 +28,7 @@ from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
-from fleet.store import StoreError, lease_activity, open_project, ticket_capacity
+from fleet.store import StoreError, execution, lease_activity, open_project, ticket_capacity
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
@@ -116,7 +117,7 @@ class Loop:
             except (ConfigError, OSError, UnicodeError) as error:
                 self.log(f"fleet loop: machine config reload failed: {error}")
                 config_error = "Machine config reload failed. See the loop log for details."
-            self.paused = self._pause_flag or self.machine["paused"]
+            self.paused = self._pause_flag or self.machine["paused"] or config_error is not None
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
@@ -127,12 +128,14 @@ class Loop:
                                                   self.projects, self.tracking))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
-        project_leases, move_requests, uncertain, active = {}, set(), [], {}
+        project_leases, move_requests, uncertain, active, stopped = {}, set(), [], {}, set()
         for project in self.projects:
             try:
                 uncertain.extend(dict(repository=project.repository, **row) for row in self.accounts.uncertain_launches(project.database))
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
+                    if execution.stopped(store):
+                        stopped.add(project.repository)
                     leases = project_leases[project.repository] = store.list_leases()
                     if project.repository in self.machine.get("project_limits", {}):
                         active[project.repository] = len(ticket_capacity.active(store.ticket_rounds(project.repository), leases))
@@ -171,16 +174,18 @@ class Loop:
             lease = live.get(dispatch)
             if lease is None or dispatch not in move_requests:
                 self._moves.pop(dispatch, None)
-            elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
+            elif not self.paused and lease.repository not in stopped and lease.session.host not in self._down() and lease.session.host in self.orcas:
                 self.jobs.submit(("resume", dispatch), partial(
                     self._resume, self.orcas[lease.session.host], self._project(lease), lease))
         with self._results_lock:
             records.extend(self._released)
             self._released = []
-        for project in self.projects:
-            records += self.pulls.check(project) + self.full_suite.check(project)
         prepared = []
         for project in self.projects:
+            if project.repository in stopped:
+                records += stop_requests(self, project, project_leases.get(project.repository, []))
+                continue
+            records += self.pulls.check(project) + self.full_suite.check(project)
             if project.repository not in project_leases:
                 continue
             try:

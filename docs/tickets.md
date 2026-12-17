@@ -24,9 +24,17 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 **Ready** means the proposed ticket has no known holds, active work or open dependencies in the current snapshot. Worker availability, existing admission checks and rollout approval still apply. **Check setup** identifies stale data, broken links, invalid labels or conflicting PR coverage. A shared PR alone never groups issues. GitHub labels determine membership.
 
+### Running a project
+
+A new project starts paused with no tickets selected. In **Fleet tickets**, choose **Activate** for a ticket, feature or milestone. A feature or milestone selects its current tickets. New children and changed groups need a fresh selection. **Hold** removes a selection. These controls save locally and leave GitHub unchanged.
+
+**Start** admits selected, ready tickets while the global loop is running. Higher priority goes first, from 9 down to 0. Ties favor the ticket with more downstream dependents, then the lower issue number. A queue position does not override dependencies, project limits or account capacity.
+
+**Pause** prevents new starts and lets current work finish. **Stop** asks available coders to save a handoff at a safe point. Open questions and reviews can delay a handoff. Saved work can resume when the project is running, the ticket is selected and capacity is available. Lowering worker or project limits separately prompts you to choose the affected sessions when you save.
+
 ### Dispatch and review
 
-The lowest child number identifies the ticket. Start that number to run the group manually. Fleet reserves every member together, uses one project slot and keeps one branch, progress file and PR draft under the leader. Review covers every child. After dispatch the project database holds that assignment through restarts, handoffs and cleanup. Restore the original group in GitHub if a label, title or relationship changes during work. A sibling cannot start separately during the assignment.
+The lowest child number identifies the ticket. To start a group manually, activate it in a running project and start that number. Fleet reserves every member together, uses one project slot and keeps one branch, progress file and PR draft under the leader. Review covers every child. After dispatch the project database holds that assignment through restarts, handoffs and cleanup. Restore the original group in GitHub if a label, title or relationship changes during work. A sibling cannot start separately during the assignment.
 
 Use the same tier, kind and gate across a group. Keep read-only investigations separate. If a member declares owned paths, give every member an explicit writable scope. Fleet checks the combined paths. Number acceptance items and rulings consecutively in issue order and post the required evidence on each issue.
 

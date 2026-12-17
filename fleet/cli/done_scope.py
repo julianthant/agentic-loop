@@ -36,7 +36,7 @@ def commit_problem(worktree, base, head, plan):
         if not message.strip():
             continue
         subject = message.strip().splitlines()[0]
-        match = re.fullmatch(r"[a-z]+\([a-z0-9-]+\)!?: .+ \(#([0-9]+)\)", subject)
+        match = re.fullmatch(r"(?:feat|fix|refactor|test|chore)\([a-z0-9-]+\)!?: .+ \(#([0-9]+)\)", subject)
         if not match or match[1] not in allowed or CLOSING.search(message):
             return "Use scoped Conventional Commits ending in a child issue number. Leave closing keywords to the PR."
     return None

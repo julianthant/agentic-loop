@@ -91,10 +91,10 @@ def tell_to_hand_off(orca, lease, reason, *, database):
     try:
         if reason == PROJECT:
             orca.send_text(lease.session.terminal, (
-                "The operator selected this ticket for a project limit handoff. Finish your current step, "
+                "Roadmap requested a project handoff. Finish your current step, "
                 f"save progress and write a fresh handoff in {handoff_path('', lease.issue, 'coder')} under FLEET_PROJECT. "
                 "Run fleet done --project-handoff from the ticket worktree. On success end your turn. "
-                "Fleet will resume the ticket from that handoff when the project has room."))
+                "Fleet will resume from the handoff when the project is running and has room."))
             return True
         why = ("The operator selected this worker for handoff in Roadmap." if reason == HANDOFF
                else f"Account over its usage threshold ({reason}); it keeps only its oldest session.")

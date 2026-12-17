@@ -6,7 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import actions, gates, landing, landing_cycle, landing_tracking, parking, settlement
+from fleet.loop.run import actions, execution, gates, landing, landing_cycle, landing_tracking, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -21,9 +21,7 @@ from fleet.store.ci_skips import ci_skip
 from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
-
-ROUND_LIMIT = 3
-FIX_LIMIT = 3
+ROUND_LIMIT = FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
@@ -315,6 +313,8 @@ def start(loop, project, seat, action, state, parked=None):
     if reason := ticket_refusal(ticket, current_info, state, evidence):
         return held(reason)
     with open_project(project.database) as store:
+        if resume and ticket_capacity.deferred(state) and not execution.resume_allowed(store, state.issue):
+            return held("the ticket is not selected for execution")
         if not store.match_unleased_round(state):
             return held("the round changed or gained a lease before the resume")
         if not current_head(store, state):
@@ -353,7 +353,7 @@ def start(loop, project, seat, action, state, parked=None):
         return seat
     session, base = actions.start_worker(
         loop.orcas[seat.host], loop.accounts, project, current_info, seat, action, request, run=loop.run_id,
-        machine=loop.machine, round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
+        machine=loop.machine, round_state=state, before_reserve=partial(execution.check_round, loop, seat.host, project, state),
         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:

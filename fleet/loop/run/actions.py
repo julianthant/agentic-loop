@@ -20,6 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_launch_host, note_worker_re
                                     verify_replacement, worker_request, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.followups import carries_authority
+from fleet.loop.run.execution import check_start
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info
 from fleet.loop.run.log import MISSING_BASE, UNVERIFIED_HEAD
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
@@ -35,10 +36,8 @@ from fleet.store.events import by_hand
 
 SIGN_IN_COOLDOWN = 30 * 60
 
-
 class AccountHeld(OrcaError):
     pass
-
 
 class HostQuiet(RuntimeError):
     pass
@@ -330,10 +329,11 @@ def admit_start(project, issue, force=False):
     return state
 
 
-def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started",
-          before_reserve=None):
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started", before_reserve=None):
     previous = admit_start(project, action.issue, force)
     info = fresh_coder_info(tracking, project, info, starting=True)
+    check_start(project, info, None)
+    before_reserve = partial(check_start, project, info, before_reserve)
     forced = previous and previous.state in IN_FLIGHT
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from .columns import known
+from .ticket_groups import require_leader
 
 
 OWNED_SCHEMA = (
@@ -68,6 +69,7 @@ class OwnedResources:
 
     def record_owned(self, issue, kind, host, identity, detail=None, head=None):
         with self._transaction(immediate=True):
+            require_leader(self, issue)
             self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, ?, ?, ?, ?, ?)",
                                      (issue, kind, host, identity, detail, head))
 

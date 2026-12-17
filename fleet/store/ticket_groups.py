@@ -36,7 +36,7 @@ def reserve(store, plan):
         pins = assignments(store)
         if any(number in pins and pins[number] != plan for number in plan["issues"]):
             raise StoreError("Ticket membership changed during dispatch")
-        busy = {row[0] for row in store._connection.execute("SELECT issue FROM leases UNION SELECT issue FROM tickets")}
+        busy = {row[0] for row in store._connection.execute("SELECT issue FROM leases UNION SELECT issue FROM tickets UNION SELECT issue FROM owned")}
         if busy.intersection(siblings) or leader in busy and leader not in pins:
             raise StoreError("Another worker or round owns a member of this ticket")
         store._connection.execute("INSERT OR IGNORE INTO ticket_groups VALUES (?, ?)", (leader, json.dumps(plan)))

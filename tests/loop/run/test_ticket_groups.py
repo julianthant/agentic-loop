@@ -3,13 +3,16 @@ from unittest.mock import Mock, patch
 
 from fleet.cli.done_scope import commit_problem
 from fleet.cli.start import Refused, start
+from fleet.execution import digest
 from fleet.github.branches import numbered_branch
 from fleet.loop.decide import decide
 from fleet.loop.run import landing, metadata
+from fleet.loop.run.dispatch import NewWorktree
+from fleet.orca import OrcaError
 from fleet.loop.run.briefs import progress_path, reviewer_brief
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info, read_ticket
 from fleet.loop.run.ticket_groups import attach_plans, check_members, verify_group
-from fleet.store import LeaseExists, StoreError, open_project, ticket_groups
+from fleet.store import LeaseExists, StoreError, execution, open_project, ticket_groups
 from tests.test_ticket_plan import feature, issue, link
 
 from .support import LoopCase, REPO
@@ -18,6 +21,7 @@ from .support import LoopCase, REPO
 def group():
     rows = [feature(), issue(11, "[Auth] Add field", batch="verify", milestone=None, body="Owned paths: db/**"),
             issue(12, "[Auth] Send mail", batch="verify", body="Owned paths: mail/**")]
+    rows[0]["sub_issues"] = [link(11), link(12)]
     for row in rows:
         for ref in row["sub_issues"] or [row["parent"]]:
             ref["repository"]["nameWithOwner"] = REPO
@@ -33,6 +37,8 @@ class TicketDispatchTest(LoopCase):
         self.tracking.rows = list(self.rows.values())
 
     def test_one_worker_and_worktree_for_two_issues_even_after_another_tick(self):
+        with open_project(self.project.database) as store:
+            self.assertTrue(execution.update(store, 0, "running", [(11, digest(self.plan), True, 0)]))
         self.check()
         [lease] = self.leases()
         self.assertEqual(lease.issue, 11)
@@ -168,3 +174,52 @@ class TicketDispatchTest(LoopCase):
         self.rows[12]["pull_requests"] = [link(77, repository=REPO)]
         with self.assertRaises(TrackingError):
             verify_group(self.tracking, REPO, self.rows[11], self.plan, pull=71)
+
+    def test_new_same_label_sibling_invalidates_frozen_group_before_start_and_resume(self):
+        rows = group()
+        rows[13] = issue(13, "[Auth] Verify mail", batch="verify", body="Owned paths: tests/**")
+        rows[13]["parent"] = link(10, repository=REPO)
+        rows[10]["sub_issues"].append(link(13, repository=REPO))
+        self.tracking.rows = list(rows.values())
+        for starting in (True, False):
+            with self.subTest(starting=starting), self.assertRaises(TrackingError):
+                verify_group(self.tracking, REPO, rows[11], self.plan, starting=starting)
+
+    def test_independent_sibling_does_not_invalidate_frozen_group(self):
+        rows = group()
+        rows[13] = issue(13, "[Auth] Build page", body="Owned paths: web/**")
+        rows[13]["parent"] = link(10, repository=REPO)
+        rows[10]["sub_issues"].append(link(13, repository=REPO))
+        self.tracking.rows = list(rows.values())
+        self.assertEqual(verify_group(self.tracking, REPO, rows[11], self.plan), ["db/**", "mail/**"])
+
+    def test_private_sibling_resources_exclude_group_reservation_and_vice_versa(self):
+        with open_project(self.project.database) as store:
+            store.record_owned(12, "worktree", "mac", "private-worktree")
+            with self.assertRaises(StoreError):
+                ticket_groups.reserve(store, self.plan)
+            store.forget_owned(store.owned(12)[0])
+            ticket_groups.reserve(store, self.plan)
+            with self.assertRaises(LeaseExists):
+                store.record_owned(12, "worktree", "mac", "another-worktree")
+
+    def test_failed_creation_releases_pin_only_before_any_worktree_is_created(self):
+        for created in (False, True):
+            def create(on_create, on_receipt):
+                if created:
+                    on_create("private-worktree")
+                raise OrcaError("allocation receipt unavailable")
+            tree = NewWorktree(create, self.project.database, 11, "mac", plan=self.plan)
+            with self.subTest(created=created), self.assertRaises(OrcaError):
+                tree.resolve()
+            with open_project(self.project.database) as store:
+                self.assertEqual(bool(ticket_groups.assignments(store)), created)
+                ticket_groups.cancel_unused(store, 11)
+
+    def test_internal_external_and_stale_dependencies_remain_visible(self):
+        for refs, stale, expected in (([link(12, repository=REPO)], False, (12,)),
+                                      ([link(12, repository="other/project")], False, (12,)),
+                                      ([link(12, repository=REPO)], True, (12,))):
+            row = self.rows[11] | {"blocked_by": refs, "blocked_by_stale": stale}
+            with self.subTest(refs=refs, stale=stale):
+                self.assertEqual(read_ticket(row)[0].open_blockers, expected)

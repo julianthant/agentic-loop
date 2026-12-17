@@ -1,3 +1,4 @@
+import json
 import unittest
 from time import time
 from unittest.mock import patch
@@ -24,6 +25,15 @@ class StartAdmissionTest(unittest.TestCase):
     def claim(self, issue, account="acct-codex", route=SOL):
         card = next(row for row in self.tracking.rows if row["number"] == issue)["card"]
         card["agent"] = {"text": claim_text(Seat("mac", account, route, "hard", "0123456789ab"))}
+
+    def test_project_limit_holds_new_tickets_before_card_writes_but_keeps_existing_rounds(self):
+        (self.config / "worker-settings.json").write_text(json.dumps({"accounts": {}, "projects": {REPO: 1}}))
+        seed_round(self.database, REPO, 7, "ci_pending")
+        code, _, error = self.fleet("start", "8")
+        self.assertEqual(code, 75)
+        self.assertIn("project ticket limit", error)
+        self.assertEqual(self.tracking.cards, [])
+        self.assertEqual(self.fleet("start", "7", "--force")[0], 0)
 
     def test_a_round_with_the_loop_is_refused_with_its_state_and_what_to_do(self):
         for state in WITH_THE_LOOP:

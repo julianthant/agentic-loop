@@ -31,6 +31,7 @@ from .page import page_token_for, serve_static
 from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
+from .worker_settings import worker_settings
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "workflow", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
@@ -265,6 +266,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                         raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
                 try:
+                    if route == "worker-settings":
+                        return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
                     handler(route, repo, params)
                 finally:
                     slots.release()

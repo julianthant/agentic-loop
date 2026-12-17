@@ -71,7 +71,7 @@ def launch_worker(orca, accounts, machine, seat, **launch):
 
 def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
                      environment=None, prepare=None, occupant=None, restart=False, replacement_locked=False,
-                     workspace=None, before_reserve=None, frozen_dispatch=None, publish_restart=None, authority=None):
+                     workspace=None, before_reserve=None, frozen_dispatch=None, publish_restart=None, authority=None, ticket_limit=None):
     if occupant is None and environment and environment.get("FLEET_DB"):
         occupant = (environment["FLEET_DB"], int(environment["FLEET_ISSUE"]), environment["FLEET_ROLE"])
     if occupant:
@@ -87,7 +87,7 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
                                                      title=title, request=request, attempt=attempt, incumbent=incumbent,
                                                      excluded_models=excluded_models, prepare=prepare, occupant=occupant,
                                                      restart=restart, workspace=workspace, before_reserve=before_reserve,
-                                                     authority=authority)
+                                                     authority=authority, ticket_limit=ticket_limit)
                 if session is not None:
                     if environment is not None:
                         values = environment() if callable(environment) else environment
@@ -111,7 +111,7 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
 
 
 def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, incumbent, excluded_models,
-                   prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None, authority=None):
+                   prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None, authority=None, ticket_limit=None):
     from fleet.loop.run.dispatch import admit_coder_issue, check_saved_launch, count_unproven_pane
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
@@ -158,7 +158,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             record["base"] = None
         try:
             prior, held = accounts.admit(
-                key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,
+                key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant, ticket_limit=ticket_limit,
                 replacement=request if incumbent else None, incumbent=incumbent if restart else None,
                 occupancy=partial(read_seat_occupancy, occupant, now, machine["accounts"], LEASE_DEAD_AGE),
                 decide=lambda usage, occupied: seat_blocker(usage, seat.route, occupied, machine["limits"], now),
@@ -297,13 +297,14 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         prepare=prepare if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
         replacement_locked=frozen_dispatch is not None, frozen_dispatch=frozen_dispatch,
         before_reserve=before_reserve, publish_restart=publish_restart,
+        ticket_limit=machine.get("project_limits", {}).get(project.repository) if workspace else None,
         authority=partial(carries_authority, project, info))
     refused = set()
     while True:
         try:
             return launch(seat)
-        except AccountHeld:
-            if action.kind == "restart" or saved_intent(accounts, key):
+        except AccountHeld as error:
+            if str(error) == "project ticket limit" or action.kind == "restart" or saved_intent(accounts, key):
                 raise
             refused.add(seat.account)
             now, limits = time(), machine["limits"]

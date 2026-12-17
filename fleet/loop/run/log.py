@@ -3,6 +3,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 
+from fleet.accounts.worker_limits import HANDOFF
 from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
 from fleet.store.accounts import HOST_TIMEOUT
 
@@ -23,6 +24,7 @@ SAFE_STATES = frozenset({
     "skipped: predecessor exit could not be confirmed",
     "skipped: worker is live or its exit is unconfirmed",
     "waiting: host down",
+    "waiting: project ticket limit",
     "waiting: mid-merge",
     "waiting: open question",
     "waiting: restart in progress",
@@ -38,6 +40,8 @@ SAFE_STATES = frozenset({
     "waking",
 })
 SAFE_REASONS = frozenset({
+    HANDOFF,
+    "project ticket limit",
     "blocked at startup prompt",
     "account unavailable",
     "no configured account",

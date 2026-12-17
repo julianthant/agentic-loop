@@ -6,6 +6,7 @@ from functools import cache
 from pathlib import Path
 
 from fleet.config.project import ConfigError, read_toml
+from fleet.config.worker_settings import apply_settings
 
 WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
@@ -104,6 +105,10 @@ def _warn_retired_test_slots(path):
 
 
 def load_machine(environ=os.environ):
+    return apply_settings(machine_baseline(environ), config_dir(environ) / "worker-settings.json")
+
+
+def machine_baseline(environ=os.environ):
     path = config_dir(environ) / "config.toml"
     try:
         config = read_toml(path)

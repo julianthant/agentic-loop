@@ -1,3 +1,6 @@
+from functools import partial
+
+from fleet.accounts.worker_limits import HANDOFF
 from fleet.loop.decide.liveness import answered_idle
 from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
@@ -68,8 +71,10 @@ def tell_to_hand_off(orca, lease, reason, *, database):
         if not store.request_move(lease, " ".join(reason.split())[:200]):
             return False
     try:
+        why = ("The operator selected this worker for handoff in Roadmap." if reason == HANDOFF
+               else f"Account over its usage threshold ({reason}); it keeps only its oldest session.")
         orca.send_text(lease.session.terminal, (
-            f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "
+            f"{why} Finish your current step, "
             "write a handoff with /handoff, then run fleet handoff --file <that handoff>. If it prints waiting:, do no "
             "more work and end your turn: the loop texts you again when a seat frees, and you still answer its "
             "lease prompts with fleet lease update."))
@@ -92,3 +97,19 @@ def tell_to_write_handoff(orca, lease, reason):
         f"Account near its limit ({reason}): write your handoff with /handoff to "
         f"{handoff_path('', lease.issue, lease.role)} in your FLEET_PROJECT folder now, then keep working until the "
         "limit stops you. The session that restarts the ticket continues from it."))
+
+
+def last_call(loop, project, lease, reason):
+    host, dispatch = lease.session.host, lease.session.dispatch
+    state = f"handoff due: {reason}"
+    if host in loop._down() or host not in loop.orcas:
+        state = "skipped: host down"
+    elif dispatch not in loop._last_calls:
+        def tell(current):
+            tell_to_write_handoff(loop.orcas[host], current, reason)
+            loop._last_calls[dispatch] = loop.clock()
+        loop._submit((project.repository, "last call", lease.issue, lease.role, dispatch),
+                     partial(loop._admit, project, lease, tell))
+    return {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "last call",
+            "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account,
+            "state": state}

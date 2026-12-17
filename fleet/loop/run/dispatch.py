@@ -128,7 +128,7 @@ def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire,
         raise
 
 
-def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None, project_rounds=()):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
@@ -142,6 +142,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return "skipped: host down" if action.kind == "prompt" else "waiting: host down"
     if (state := loop.jobs.state(key)) != "idle":
         return state
+    if action.kind == "start" and (limit := loop.machine.get("project_limits", {}).get(project.repository)) is not None:
+        active = set(project_rounds) | {s.issue for s in seats if s.repository == project.repository}
+        if action.issue not in active and len(active) >= limit:
+            return "waiting: project ticket limit"
     if action.kind == "release":
         restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
         if loop.jobs.state(restart_key) == "running":

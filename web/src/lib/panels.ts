@@ -5,6 +5,7 @@ export type OverThreshold = { agent: string; account: string; reason: string }
 export type LoopFlag = { repository: string; issue: number; reason: string; role?: string }
 export type LoopResult = {
   checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean
+  handoffs_needed?: number
   over_threshold?: OverThreshold[]; decisions?: LoopFlag[]; uncertain_replacements?: LoopFlag[]
 }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }

@@ -15,6 +15,7 @@ import { useFeed } from './lib/use-data.ts'
 import { clock, custodyLines, staleSources, withSignals } from './lib/panels.ts'
 import { updateNotice } from './lib/updates.ts'
 import { CiPanel, LoopButton, UpdateStatus } from './panels.tsx'
+import { WorkerSettings } from './worker-settings.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
@@ -71,6 +72,7 @@ export default function App() {
             {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
+            <WorkerSettings needed={loopResult?.handoffs_needed ?? 0} />
           </div>
         </div>
         {m && view && <StatusStrip key={repo} m={m} view={view} />}

@@ -4,7 +4,7 @@ import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
 import { isFeature, isOpen, type Row } from '../lib/model.ts'
 import { KIND_LABEL, STAGES, kindOf, statusOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Mark, Pop, Section, StatusBadge, cn } from './ui.tsx'
+import { Mark, Pop, Section, StatusBadge, cn, ticketTone } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
 const nowSeconds = () => Date.now() / 1000
@@ -142,6 +142,28 @@ function Decisions({ decisions }: { decisions: DecisionNote[] }) {
   )
 }
 
+function GitHubStatus({ m, row }: { m: Model; row: Row }) {
+  const stale = useContext(StaleSince)
+  const numbers = row.fleet_ticket?.issues ?? [row.number]
+  return (
+    <Section title="GitHub">
+      {stale && <p className="text-xs text-you">Last synced {stale}</p>}
+      {!!row.fleet_ticket?.blockers.length && <p className="text-[13px] text-blk">Blocked by {row.fleet_ticket.blockers.join(', ')}</p>}
+      {!!row.fleet_ticket?.pulls.length && <p className="text-[13px] text-run">Open PR {row.fleet_ticket.pulls.join(', ')}</p>}
+      {numbers.map(n => {
+        const issue = m.sourceBy.get(n)
+        if (!issue) return <p key={n}>#{n} · Issue unavailable</p>
+        const status = [issue.state, issue.card?.status?.name, issue.card?.stage?.name].filter(Boolean)
+        return <div key={n} className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
+          <IssueLink row={issue} className="font-medium underline underline-offset-2">#{n}</IssueLink>
+          <span className="capitalize text-muted-foreground">{[...new Set(status)].join(' · ')}</span>
+          {numbers.length > 1 && <span className="w-full wrap-anywhere">{issue.title}</span>}
+        </div>
+      })}
+    </Section>
+  )
+}
+
 export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
   const fs = isFeature(row) ? slice ?? m.featureState(row) : null
   const parent = m.find(row.parent)
@@ -160,11 +182,15 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
+      <GitHubStatus m={m} row={row} />
+      {row.fleet_ticket && row.fleet_ticket.reasons.length > 0 && <Section title="Fleet checks">
+        {row.fleet_ticket.reasons.map(reason => <p key={reason} className="text-[13px]">{reason}</p>)}
+      </Section>}
       {head && <Notes notes={head.notes} />}
       {head && <Warnings warnings={head.warnings} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
       {!fs && (row.leases.length > 0 || trackOf(row)) && <Who row={row} />}
-      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} status /></Section>
+      {waits.length > 0 && <Section title={`Waits on ${waits.length}`}><List rows={waits} status /></Section>}
       <Section title={frees.length ? `Blocks ${frees.length}` : 'Blocks nothing directly'}><List rows={frees} status /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
       <div className="flex flex-wrap gap-4">
@@ -200,19 +226,16 @@ export function TicketName({ row, className, children }: { row: Row; className?:
   )
 }
 
-export function Square({ row, wave }: { row: Row; wave: number }) {
+export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   const kind = kindOf(row)
-  const name = readableTitle(row.title)
   return (
-    <li className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-start gap-x-1.5 text-xs leading-4">
-      <Mark kind={kind} className="mt-1.5" />
-      <IssueLink row={row} className="inline-flex scroll-my-24 sm:scroll-my-14 min-h-7 items-start rounded-sm py-1.5 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11">#{row.number}</IssueLink>
-      <Pop narrow label={`About #${row.number}`} trigger={
-        <button type="button" title={name} aria-label={`#${row.number} ${name}, ${KIND_LABEL[kind]}, wave ${wave}`}
-          className="group flex scroll-my-24 sm:scroll-my-14 min-h-7 items-start rounded-sm py-1.5 text-left decoration-faint underline-offset-3 hover:underline data-[state=open]:underline pointer-coarse:min-h-11">
-          <span className="line-clamp-2 [overflow-wrap:anywhere] group-focus-visible:line-clamp-none">{name}</span>
+    <li>
+      <Pop label={`Status of #${row.number}`} trigger={
+        <button type="button" aria-label={`Status of #${row.number}, ${row.title}, ${KIND_LABEL[kind]}, wave ${wave}`}
+          className={cn('min-h-8 min-w-16 scroll-my-24 rounded-lg border px-2.5 py-1 text-[13px] font-semibold tabular-nums transition-colors hover:border-current data-[state=open]:ring-2 data-[state=open]:ring-current pointer-coarse:min-h-11 sm:scroll-my-14', ticketTone[kind])}>
+          #{row.number}
         </button>
-      }><Explanation row={row} /></Pop>
+      }><Details m={m} row={row} /></Pop>
     </li>
   )
 }

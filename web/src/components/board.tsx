@@ -6,7 +6,7 @@ import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../
 import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, WaitsOn, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
-import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from './ui.tsx'
+import { Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from './ui.tsx'
 
 function Status({ m, row }: { m: Model; row: Row }) {
   const head = headlineOf(row, m.haltOf(row))
@@ -138,7 +138,7 @@ function revealControl({ currentTarget: box, target }: FocusEvent<HTMLElement>) 
 }
 
 function Waves({ m }: { m: Model }) {
-  const [showHeld, setShowHeld] = useState(false)
+  const [showHeld, setShowHeld] = useState(true)
   const [picked, setPicked] = useState<number[]>([])
   if (!m.grid.length) return <Empty>No open tickets to place on the graph.</Empty>
   const known = picked.filter((n) => m.milestones.some((v) => v.milestone.number === n))
@@ -178,7 +178,7 @@ function Waves({ m }: { m: Model }) {
       <div className="flex flex-wrap items-center justify-between gap-3">{filter}<Legend /></div>
       {!rows.length && <Empty>{titles.length ? `No open tickets in ${titles.join(', ')}.` : 'No open tickets to place on the graph.'}</Empty>}
       <div onFocus={revealControl} className={cn('overflow-x-auto rounded-lg border md:scroll-pl-[260px]', !rows.length && 'hidden')}>
-        <table className="w-full min-w-[calc(160px+var(--waves)*190px)] table-fixed border-collapse text-[13px] md:min-w-[calc(260px+var(--waves)*190px)]" style={{ '--waves': waves.length } as CSSProperties}>
+        <table className="w-full min-w-[calc(160px+var(--waves)*104px)] table-fixed border-collapse text-[13px] md:min-w-[calc(260px+var(--waves)*104px)]" style={{ '--waves': waves.length } as CSSProperties}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
           <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
@@ -203,10 +203,9 @@ function Waves({ m }: { m: Model }) {
                     const c = r.cells.get(w)
                     return (
                       <td key={w} className={cn('px-1.5 py-2 align-top', band(w))}>
-                        {c && <>
-                          {c.done > 0 && <span className="flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
-                          {c.open.length > 0 && <ul className="grid">{c.open.map((row) => <Square key={row.number} row={row} wave={w} />)}</ul>}
-                        </>}
+                        {!!c?.open.length && <ul className="flex flex-wrap gap-1.5">
+                          {c.open.map(row => <Square key={row.number} m={m} row={row} wave={w} />)}
+                        </ul>}
                       </td>
                     )
                   })}

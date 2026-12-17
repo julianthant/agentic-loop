@@ -21,17 +21,23 @@ export function Mark({ kind, className }: { kind: Kind | 'done'; className?: str
   )
 }
 
-export function Legend({ className }: { className?: string }) {
-  return (
-    <ul aria-label="Legend" className={cn('flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground', className)}>
-      {KINDS.map((k) => <li key={k} className="inline-flex items-center gap-1.5"><Mark kind={k} />{KIND_LABEL[k]}</li>)}
-      <li className="inline-flex items-center gap-1.5"><Closed n={3} />closed in that wave</li>
-    </ul>
-  )
+export const ticketTone: Record<Kind, string> = {
+  run: 'border-run/50 bg-run-bg text-run',
+  you: 'border-you/50 bg-you-bg text-you',
+  blk: 'border-blk/50 bg-blk-bg text-blk',
+  wait: 'border-dotted border-faint bg-muted text-foreground',
+  held: 'border-dashed border-faint text-muted-foreground',
+  ready: 'border-faint bg-card text-foreground',
 }
 
-export function Closed({ n, label }: { n: number; label?: string }) {
-  return <span aria-label={label} className="inline-flex items-center gap-0.5 text-xs font-semibold text-done">{n}<Check aria-hidden className="size-3.5" strokeWidth={2.5} /></span>
+export function Legend() {
+  return (
+    <ul aria-label="Legend" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      {KINDS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
+        <span aria-hidden className={cn('size-3 rounded border', ticketTone[k])} />{KIND_LABEL[k]}
+      </li>)}
+    </ul>
+  )
 }
 
 export function StatusBadge({ kind, label }: { kind: Kind | 'done'; label?: string }) {

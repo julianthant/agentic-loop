@@ -53,12 +53,13 @@ def paused(loop, project, pending, tickets, states):
 
 
 def check_pinned(loop, project, state, tickets):
-    with open_project(project.database) as store:
-        mode = store.landing_mode(project.repository)
-        if not store.match_unleased_round(state) or state not in pinned_checks(mode, {state.issue: state}, tickets):
-            return
-    watch = state.state == "ci_pending" and state.host in loop.orcas and state.host not in loop._down()
-    rounds.reconcile_round(loop, project, state, watch)
+    with landing_lock(project):
+        with open_project(project.database) as store:
+            mode = store.landing_mode(project.repository)
+            if not store.match_unleased_round(state) or state not in pinned_checks(mode, {state.issue: state}, tickets):
+                return
+        watch = state.state == "ci_pending" and state.host in loop.orcas and state.host not in loop._down()
+        rounds.reconcile_round(loop, project, state, watch)
 
 
 def settle_closed(loop, project, mode, state):

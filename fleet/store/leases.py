@@ -52,7 +52,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
         self._open = True
         try:
             with self._connection:
-                if immediate:
+                if immediate and not self._connection.in_transaction:
                     self._connection.execute("BEGIN IMMEDIATE")
                 yield
         finally:

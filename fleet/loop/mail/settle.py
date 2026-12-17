@@ -84,8 +84,7 @@ def auto_settle(store, log, projects, tracking, late=False):
 
 
 def settle_by_hand(store, message_id, reason, log, now=None):
-    decision = next((row for row in store.list_decisions() if row.message_id == message_id), None)
-    if decision is None:
+    if not store.settle_stranded({message_id: None}, now, manual=True):
         return False
-    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"}, now)
+    log(f"fleet loop: mail {message_id}: settled: settled by hand: {reason}")
     return True

@@ -41,7 +41,7 @@ def launch_gone(orca, worker):
     return scoped_absent(terminal_listing(orca, worker["worktree"]), worker, execution)
 
 
-def worker_verdict(orca, worker, *, local_host=None):
+def worker_verdict(orca, worker, *, local_host=None, strict=False):
     dispatch, host, terminal, pane = (worker.get(key) for key in ("dispatch", "host", "terminal", "pane"))
     if not (dispatch and host and terminal):
         return Verdict.UNKNOWN
@@ -49,15 +49,21 @@ def worker_verdict(orca, worker, *, local_host=None):
         shown = orca.show_terminal(terminal, timeout=10)
     except OrcaError as error:
         stale = error.code in TERMINAL_GONE
-        if not stale and error.code != "runtime_timeout":
+        if not stale and (strict or error.code != "runtime_timeout"):
             return Verdict.UNKNOWN
     else:
         shown = shown.get("terminal") if isinstance(shown, dict) else None
         if isinstance(shown, dict) and shown.get("connected") is True:
             return Verdict.LIVE
+        if strict and (not isinstance(shown, dict) or shown.get("connected") is not False):
+            return Verdict.UNKNOWN
         stale = False
     listing = terminal_listing(orca, worker.get("worktree"))
     execution = worker.get("execution_host") or (local_host and local_execution_host(host, local_host))
+    if strict:
+        if has_scope(worker, execution) and listing_absent(listing, terminal, pane, execution, dispatch):
+            return Verdict.GONE
+        return Verdict.UNKNOWN
     if has_scope(worker, execution) and scoped_absent(listing, worker, execution):
         return Verdict.GONE
     if not stale or not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):

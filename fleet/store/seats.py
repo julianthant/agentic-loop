@@ -330,7 +330,7 @@ def confirm_replacement(connection, key, dispatch, host, terminal, now):
 
 def release_targets(connection, database, issue):
     return [tuple(row) for row in connection.execute("""
-        SELECT request, reserved_at, replacement, dispatch, uncertain, host, terminal, slot
+        SELECT request, reserved_at, replacement, dispatch, uncertain, host, terminal, slot, worktree, pane, execution_host
         FROM seat_reservations
         WHERE uncertain IS NOT NULL AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""",
         (str(Path(database).resolve()), issue))]
@@ -343,14 +343,16 @@ def captured_close(connection, targets, database, lease):
             continue
         if (row[3], row[5], row[6], json.loads(row[7])[2]) != (session.dispatch, session.host, session.terminal, lease.role):
             continue
-        if any(len(saved) in (5, 8) and tuple(saved) == row[:len(saved)] for saved in targets):
+        if any(len(saved) in (5, 8, 11) and tuple(saved) == row[:len(saved)] for saved in targets):
             return True
     return False
 
 
 def clear_uncertain(connection, targets, now):
     for target in targets:
-        match = " AND host IS ? AND terminal IS ? AND slot IS ?" if len(target) == 8 else ""
+        match = " AND host IS ? AND terminal IS ? AND slot IS ?" if len(target) >= 8 else ""
+        if len(target) == 11:
+            match += " AND worktree IS ? AND pane IS ? AND execution_host IS ?"
         connection.execute("""
             UPDATE seat_reservations SET replacement = NULL, uncertain = NULL, settled_at = COALESCE(settled_at, ?)
             WHERE request = ? AND reserved_at = ? AND replacement = ? AND dispatch IS ? AND uncertain = ?""" + match,

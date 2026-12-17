@@ -13,9 +13,13 @@ from fleet.github.client import GitHub
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.board import status_for
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.ownership import cleanup_admission
 from fleet.loop.run.release import release
 from fleet.loop.run.review_custody import forget_attempt
+from fleet.loop.run.terminal_proof import STALE_HANDLE, Verdict, worker_verdict
+from fleet.orca.launch import launched
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.events import by_hand
 
@@ -113,7 +117,11 @@ class Release:
                 break
             self._done(field)
         else:
-            self.c.accounts.reservations(seats.clear_uncertain, self.operation["holds"].get("uncertain", []), time())
+            holds = self.operation["holds"].get("uncertain", [])
+            coders = {t["session"]["dispatch"] for t in self.operation["targets"] if t["role"] == "coder"}
+            if any(row[4] == STALE_HANDLE and row[3] in coders for row in holds):
+                holds = [row for row in holds if row[3] in coders and row[4] == STALE_HANDLE]
+            self.c.accounts.reservations(seats.clear_uncertain, holds, time())
         if not forget_attempt(self.c.accounts, self.c.project, self.number):
             raise Refused(f"#{self.number}: a reviewer start is still unproven; the loop settles it, "
                           "then run fleet release again")
@@ -124,12 +132,68 @@ class Release:
         comments = decision_issue(self.c.tracking, self.repo, self.number).get("comments") or []
         return any(self.marker in (comment.get("body") or "") for comment in comments)
 
+    def _retry(self, reason):
+        raise Refused(f"#{self.number}: {reason}. Check the original coder on its launch host, "
+                      f"then retry fleet release with --request {self.operation['id']}")
+
+    def _recover(self, lease, saved):
+        accounts, database = self.c.accounts, str(self.c.project.database.resolve())
+        session = lease.session
+        dispatch, host, terminal = session.dispatch, session.host, session.terminal
+
+        def captured(connection, proof=None):
+            rows = seats.release_targets(connection, database, self.number)
+            worker = seats.unique_stop_evidence(connection, dispatch)
+            if (not launched(dispatch) or not worker or worker["request"] != saved[0]
+                    or not worker["replacement"] or len(saved) not in (8, 11)
+                    or not any(row[:len(saved)] == tuple(saved) for row in rows)):
+                self._retry("the reservation no longer identifies the captured coder")
+            if proof is not None:
+                if worker != proof:
+                    self._retry("the captured reservation changed during exit verification")
+                seats.record_exit(connection, dispatch, time(), host=host, terminal=terminal)
+            return worker
+
+        with replacement_lock(database, self.number, "coder"):
+            with open_project(database) as store:
+                request = store.replacement_request(dispatch)
+            with cleanup_admission(accounts, self.c.machine["accounts"], database, request,
+                                   dispatch, host, terminal, incumbent=lease) as allowed:
+                if not allowed or request and request != saved[2]:
+                    self._retry("the captured coder changed or has a competing claim")
+                worker = accounts.reservations(captured)
+                if worker["exited_at"] is None:
+                    verdict = worker_verdict(self.c.orca(host), worker, strict=True)
+                    if verdict is Verdict.LIVE:
+                        self._retry("the captured terminal is live")
+                    if verdict is not Verdict.GONE:
+                        self._retry("exit unproven, need a complete host listing excluding the terminal and pane")
+                accounts.reservations(captured, worker)
+                with open_project(database) as store:
+                    if not store.acknowledge_close(lease, by_hand("released")):
+                        self._retry("the coder changed during exit verification")
+                return True
+
     def _close(self, target):
+        holds = self.operation["holds"].get("uncertain", [])
+        session = LeaseSession(**target["session"])
+        stale = [row for row in holds if target["role"] == "coder" and row[4] == STALE_HANDLE
+                 and row[3] == session.dispatch]
         lease = self._current(target)
+        if stale and lease is None:
+            with open_project(self.c.project.database) as store:
+                if any(row.issue == self.number and row.role == "coder" for row in store.list_leases()):
+                    self._retry("another coder replaced the captured session")
+            if not self.c.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal):
+                self._retry("the captured lease disappeared without confirmed exit")
         if lease is not None:
-            holds = self.operation["holds"].get("uncertain", [])
             database = self.c.project.database
-            if lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
+            if stale:
+                if (len(stale) != 1 or len(stale[0]) < 8 or tuple(stale[0][5:7]) != (session.host, session.terminal)
+                        or json.loads(stale[0][7])[2] != lease.role):
+                    self._retry("ambiguous captured coder identity")
+                released = self._recover(lease, stale[0])
+            elif lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:

@@ -16,13 +16,18 @@ from .state import APIError
 
 def settings_view(machine, projects, overrides, leases, active):
     accounts = dict(account_settings(machine, overrides))
-    agents = {}
+    agents, plans = {}, {}
     for name in accounts:
         account = machine["accounts"][name]
         agent = account.get("agent") if isinstance(account, dict) else None
         if not isinstance(agent, str) or not agent.strip():
             raise ConfigError("Each account needs an agent.")
         agents.setdefault(agent, []).append(name)
+        plan = account.get("plan")
+        if plan is not None:
+            if not isinstance(plan, str) or not plan.strip() or len(plan) > 64:
+                raise ConfigError("Expected a short plan name in the account settings.")
+            plans[name] = plan.strip()
     rows = workers(leases, accounts, time())
     deferred, _ = project_choices(overrides["projects"], active, rows, set(overrides.get("project_handoffs", [])))
     selected, _ = selections(accounts, rows, set(overrides.get("handoffs", [])), deferred)
@@ -30,6 +35,7 @@ def settings_view(machine, projects, overrides, leases, active):
         "baseline": {name: machine["limits"][name]["sessions"] for name in accounts},
         "accounts": accounts,
         "agents": agents,
+        "plans": plans,
         "projects": {repo: overrides["projects"].get(repo) for repo in projects},
         "workers": rows,
         "active": active,

@@ -6,6 +6,7 @@ export type Settings = {
   writable: boolean
   operator_required: boolean
   agents: Record<string, string[]>
+  plans: Record<string, string>
   baseline: Record<string, Sessions>
   projects: Record<string, number | null>
   accounts: Record<string, Account>
@@ -60,4 +61,45 @@ export function baseline(view: Settings): Settings {
     projects: Object.fromEntries(Object.keys(view.projects).map((repo) => [repo, null])),
     accounts: Object.fromEntries(Object.entries(view.baseline).map(([name, sessions]) => [name, { enabled: true, sessions }])),
   }
+}
+
+export function planGroups(view: Settings, agent: string) {
+  const groups = new Map<string, string[]>()
+  for (const name of view.agents[agent]) {
+    const plan = view.plans[name] ?? ''
+    const members = groups.get(plan) ?? []
+    members.push(name)
+    groups.set(plan, members)
+  }
+  return [...groups].sort(([a], [b]) => a && b ? a.localeCompare(b) : Number(!a) - Number(!b))
+}
+
+export function editAccounts(view: Settings, names: string[], edit: (account: Account, name: string) => Account) {
+  const accounts = { ...view.accounts }
+  for (const name of names) accounts[name] = edit(accounts[name], name)
+  const affected = new Set(view.workers.filter((worker) => names.includes(worker.account)).map((worker) => worker.id))
+  return { ...view, accounts, handoffs: view.handoffs.filter((id) => !affected.has(id)) }
+}
+
+export function planLimits(view: Settings, names: string[]) {
+  const values = new Map<string, number[]>()
+  for (const name of names) {
+    const caps = view.accounts[name].sessions
+    for (const [family, n] of Object.entries(typeof caps === 'number' ? { '': caps } : caps)) {
+      const limits = values.get(family) ?? []
+      limits.push(n)
+      values.set(family, limits)
+    }
+  }
+  return [...values].map(([family, ns]) => ({ family, value: ns.every(n => Object.is(n, ns[0])) ? ns[0] : null }))
+}
+
+export function setPlanLimit(view: Settings, names: string[], family: string, limit: number) {
+  const members = names.filter(name => {
+    const caps = view.accounts[name].sessions
+    return typeof caps === 'number' ? !family : Object.hasOwn(caps, family)
+  })
+  return editAccounts(view, members, account => ({
+    ...account, sessions: typeof account.sessions === 'number' ? limit : { ...account.sessions, [family]: limit },
+  }))
 }

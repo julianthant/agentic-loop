@@ -34,7 +34,7 @@ export type Row = {
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
   waiting?: Waiting | null; attention?: Attention; signals?: string[]; contract?: Contract
 }
-export type Milestone = { number: number; title: string; state?: 'open' | 'closed'; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
+export type Milestone = { number: number; title: string; state: 'open' | 'closed'; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
   custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>; outcomes: Record<string, Outcome[]>

@@ -108,7 +108,7 @@ const feed = [
   work(33, contract('task', 'missing'), { title: 'lane 21', sub_issues: [link(34)] }), work(34, contract('task', 'closed'), { state: 'closed', parent: link(90) }),
 ]
 const others = { 'o/q': [feature(6, [], { title: 'q / area: Shared reports' })] }
-const m = build(feed, [{ ...A, open_issues: 0, closed_issues: 0 }], REPO, [], others)
+const m = build(feed, [{ ...A, state: 'open', open_issues: 0, closed_issues: 0 }], REPO, [], others)
 const grouped = m.grid.filter((r) => !r.feature).map((r) => [r.group!.title, [...r.cells.values()].flatMap((c) => c.open.map((t) => t.number))])
 assert.deepEqual(grouped, [
   ['Shared reports', [29]], ['Lane 20', [20]], ['Lane 21', [21]], ['Lane 22', [22]], ['Lane 28, last known', [28]], ['Lane 21', [33]],
@@ -139,7 +139,7 @@ const [view] = m.milestones
 assert.equal(view.open.remaining, 15)
 const listed = [...view.features.flatMap((f) => f.s.tickets.filter(isOpen)), ...view.groups.flatMap((g) => g.rows)].map((r) => r.number)
 assert.deepEqual(listed.sort((a, b) => a - b), [...placed].sort((a, b) => a - b), 'the Features view lists the same work once')
-const counts: Milestone = { ...A, open_issues: 0, closed_issues: 0, tickets: { open: 4, closed: 2 } }
+const counts: Milestone = { ...A, state: 'open', open_issues: 0, closed_issues: 0, tickets: { open: 4, closed: 2 } }
 assert.equal(build([work(1, contract('coordination'))], [counts], REPO).milestones[0].total, 5, 'a coordination record typed Task leaves the milestone total')
 const asked = { state: 'operator', decisions: [{ id: 'd', text: 'Pick one' }], blockers: [], delivery: null } as const
 const strip = activeView([work(1, contract('coordination'), { attention: { ...asked, decisions: [...asked.decisions], blockers: [] } }), work(2, contract('task', 'missing'))], REPO)

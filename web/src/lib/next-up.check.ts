@@ -10,7 +10,7 @@ const T = (number: number, o: Partial<Row> = {}): Row => ({
   number, title: `f / lane-${number}`, state: 'open', milestone: { number: 1, title: 'A' }, parent: null, sub_issues: [],
   card: { status: { name: 'Todo' } }, leases: [], type: { name: 'Task' }, blocked_by: [], ...o,
 })
-const M = (number: number, title: string): Milestone => ({ number, title, open_issues: 0, closed_issues: 0 })
+const M = (number: number, title: string): Milestone => ({ number, title, state: 'open', open_issues: 0, closed_issues: 0 })
 const lease = (stage: string) => ({ role: 'coder', stage, restarts: 0, updated_at: 1 })
 
 const shared = nextUp(fixture.rows as Row[])

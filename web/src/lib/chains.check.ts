@@ -9,7 +9,7 @@ const T = (number: number, o: Partial<Row> = {}): Row => ({
   card: { status: { name: 'Todo' } }, leases: [], type: { name: 'Task' }, blocked_by: [], ...o,
 })
 const F = (number: number, subs: number[], o: Partial<Row> = {}) => T(number, { type: { name: 'Feature' }, sub_issues: subs.map((n) => ref(n)), ...o })
-const M = (number: number, title: string) => ({ number, title, open_issues: 0, closed_issues: 0 })
+const M = (number: number, title: string) => ({ number, title, state: 'open' as const, open_issues: 0, closed_issues: 0 })
 const lease = (stage: string) => ({ role: 'coder', stage, restarts: 0, updated_at: 1 })
 const round = (state: string, o: Partial<Round> = {}): Round => ({ state, ci_rounds: 0, fix_rounds: 0, blocked: null, ...o })
 const blockedBy = (number: number, blocked: string) => T(number, { card: { stage: { name: 'Coding' } }, round: round('coding', { blocked }) })

@@ -325,7 +325,7 @@ function Gates({ m, v }: { m: Model; v: View }) {
 }
 
 export function Milestones({ m }: { m: Model }) {
-  if (!m.milestones.length) return <Empty>This project has no open milestones.</Empty>
+  if (!m.milestones.length) return <Empty>No open milestones have open issues.</Empty>
   return (
     <ol className="grid grid-cols-3 gap-4 max-xl:grid-cols-2 max-md:grid-cols-1">
       {m.milestones.map((v) => (

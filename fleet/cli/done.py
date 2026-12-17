@@ -15,6 +15,7 @@ from fleet.github.checkout import git
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.issue import decision_issue
 from fleet.orca import OrcaError
+from fleet.store import ticket_capacity
 from fleet.store.authors import COMMIT
 
 
@@ -24,6 +25,7 @@ def add_parser(verbs):
     choices.add_argument("--pushed", type=full_sha)
     choices.add_argument("--prepare-metadata", action="store_true")
     choices.add_argument("--blocked", type=_text)
+    choices.add_argument("--project-handoff", action="store_true", help="save this round for the next free project slot")
     session_arguments(parser)
     parser.set_defaults(run_done=run)
 
@@ -44,11 +46,17 @@ def run(args):
         branch = ref.removeprefix("refs/heads/")
         if code or task_branch_problem(branch):
             return fail("run from the ticket's task branch")
-        if args.pushed or args.prepare_metadata:
+        if args.pushed or args.prepare_metadata or args.project_handoff:
             project = os.environ.get("FLEET_PROJECT")
             if not project:
                 return fail("the coder session has no project path")
             ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
+        if args.project_handoff:
+            if not (ticket / "handoff-coder.md").read_text(encoding="utf-8").strip():
+                return fail("write handoff-coder.md before releasing the project slot")
+            args.blocked = ticket_capacity.WAITING
+        elif args.blocked == ticket_capacity.WAITING:
+            return fail("use --project-handoff for an operator-selected session")
         if args.pushed:
             progress = (ticket / "progress.md").read_text(encoding="utf-8")
             if not re.search(rf"\b{args.pushed}\b", progress):

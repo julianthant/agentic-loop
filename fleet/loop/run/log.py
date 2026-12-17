@@ -25,6 +25,7 @@ SAFE_STATES = frozenset({
     "skipped: worker is live or its exit is unconfirmed",
     "waiting: host down",
     "waiting: project ticket limit",
+    "waiting: project handoff",
     "waiting: mid-merge",
     "waiting: open question",
     "waiting: restart in progress",

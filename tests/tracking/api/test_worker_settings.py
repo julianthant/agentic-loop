@@ -67,7 +67,7 @@ class WorkerSettingsTest(TestCase):
         view = self.request()
         self.assertNotIn("secret-identity", json.dumps(view))
         self.assertTrue(view["writable"])
-        return {key: view[key] for key in ("revision", "accounts", "projects", "handoffs")}
+        return {key: view[key] for key in ("revision", "accounts", "projects", "handoffs", "project_handoffs")}
 
     def test_apply_restore_and_follow_unedited_defaults(self):
         body = self.edit()
@@ -92,6 +92,24 @@ class WorkerSettingsTest(TestCase):
         self.request(changed)
         self.assertEqual(load_machine()["limits"]["first"]["sessions"], 5)
         self.assertEqual(load_machine()["project_limits"], {})
+
+    def test_project_selection_counts_tickets_once_and_offsets_the_account_reduction(self):
+        with open_project(self.config.parent / "project.sqlite3") as store:
+            for issue in range(1, 6):
+                store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=LeaseSession(
+                    f"ctx_{issue}", f"term_{issue}", "mac", "first", "codex/gpt/medium", "normal"))
+        view = self.request()
+        self.assertEqual(view["active"], {REPO: 5})
+        ids = [worker["id"] for worker in view["workers"]]
+        body = self.edit()
+        body["accounts"]["first"]["sessions"] = 2
+        body["projects"][REPO] = 2
+        for choices in ([], ids[:2], ids[:4], [ids[0]] * 3, ids[:2] + ["unknown"]):
+            self.request(body | {"project_handoffs": choices}, status=400)
+        self.request(body | {"project_handoffs": ids[::2], "handoffs": [ids[0]]}, status=400)
+        saved = self.request(body | {"project_handoffs": ids[::2]})
+        self.assertCountEqual(saved["project_handoffs"], ids[::2])
+        self.assertEqual(saved["handoffs"], [])
 
     def test_require_exact_handoffs_and_reject_a_changed_worker_list(self):
         with open_project(self.config.parent / "project.sqlite3") as store:

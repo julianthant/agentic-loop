@@ -72,7 +72,7 @@ export default function App() {
             {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
-            <WorkerSettings needed={loopResult?.handoffs_needed ?? 0} />
+            <WorkerSettings issues={store.issues} needed={loopResult?.handoffs_needed ?? 0} />
           </div>
         </div>
         {m && view && <StatusStrip key={repo} m={m} view={view} />}

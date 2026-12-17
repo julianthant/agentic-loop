@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
-import { baseline, handoffGroups, payload, type Settings } from './worker-settings.ts'
+import { baseline, handoffGroups, payload, projectGroup, type Settings } from './worker-settings.ts'
 
 const view: Settings = {
-  revision: 'r', writable: true, baseline: { seat: 5 }, projects: { app: 0 },
+  revision: 'r', writable: true, baseline: { seat: 5 }, projects: { app: null }, active: { app: 5 }, project_handoffs: [],
   accounts: { seat: { enabled: true, sessions: 2 } }, handoffs: ['1', '3'],
   workers: [1, 2, 3, 4, 5].map((issue) => ({
-    account: 'seat', movable: true, id: String(issue), issue, repository: 'app', role: 'coder', family: null, route: 'agent/model/effort',
+    account: 'seat', movable: true, can_defer: true, id: String(issue), issue, repository: 'app', role: 'coder', family: null, route: 'agent/model/effort',
   })),
 }
 assert.equal(handoffGroups(view, 'seat')[0].count, 3)
 assert.equal(payload(view), null)
 assert.deepEqual(payload({ ...view, handoffs: ['1', '3', '5'] })?.handoffs, ['1', '3', '5'])
 assert.equal(payload({ ...view, handoffs: ['1', '2', '3', '5'] }), null)
-assert.deepEqual(payload(baseline(view)), { revision: 'r', accounts: { seat: { enabled: true, sessions: 5 } }, projects: { app: null }, handoffs: [] })
+assert.deepEqual(payload(baseline(view)), { revision: 'r', accounts: { seat: { enabled: true, sessions: 5 } }, projects: { app: null }, handoffs: [], project_handoffs: [] })
 const split = { ...view, accounts: { seat: { enabled: true, sessions: { a: 2, b: 1 } } },
   workers: view.workers.map((row) => ({ ...row, family: row.issue > 3 ? 'b' : 'a' })) }
 assert.equal(payload(split), null)
@@ -22,3 +22,12 @@ assert.equal(handoffGroups({ ...view, accounts: { seat: { enabled: false, sessio
 const fixed = { ...view, workers: view.workers.map((w) => ({ ...w, movable: w.issue > 2 })) }
 assert.deepEqual(handoffGroups(fixed, 'seat')[0].group.map((w) => w.issue), [3, 4, 5])
 assert.equal(payload({ ...fixed, handoffs: ['1', '2', '3'] }), null)
+
+const reduction = { ...view, projects: { app: 2 }, handoffs: [] }
+assert.equal(projectGroup(reduction, 'app').count, 3)
+assert.equal(payload({ ...reduction, project_handoffs: ['1', '2'] }), null)
+const three = { ...reduction, project_handoffs: ['1', '3', '5'] }
+assert.deepEqual(payload(three)?.handoffs, [])
+assert.deepEqual(payload(three)?.project_handoffs, ['1', '3', '5'])
+assert.equal(projectGroup({ ...view, projects: { app: 0 } }, 'app').count, 5)
+assert.equal(payload({ ...three, project_handoffs: ['1', '3', '5', '2'] }), null)

@@ -28,7 +28,7 @@ from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as cl
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
-from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, seats
+from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, seats, ticket_capacity
 from fleet.store.accounts import SIGN_IN_REQUIRED
 from fleet.store.authors import COMMIT
 from fleet.store.events import by_hand
@@ -297,7 +297,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         prepare=prepare if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
         replacement_locked=frozen_dispatch is not None, frozen_dispatch=frozen_dispatch,
         before_reserve=before_reserve, publish_restart=publish_restart,
-        ticket_limit=machine.get("project_limits", {}).get(project.repository) if workspace else None,
+        ticket_limit=machine.get("project_limits", {}).get(project.repository) if workspace or ticket_capacity.deferred(round_state) else None,
         authority=partial(carries_authority, project, info))
     refused = set()
     while True:

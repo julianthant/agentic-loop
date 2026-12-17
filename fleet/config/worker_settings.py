@@ -23,10 +23,10 @@ def read_overrides(path):
         return {"accounts": {}, "projects": {}}
     except (ValueError, RecursionError) as error:
         raise ConfigError("Cannot read worker-settings.json") from error
-    if (not isinstance(data, dict) or not {"accounts", "projects"} <= data.keys() <= {"accounts", "projects", "handoffs"}
+    if (not isinstance(data, dict) or not {"accounts", "projects"} <= data.keys() <= {"accounts", "projects", "handoffs", "project_handoffs"}
             or not all(isinstance(data[key], dict) for key in ("accounts", "projects"))
-            or not isinstance(data.get("handoffs", []), list)
-            or not all(isinstance(worker, str) for worker in data.get("handoffs", []))
+            or not all(isinstance(data.get(key, []), list) and all(isinstance(i, str) for i in data.get(key, []))
+                       for key in ("handoffs", "project_handoffs"))
             or not all(valid_limit(limit) for limit in data["projects"].values())):
         raise ConfigError("Invalid worker-settings.json")
     return data
@@ -51,9 +51,10 @@ def account_settings(machine, overrides):
 def apply_settings(machine, path):
     overrides = read_overrides(path)
     accounts = dict(account_settings(machine, overrides))
-    if "handoffs" in overrides:
+    if "handoffs" in overrides or "project_handoffs" in overrides:
         machine["worker_accounts"] = accounts
-        machine["worker_handoffs"] = set(overrides["handoffs"])
+        machine["worker_handoffs"] = set(overrides.get("handoffs", []))
+        machine["project_handoffs"] = set(overrides.get("project_handoffs", []))
     for name, account in accounts.items():
         machine["limits"][name]["sessions"] = account["sessions"] if account["enabled"] else 0
     machine["project_limits"] = overrides["projects"]
@@ -62,7 +63,7 @@ def apply_settings(machine, path):
 
 def updated_settings(overrides, view, body):
     accounts, projects = body.get("accounts"), body.get("projects")
-    if (body.keys() != {"revision", "accounts", "projects", "handoffs"} or not isinstance(accounts, dict)
+    if (body.keys() != {"revision", "accounts", "projects", "handoffs", "project_handoffs"} or not isinstance(accounts, dict)
             or accounts.keys() != view["accounts"].keys() or not isinstance(projects, dict)
             or projects.keys() != view["projects"].keys()
             or not all(limit is None or valid_limit(limit) for limit in projects.values())):
@@ -81,7 +82,7 @@ def updated_settings(overrides, view, body):
             changes[name] = change
     limits = overrides["projects"] | projects
     return {"accounts": changes, "projects": {repo: n for repo, n in limits.items() if n is not None},
-            "handoffs": body["handoffs"]}
+            "handoffs": body["handoffs"], "project_handoffs": body["project_handoffs"]}
 
 
 def save_settings(path, data):

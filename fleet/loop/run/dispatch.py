@@ -14,7 +14,7 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
-from fleet.store import Lease, LeaseSession, open_project
+from fleet.store import Lease, LeaseSession, open_project, ticket_capacity
 
 
 @dataclass
@@ -128,7 +128,7 @@ def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire,
         raise
 
 
-def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None, project_rounds=()):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None, project_rounds=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
@@ -142,8 +142,9 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return "skipped: host down" if action.kind == "prompt" else "waiting: host down"
     if (state := loop.jobs.state(key)) != "idle":
         return state
-    if action.kind == "start" and (limit := loop.machine.get("project_limits", {}).get(project.repository)) is not None:
-        active = set(project_rounds) | {s.issue for s in seats if s.repository == project.repository}
+    limit = loop.machine.get("project_limits", {}).get(project.repository)
+    if limit is not None and (action.kind == "start" or ticket_capacity.deferred(round_state)):
+        active = ticket_capacity.active(project_rounds or {}, (s for s in seats if s.repository == project.repository))
         if action.issue not in active and len(active) >= limit:
             return "waiting: project ticket limit"
     if action.kind == "release":

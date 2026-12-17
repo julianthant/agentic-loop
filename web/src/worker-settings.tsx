@@ -1,7 +1,8 @@
 import { RotateCcw, Settings2, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useState, type FormEvent } from 'react'
-import { baseline, handoffGroups, payload, type Account, type Settings } from './lib/worker-settings.ts'
+import { baseline, handoffGroups, payload, projectGroup, type Account, type Settings, type Worker } from './lib/worker-settings.ts'
+import type { Store } from './lib/model.ts'
 import { headerButton } from './panels.tsx'
 
 const input = 'rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60'
@@ -22,7 +23,60 @@ function validCaps(value: Account['sessions'], base: Account['sessions']) {
   return limits.every((n) => Number.isSafeInteger(n) && n >= 0) ? value : base
 }
 
-function AccountRow({ name, view, change }: { name: string; view: Settings; change: (view: Settings) => void }) {
+type Editor = { view: Settings; change: (view: Settings) => void; issues: Store['issues'] }
+
+function Choices({ view, change, issues, group, count, picked, family, project }: Editor & {
+  group: Worker[]; count: number; picked: Worker[]; family?: string | null; project?: boolean
+}) {
+  const field = project ? 'project_handoffs' : 'handoffs'
+  const select = (id: string, checked: boolean) => {
+    const changed = checked ? [...view[field], id] : view[field].filter((key) => key !== id)
+    const handoffs = project ? view.handoffs.filter((key) => key !== id) : changed
+    change({ ...view, handoffs, [field]: changed })
+  }
+  return (
+    <fieldset className="mb-3 grid min-w-0 gap-1 rounded-lg border border-you/40 bg-you-bg/25 p-3">
+      <legend className="px-1 text-sm font-medium text-you">Choose {count} {family} {count === 1 ? 'session' : 'sessions'} to hand off · {picked.length} selected</legend>
+      {group.map(({ id, repository, issue, role, account, route }) => {
+        const checked = view[field].includes(id)
+        const title = issues[repository]?.find((item) => item.number === issue)?.title
+        return (
+          <label key={id} className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-accent has-checked:bg-accent/70">
+            <input type="checkbox" checked={checked} className="size-4 shrink-0 accent-you"
+              onChange={(e) => select(id, e.target.checked)} />
+            <span className="grid gap-0.5 wrap-anywhere">
+              <span className="font-medium">{!project && repository} #{issue} {title}</span>
+              <span className={hint}>{account} · {role} · {route}</span>
+            </span>
+          </label>
+        )
+      })}
+      <p className="mt-1 text-[13px] text-muted-foreground">{project
+        ? 'Selected sessions save a handoff and pause. Fleet resumes those tickets when a slot opens.'
+        : 'Selected workers save a handoff and move to another eligible account when one has room.'}</p>
+    </fieldset>
+  )
+}
+
+function ProjectRow({ repo, view, issues, change }: Editor & { repo: string }) {
+  const choices = projectGroup(view, repo)
+  const update = (n: number) => change({
+    ...view, projects: { ...view.projects, [repo]: Number.isNaN(n) ? null : n },
+    project_handoffs: view.project_handoffs.filter((id) => !choices.group.some((w) => w.id === id)),
+  })
+  return (
+    <div>
+      <label className={row}>
+        <span className="grid gap-0.5 wrap-anywhere">{repo}<span className={hint}>{view.active[repo]} active</span></span>
+        <Limit project label={`Concurrent tickets for ${repo}`} value={view.projects[repo]} set={update} />
+      </label>
+      {choices.count > 0 && <Choices project view={view} issues={issues} change={change} {...choices} />}
+      {choices.remaining > 0 && <p className={hint + ' mb-3'}>{choices.remaining} more slots must clear. Only tickets with a single active coder can pause now.</p>}
+    </div>
+  )
+}
+
+function AccountRow({ name, view, issues, change }: Editor & { name: string }) {
   const account = view.accounts[name]
   const { sessions, enabled } = account
   const workers = view.workers.filter((w) => w.account === name)
@@ -56,21 +110,8 @@ function AccountRow({ name, view, change }: { name: string; view: Settings; chan
         </div>
       </div>
       {fixed.length > 0 && <p className={hint + ' mb-2'}>Finishing in place · {fixed.map((w) => `${w.repository} #${w.issue} ${w.role}`).join(', ')}</p>}
-      {handoffGroups(view, name).map(({ family, group, count, picked }) => (
-        <fieldset key={family ?? name} className="mb-3 grid min-w-0 gap-1 rounded-lg border border-you/40 bg-you-bg/25 p-3">
-          <legend className="px-1 text-[13px] font-medium text-you">Choose {count} {family} {count === 1 ? 'worker' : 'workers'} to hand off · {picked.length} selected</legend>
-          {group.map(({ id, repository, issue, role, route }) => {
-            const checked = view.handoffs.includes(id)
-            return (
-              <label key={id} className="flex cursor-pointer items-center gap-3 rounded-md px-1 py-1.5 hover:bg-accent">
-                <input type="checkbox" checked={checked} className="size-4 shrink-0 accent-you"
-                  onChange={() => change({ ...view, handoffs: checked ? view.handoffs.filter((key) => key !== id) : [...view.handoffs, id] })} />
-                <span className="grid gap-0.5 wrap-anywhere">{repository} #{issue} · {role}<span className={hint}>{route}</span></span>
-              </label>
-            )
-          })}
-          <p className={hint}>Selected workers finish their step and write a handoff. If no other account has room, they wait.</p>
-        </fieldset>
+      {handoffGroups(view, name).map((choices) => (
+        <Choices key={choices.family ?? name} view={view} issues={issues} change={change} {...choices} />
       ))}
     </div>
   )
@@ -83,7 +124,7 @@ async function request(init?: RequestInit): Promise<Settings> {
   return body
 }
 
-export function WorkerSettings({ needed }: { needed: number }) {
+export function WorkerSettings({ needed, issues }: { needed: number; issues: Store['issues'] }) {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<Settings | null>(null)
   const [busy, setBusy] = useState(false)
@@ -129,7 +170,7 @@ export function WorkerSettings({ needed }: { needed: number }) {
           <header className="flex items-start justify-between gap-3 border-b px-5 py-4">
             <div>
               <Dialog.Title className="text-lg font-semibold">Fleet settings</Dialog.Title>
-              <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">Limits apply across Roadmap on the next Fleet tick. Saving keeps a parked Fleet paused.</Dialog.Description>
+              <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">Fleet reads changes on its next tick. Saving keeps a parked Fleet paused.</Dialog.Description>
             </div>
             <Dialog.Close disabled={busy && !!view} aria-label="Close settings" className="rounded-md p-2 hover:bg-accent"><X className="size-4" /></Dialog.Close>
           </header>
@@ -139,13 +180,10 @@ export function WorkerSettings({ needed }: { needed: number }) {
               <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-4">
                 <fieldset disabled={busy || !view.writable} className="min-w-0">
                   <h3 className="font-semibold">Concurrent tickets per project</h3>
-                  <p className={hint + ' mt-1'}>Leave blank for unlimited. Zero holds new starts. Active tickets can finish.</p>
+                  <p className={hint + ' mt-1'}>Lower a limit to choose which sessions hand off. Zero pauses new starts. Leave blank for unlimited.</p>
                   <div className="mt-2 divide-y">
-                    {Object.entries(view.projects).map(([repo, value]) => (
-                      <label key={repo} className={row}><span className="wrap-anywhere">{repo}</span>
-                        <Limit project label={`Concurrent tickets for ${repo}`} value={value}
-                          set={(n) => change({ ...view, projects: { ...view.projects, [repo]: Number.isNaN(n) ? null : n } })} />
-                      </label>
+                    {Object.keys(view.projects).map((repo) => (
+                      <ProjectRow key={repo} repo={repo} view={view} issues={issues} change={change} />
                     ))}
                   </div>
                   <div className="mt-4 flex items-center justify-between gap-2 border-t pt-4">
@@ -153,7 +191,7 @@ export function WorkerSettings({ needed }: { needed: number }) {
                   </div>
                   <p className={hint + ' mt-1'}>Check the accounts Fleet can use. Quota and model restrictions still apply.</p>
                   <div className="mt-2 divide-y">
-                    {Object.keys(view.accounts).map((name) => <AccountRow key={name} name={name} view={view} change={change} />)}
+                    {Object.keys(view.accounts).map((name) => <AccountRow key={name} name={name} view={view} issues={issues} change={change} />)}
                     {!Object.keys(view.accounts).length && <p className={hint}>No accounts configured.</p>}
                   </div>
                 </fieldset>
@@ -170,7 +208,7 @@ export function WorkerSettings({ needed }: { needed: number }) {
                       <RotateCcw className="size-3.5" aria-hidden />Restore defaults
                     </button>
                     <input className={input + ' min-w-0 flex-1 basis-32'} type="password" name="operator" autoComplete="off" required
-                      aria-label="Operator token" placeholder="Operator token" disabled={busy} />
+                      aria-label="Operator token" placeholder="Operator token" title="Private password for saving Fleet settings" disabled={busy} />
                     <button type="submit" disabled={busy || !body} className="rounded-lg bg-foreground px-4 py-2 text-[13px] font-semibold text-background disabled:opacity-50">
                       {busy ? 'Working…' : 'Save changes'}
                     </button>

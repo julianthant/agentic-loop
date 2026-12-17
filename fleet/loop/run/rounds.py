@@ -16,7 +16,7 @@ from fleet.loop.run.dependency_resume import (RESUME, RESUME_HOLD, fresh_blocker
                                              ticket_refusal)
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
-from fleet.store import lease_occupied, open_project
+from fleet.store import lease_occupied, open_project, ticket_capacity
 from fleet.store.ci_skips import ci_skip
 from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING, moved
@@ -53,6 +53,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                               "condition": "landing-round", "reason": "landing waits for the ticket's lease to end"})
             continue
         if held:
+            continue
+        if ticket_capacity.deferred(state):
+            if issue not in leased and not ticket.open_blockers:
+                planned.append(Action(RESUME, issue, "coder", 0, state.tier))
             continue
         reason, condition = state.blocked, "ci-round"
         if refs := blockers(state):
@@ -305,7 +309,7 @@ def start(loop, project, seat, action, state, parked=None):
     resume = action.kind == RESUME
     held = partial(hold_resume, loop, state) if resume else lambda reason: None
     repo, issue = state.key
-    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume else None
+    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume and not ticket_capacity.deferred(state) else None
     ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
     if reason := ticket_refusal(ticket, current_info, state, evidence):
         return held(reason)

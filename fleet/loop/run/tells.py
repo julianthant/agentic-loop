@@ -1,6 +1,6 @@
 from functools import partial
 
-from fleet.accounts.worker_limits import HANDOFF
+from fleet.accounts.worker_limits import HANDOFF, PROJECT
 from fleet.loop.decide.liveness import answered_idle
 from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
@@ -66,11 +66,36 @@ def prompt(orca, project, action, lease):
         store.mark_prompted(action.issue, action.role)
 
 
+def request_handoff(loop, project, lease, reason, *, free=False):
+    dispatch = lease.session.dispatch
+    mode = "project" if reason == PROJECT else "ready" if free else "waiting"
+    previous = loop._moves.get(dispatch)
+    if previous == mode:
+        return
+    if previous == "ready" and mode == "waiting":
+        loop._moves[dispatch] = mode
+        return
+
+    def tell(current):
+        if tell_to_hand_off(loop.orcas[current.session.host], current, reason, database=project.database):
+            loop._moves[dispatch] = mode
+
+    loop._submit((project.repository, "move", lease.issue, lease.role, dispatch),
+                 partial(loop._admit, project, lease, tell))
+
+
 def tell_to_hand_off(orca, lease, reason, *, database):
     with open_project(database) as store:
         if not store.request_move(lease, " ".join(reason.split())[:200]):
             return False
     try:
+        if reason == PROJECT:
+            orca.send_text(lease.session.terminal, (
+                "The operator selected this ticket for a project limit handoff. Finish your current step, "
+                f"save progress and write a fresh handoff in {handoff_path('', lease.issue, 'coder')} under FLEET_PROJECT. "
+                "Run fleet done --project-handoff from the ticket worktree. On success end your turn. "
+                "Fleet will resume the ticket from that handoff when the project has room."))
+            return True
         why = ("The operator selected this worker for handoff in Roadmap." if reason == HANDOFF
                else f"Account over its usage threshold ({reason}); it keeps only its oldest session.")
         orca.send_text(lease.session.terminal, (
@@ -87,7 +112,7 @@ def tell_to_hand_off(orca, lease, reason, *, database):
 
 def tell_to_resume(orca, lease, *, database):
     orca.send_text(lease.session.terminal,
-                   "Your account no longer has to give up this session: carry on working on your ticket.")
+                   "The handoff is no longer needed: carry on working on your ticket.")
     with open_project(database) as store:
         store.forget_move(lease.session.dispatch)
 

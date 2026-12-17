@@ -2,13 +2,21 @@
 
 Open **Fleet settings** in the Roadmap header. The dialog covers every project on this Fleet host. Saving does not start Fleet or change the GitHub board.
 
-- **Concurrent tickets per project** counts each ticket once from its first worker reservation through CI, review and landing. A second role on a ticket uses another worker seat but no extra ticket slot. Blank means unlimited. Zero holds new starts. Lowering a project limit lets active tickets finish and holds new starts until the project has room. Manual starts respect the same limit.
+- **Concurrent tickets per project** counts each ticket once from its first worker reservation through CI, review and landing. A second role on a ticket uses another worker seat but no extra ticket slot. Blank means unlimited. Zero holds new starts and requests handoffs for all eligible sessions. Manual starts respect the same limit.
 - **Active accounts** controls which accounts can receive workers. Unchecking an account retains its limits. Set the worker count for each account or each configured model family. A zero limit blocks new seats. Existing usage thresholds, model rules and weighted capacity still apply.
-- **Handoffs** appear when a limit falls below current use. To go from five workers to two, select the three workers to move. Review each project, issue number, role and route. Only those specific sessions receive the request. Advisors and reviewers without a coder lease finish in place because they cannot use the worker handoff command. They still occupy seats.
 
-Enter the [operator token](rounds.md#resource-custody) and choose **Save changes**. Use loopback or an encrypted connection. The server needs the separate operator token digest to accept a save. Without it, settings are read-only. The page clears the token field on submission.
+## Choose sessions to hand off
 
-If the roster or the settings changed, reload and review the current choices. Fleet reads saved limits on each tick. While paused, it sends no handoff prompts. When running, it asks selected workers to finish their current step and write a handoff. If another eligible account has no room, the worker waits. A replacement session never inherits an earlier selection. If Fleet needs a new choice, the header shows the number of handoffs needed.
+Lower a limit from five to two and select the three sessions you want to hand off. Roadmap lists the ticket, account, role and route. It requires the exact number of eligible selections before saving. Fleet never substitutes another worker for a selected session.
+
+- For a project limit, the selected coders finish their current step, save progress in `handoff-coder.md` and run `fleet done --project-handoff`. Each saved handoff frees one ticket slot. Fleet resumes the ticket in its worktree when there is room. Only tickets with one active coder and no other worker can pause this way. Tickets in CI, review or landing still count. If too few sessions can pause, Roadmap shows how many slots still need to clear.
+- For an account limit, selected workers hand off to another eligible account when it has room. A project handoff also frees an account seat, so choose those sessions first. Advisors and reviewers without a coder lease finish in place and still occupy seats.
+
+## Save changes
+
+The [operator token](rounds.md#resource-custody) is a private password for changes to Fleet. Enter it and choose **Save changes**. Use loopback or an encrypted connection. Without the password hash on the server, settings are read-only. The page clears the token field on submission.
+
+If the roster or the settings changed, reload and review the choices. Fleet reads saved limits on each tick. While paused, it sends no handoff prompts. If Fleet needs a new choice, the header shows the number of handoffs needed.
 
 ## Defaults and recovery
 

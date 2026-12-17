@@ -27,7 +27,7 @@ from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
-from fleet.store import StoreError, lease_activity, open_project
+from fleet.store import StoreError, lease_activity, open_project, ticket_capacity
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
@@ -127,13 +127,15 @@ class Loop:
                                                   self.projects, self.tracking))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
-        project_leases, move_requests, uncertain = {}, set(), []
+        project_leases, move_requests, uncertain, active = {}, set(), [], {}
         for project in self.projects:
             try:
                 uncertain.extend(dict(repository=project.repository, **row) for row in self.accounts.uncertain_launches(project.database))
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     leases = project_leases[project.repository] = store.list_leases()
+                    if project.repository in self.machine.get("project_limits", {}):
+                        active[project.repository] = len(ticket_capacity.active(store.ticket_rounds(project.repository), leases))
                     restart.queue_publications(self, project, store, leases)
                     uncertain.extend(uncertain_replacements(store, self.accounts, leases))
                     move_requests.update(store.move_requests())
@@ -158,7 +160,7 @@ class Loop:
                            and lease_activity(lease.harness, now) == "idle"
                            else lease for lease in live_seats]
         over, extra, last = extra_sessions(accounts, threshold_seats, self.machine["limits"], now)
-        requested, needed = worker_limits.handoffs(self.machine, live_seats, now)
+        requested, needed = worker_limits.handoffs(self.machine, self._live, now, active)
         extra.extend(requested)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
         last_calls = {lease.session.dispatch: reason for lease, reason in last}
@@ -303,12 +305,14 @@ class Loop:
                                         self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log, reasons=self._cleanup_reasons,
                                         accounts=self.machine["accounts"], rounds=states, check_store=self.accounts, now=now)
         records += outcomes
-        for action in planned:
+        for action in sorted(planned, key=lambda a: not ticket_capacity.deferred(states.get(a.issue))):
             if action.issue in switching or action.issue in closed:
                 continue
             if action.kind == "start" and action.issue in held_starts:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
+            if action.kind == "prompt" and moves.get((project.repository, action.issue, action.role)) == worker_limits.PROJECT:
+                continue
             if (action.kind == "prompt" and action.role == "coder" and lease.session.dispatch in last_calls
                     and lease_activity(lease.harness, now) == "idle"):
                 continue
@@ -344,11 +348,14 @@ class Loop:
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",
                   "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account}
-        host, dispatch = lease.session.host, lease.session.dispatch
+        host = lease.session.host
         if host in self._down() or host not in self.orcas:
             return {**record, "state": "skipped: host down"}
         if self._held(lease):
             return {**record, "state": "waiting: open question"}
+        if reason == worker_limits.PROJECT:
+            tells.request_handoff(self, project, lease, reason)
+            return {**record, "state": "waiting: project handoff"}
         others = [seat for seat in switch_seats(self, seats)
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat for seat in others
@@ -367,14 +374,7 @@ class Loop:
                              excluded_models=excluded or () if lease.role != "reviewer" else (), split=self.machine.get("split"))
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
-        if dispatch in self._moves and not free:
-            self._moves[dispatch] = False
-        elif dispatch not in self._moves or (free and not self._moves[dispatch]):
-            def tell(current):
-                if tells.tell_to_hand_off(self.orcas[host], current, reason, database=project.database):
-                    self._moves[dispatch] = free
-            self._submit((project.repository, "move", lease.issue, lease.role, dispatch),
-                         partial(self._admit, project, lease, tell))
+        tells.request_handoff(self, project, lease, reason, free=free)
         return {**record, "state": state}
 
     def _resume(self, orca, project, lease):

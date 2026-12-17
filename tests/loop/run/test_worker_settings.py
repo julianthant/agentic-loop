@@ -16,9 +16,10 @@ class WorkerSettingsTest(LoopCase):
             '[tiers]\nnormal = ["codex/gpt-sol/medium"]\n')
         self.loop.read_machine = lambda: load_machine({"FLEET_CONFIG_DIR": str(self.dir)})
 
-    def settings(self, tickets, sessions=5, handoffs=()):
+    def settings(self, tickets, sessions=5, handoffs=(), project_handoffs=()):
         (self.dir / "worker-settings.json").write_text(json.dumps({
             "accounts": {"acct-mac": {"sessions": sessions}}, "projects": {REPO: tickets}, "handoffs": handoffs,
+            "project_handoffs": project_handoffs,
         }))
 
     def test_tick_counts_pending_starts_and_reloads_limits(self):
@@ -52,6 +53,21 @@ class WorkerSettingsTest(LoopCase):
         self.assertEqual({a["issue"] for a in result["actions"] if a["kind"] == "move"}, chosen)
         prompts = [fields for name, fields in self.orcas["mac"].calls if name == "send_text" and "fleet handoff" in fields["text"]]
         self.assertEqual({fields["terminal"] for fields in prompts}, {f"term_old_{i}" for i in chosen})
+        self.assertEqual(len(self.leases()), 5)
+
+    def test_only_the_selected_three_of_five_receive_the_project_handoff(self):
+        self.tracking.rows = [row(i, status="In Progress") for i in range(1, 6)]
+        for issue in range(1, 6):
+            self.open_lease(issue=issue, age=10)
+        choices = [worker_id(lease) for lease in self.leases() if lease.issue in {2, 3, 5}]
+        self.settings(2, project_handoffs=choices[:2])
+        self.assertEqual(self.check()["handoffs_needed"], 3)
+        self.settings(2, project_handoffs=choices)
+        self.check()
+        self.check()
+        sent = [data["terminal"] for name, data in self.orcas["mac"].calls
+                if name == "send_text" and "fleet done --project-handoff" in data["text"]]
+        self.assertCountEqual(sent, ["term_old_2", "term_old_3", "term_old_5"])
         self.assertEqual(len(self.leases()), 5)
 
     def test_disabled_account_and_unreadable_override_do_not_start_workers(self):

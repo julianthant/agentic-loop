@@ -13,8 +13,9 @@ from fleet.loop.run.blocked import close_blocked
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.rounds import latest_run
+from fleet.orca.custody import host_lock
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
-                         seats, valid_route, validate_lease_event, write_head_author)
+                         seats, ticket_capacity, valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
@@ -23,6 +24,7 @@ from fleet.tracking.poller.quota import BudgetReached
 
 from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata, tree_change_base
 from .state import APIError, stable_lease
+from .worker_settings import check_project_handoff
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
 OWNER_FIELDS = {"dispatch", "terminal"}
@@ -203,6 +205,9 @@ def write_lease(tracking, repo, number, body):
             return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
         tree_change = tree_change_base(tracking, repo, number, body)
+    project_handoff = body.get("blocked") == ticket_capacity.WAITING
+    if project_handoff and tracking.accounts is None:
+        raise APIError(503, "Worker reservations unavailable")
     blocked = action == "done" and body.get("blocked") and tracking.accounts is not None
     with replacement_lock(project.database, number, role) if blocked else nullcontext():
         with tracking.lease_locks[repo]:
@@ -218,8 +223,11 @@ def write_lease(tracking, repo, number, body):
                     return {"url": url}
                 try:
                     if blocked:
-                        with store._transaction(immediate=True):
+                        settings_lock = host_lock("worker-settings") if project_handoff else nullcontext()
+                        with settings_lock, store._transaction(immediate=True):
                             departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+                            if project_handoff:
+                                check_project_handoff(store, repo, departing)
                             result = apply_lease(store, repo, number, role, action, body, recheck, same_head, tree_change)
                             if departing:
                                 key = tracking.accounts.reservations(seats.predecessor, project.database, departing,

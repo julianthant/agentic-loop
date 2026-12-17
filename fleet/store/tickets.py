@@ -1,5 +1,6 @@
 import json
 
+from . import ticket_capacity
 from .authors import write_head_author
 from .columns import known
 from .errors import StoreError
@@ -124,8 +125,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.failure if metadata and not fresh else recheck if repeated else None,
                  previous.resume_rounds if same_tier and blocked else 0, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
-            if blocked and previous and (metadata or previous.source == "gate"):
-                self.keep_landing_round(previous)
+            if blocked and previous and (metadata or previous.source == "gate" or blocked == ticket_capacity.WAITING):
+                self.keep_round_context(previous)
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)

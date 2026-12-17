@@ -1,3 +1,4 @@
+from . import ticket_capacity
 from .authors import NOW
 from .lease_rows import SessionMismatch
 from .parked import WAKING_STAGE
@@ -115,7 +116,7 @@ class LandingRounds(LandingModes, LandingBatches):
             )
             return True
 
-    def keep_landing_round(self, previous):
+    def keep_round_context(self, previous):
         self._connection.execute("UPDATE tickets SET head_sha = ?, source = ?, notes = ?, failure = ? "
                                  "WHERE repository = ? AND issue = ?",
                                  (previous.head_sha, previous.source, previous.notes, previous.failure, *previous.key))
@@ -143,7 +144,7 @@ class LandingRounds(LandingModes, LandingBatches):
                             session=session, managed=managed, log="started", base=base)
             self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
                                      "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
-                                     (source, self._clock(), int(current.state == "coding"), *current.key))
+                                     (source, self._clock(), int(current.state == "coding" and not ticket_capacity.deferred(current)), *current.key))
             return True
 
     def set_operator_digest(self, digest):

@@ -189,7 +189,7 @@ const only = build([
   T(4, { round: round('coding', { blocked: 'no access' }) }), T(5),
 ], [M(1, 'A')], REPO)
 assert.deepEqual(only.now.map((t) => t.number), [3, 2, 1, 4], 'a stored round is work in Now without a lease or a live card')
-assert.deepEqual(only.milestones[0].tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['run', [1, 2, 3]], ['blk', [4]], ['ready', [5]]])
+assert.deepEqual(only.milestones[0].tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['ready', [5]], ['blk', [4]], ['held', [1, 2, 3]]])
 assert.deepEqual(statusOf(only.by.get(4)!), { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
 
 const chain = [
@@ -240,7 +240,7 @@ const [b, a] = sm.milestones
 assert.deepEqual(a.features.map((x) => [x.f.number, x.s.tickets.map((t) => t.number), x.s.done]), [[1, [2, 3], 1]])
 assert.deepEqual(b.features.map((x) => [x.f.number, x.s.tickets.map((t) => t.number)]), [[1, [4]]])
 assert.deepEqual(b.gates.map((g) => g.number), [2])
-assert.deepEqual(b.tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['wait', [4]]], 'the Tickets view groups open tickets by state')
+assert.deepEqual(b.tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['blk', [4]]], 'the Tickets view groups open tickets by state')
 assert.deepEqual([a.tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), a.loose], [[['ready', [2]]], []])
 const lone = build([T(1), T(2, { parent: ref(99) })], [M(1, 'A')], REPO).milestones[0]
 assert.deepEqual(lone.loose.map((t) => t.number), [1, 2], 'a ticket whose Feature is outside the feed is listed with no Feature')

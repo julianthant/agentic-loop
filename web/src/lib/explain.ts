@@ -108,9 +108,17 @@ export function explain(row: Pick<Row, 'title' | 'body' | 'contract'>, { stale }
   return { title, bullets }
 }
 
-export type Placement = { key: string; rank: number; title: string; reason: string; url: string | null; repair: boolean }
+export type Placement = { key: string; rank: number; title: string; reason: string; url: string | null; repair: boolean; standalone?: boolean }
 
-const PLACES = ['elsewhere', 'standalone', 'missing', 'closed', 'wrong-type', 'unknown', 'unclassified', 'unread']
+const PLACES = ['elsewhere', 'standalone', 'closed', 'wrong-type', 'unknown', 'unclassified', 'unread']
+
+export function standaloneTitle(row: Row) {
+  const raw = row.title.replaceAll('`', '').trim()
+  const lane = /^([\w.-]+)\s*\/\s*([\w.-]+)(?::|$)/.exec(raw)
+  if (!lane) return readableTitle(raw) || `Issue #${row.number}`
+  const name = (text: string) => capital(text.replace(/[-_]+/g, ' ').replace(/\bci\b/gi, 'CI'))
+  return `${name(lane[1])} · ${name(lane[2])}`
+}
 
 export function placementOf(row: Row, repo: string, find: (ref: Ref) => Row | undefined): Placement | null {
   const { contract, parent } = row
@@ -120,7 +128,7 @@ export function placementOf(row: Row, repo: string, find: (ref: Ref) => Row | un
   const name = parent && `${local ? '' : project}#${parent.number}`
   const place = (kind: string, title: string, reason: string, stale = false): Placement => {
     const said = stale ? 'The issue data is out of date, so this may already be fixed.' : reason
-    const linked = name && !['standalone', 'missing', 'unclassified'].includes(kind)
+    const linked = name && !['standalone', 'unclassified'].includes(kind)
     return {
       key: [kind, linked && name.toLowerCase(), said].filter(Boolean).join('|'), rank: PLACES.indexOf(kind), title: stale ? `${title}, last known` : title, reason: said,
       url: linked ? held?.html_url ?? `https://github.com/${project}/issues/${parent!.number}` : null, repair: !['elsewhere', 'standalone'].includes(kind),
@@ -129,7 +137,11 @@ export function placementOf(row: Row, repo: string, find: (ref: Ref) => Row | un
   if (!contract) return held && local && !isTicket(held) ? null : place('unread', 'Not classified yet', 'Tracking has not classified this ticket.')
   const unsure = (field: string) => contract.findings.some((found) => found.field === field && found.code !== 'drift' && !found.conclusive)
   if (contract.record === 'unclassified') return place('unclassified', 'Unclassified', 'Set the issue type to Task, Bug or Feature.', unsure('Type'))
-  if (contract.record === 'standalone') return place('standalone', 'Standalone', 'Approved to run without a Feature.')
+  const single = (reason = '', stale = false) => ({
+    ...place('standalone', standaloneTitle(row), reason, stale), key: `standalone|${row.number}`,
+    url: row.html_url ?? null, standalone: true, repair: stale || !!reason,
+  })
+  if (contract.record === 'standalone') return single()
   const stale = unsure('Parent')
   switch (contract.parent.status) {
     case 'ok':
@@ -141,7 +153,7 @@ export function placementOf(row: Row, repo: string, find: (ref: Ref) => Row | un
         : place('unknown', 'Parent not read yet', 'Tracking has not read the links of this issue.')
     default: {
       const refused = contract.findings.find((found) => found.field === 'Standalone')?.message
-      return place('missing', 'No parent', refused ? `${capital(refused)}.` : 'Link a Feature, or record an approved reason to stand alone.', stale)
+      return single(refused ? `${capital(refused)}.` : '', stale)
     }
   }
 }

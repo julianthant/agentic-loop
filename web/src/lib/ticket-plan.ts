@@ -1,4 +1,4 @@
-import type { Lease, Row } from './model.ts'
+import { awaitsOperator, holdLabel, isMerged, isOpen, type Lease, type Row } from './model.ts'
 
 export type FleetTicket = {
   selected?: boolean
@@ -23,6 +23,29 @@ export const unlistedRow = (repo: string, number: number, leases: Lease[]): Row 
   milestone: null, parent: null, sub_issues: [], card: null, leases,
 })
 
+export const READINESS = ['ready', 'blk', 'held'] as const
+type Readiness = typeof READINESS[number]
+
+export function readiness(row: Row): Readiness {
+  const ticket = row.fleet_ticket
+  const card = row.card?.status?.name
+  if (ticket?.blockers.length || ticket?.status === 'blocked' || row.attention?.blockers.length ||
+      Object.values(row.states ?? {}).includes('open') || row.blocked_by?.some(ref => ref.state.toLowerCase() === 'open') || card === 'Blocked') return 'blk'
+  if (row.round?.blocked && !row.round.hold && !awaitsOperator(row) && !row.parked && !/^waiting on:/i.test(row.round.blocked)) return 'blk'
+  if (ticket ? ticket.status !== 'ready' : !card) return 'held'
+  if (row.leases.length || row.round || row.parked || row.batch || holdLabel(row) || isMerged(row) ||
+      row.waiting?.questions.length || awaitsOperator(row) || row.card?.stage?.name === 'Needs you' ||
+      (row.attention && row.attention.state !== 'none') || (card && card !== 'Todo')) return 'held'
+  return 'ready'
+}
+
+export function featureReadiness(feature: Row, tickets: Row[]) {
+  const open = tickets.filter(isOpen)
+  if (!open.length) return tickets.length || !isOpen(feature) ? 'done' : readiness(feature)
+  const kinds = open.map(readiness)
+  return READINESS.find(kind => kinds.includes(kind)) ?? 'held'
+}
+
 export function plannedKind(row: Row) {
   const ticket = row.fleet_ticket
   if (!ticket || row.round || row.leases.length) return
@@ -41,9 +64,11 @@ export function ticketGroups(by: Map<number, Row>) {
     if (!ticket || seen.has(ticket.issues[0])) continue
     seen.add(ticket.issues[0])
     const features = milestones.get(ticket.milestone) ?? new Map<number | null, FleetTicket[]>()
-    const tickets = features.get(ticket.feature) ?? []
+    const standalone = row.contract?.record === 'standalone' || row.contract?.parent.status === 'missing'
+    const key = ticket.feature ?? (standalone ? ticket.issues[0] : null)
+    const tickets = features.get(key) ?? []
     tickets.push(ticket)
-    features.set(ticket.feature, tickets)
+    features.set(key, tickets)
     milestones.set(ticket.milestone, features)
     total++
     issues += ticket.issues.length
@@ -52,7 +77,7 @@ export function ticketGroups(by: Map<number, Row>) {
   const groups = [...milestones].sort(order).map(([number, entries]) => ({
     number,
     features: [...entries].sort(order).map(([id, tickets]) => ({
-      id, parent: id == null ? null : by.get(id), tickets: tickets.sort((a, b) => a.issues[0] - b.issues[0]),
+      id, parent: id == null ? null : by.get(id), standalone: id != null && tickets[0].feature == null, tickets: tickets.sort((a, b) => a.issues[0] - b.issues[0]),
     })),
   }))
   return { total, issues, groups }

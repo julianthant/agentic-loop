@@ -24,7 +24,6 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
   return (
     <div className="grid gap-3">
       <ul aria-label="Counts" className="flex flex-wrap items-center gap-x-5 text-[13px] leading-5 text-muted-foreground tabular-nums">
-        <li className={item}><span aria-hidden className="size-2 rounded-full bg-run" /><b className="font-semibold text-foreground">{view.active}</b>active</li>
         {BUCKETS.map((bucket) => (
           <li key={bucket}>
             <button type="button" aria-expanded={open === bucket} aria-controls="status-list" onClick={() => setOpen(open === bucket ? null : bucket)}
@@ -47,8 +46,8 @@ export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel sub id="h-you" title="Needs action" meta="Decisions waiting for you">
-      <Entries m={m} entries={view.needsYou} label="Needs action" detailed />
+    <Panel sub id="h-you" title="Operator decisions">
+      <Entries m={m} entries={view.needsYou} label="Operator decisions" detailed />
     </Panel>
   )
 }

@@ -1,7 +1,8 @@
 import { Check, Clock, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
+import { READINESS } from '../lib/ticket-plan.ts'
+import { KIND_LABEL, type Kind, type Tally } from '../lib/roadmap.ts'
 
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
 
@@ -33,7 +34,7 @@ export const ticketTone: Record<Kind, string> = {
 export function Legend() {
   return (
     <ul aria-label="Legend" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      {KINDS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
+      {READINESS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
         <span aria-hidden className={cn('size-3 rounded border', ticketTone[k])} />{KIND_LABEL[k]}
       </li>)}
     </ul>
@@ -51,8 +52,8 @@ export function StatusBadge({ kind, label }: { kind: Kind | 'done'; label?: stri
 }
 
 export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
-  const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'], ['run', t.run, 'bg-run'], ['you', t.you, 'bg-you'],
-    ['blk', t.blk, 'bg-blk'], ['wait', t.wait, 'bg-faint/50'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
+  const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'],
+    ['ready', t.ready, 'bg-faint/70'], ['blk', t.blk, 'bg-blk'], ['held', t.held, 'bg-faint/35']]
   const parts = seg.filter(([, n]) => n > 0)
   return (
     <div className="grid gap-2">

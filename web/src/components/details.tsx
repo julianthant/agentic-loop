@@ -3,7 +3,8 @@ import { Fragment, createContext, useContext, type ReactNode } from 'react'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
 import { isFeature, isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, kindOf, statusOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { featureReadiness, readiness } from '../lib/ticket-plan.ts'
+import { KIND_LABEL, STAGES, kindOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, ticketTone } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -104,9 +105,9 @@ export function Who({ row }: { row: Row }) {
 function MiniRow({ row, status }: { row: Row; status?: boolean }) {
   return (
     <li className="flex flex-wrap items-start gap-x-2 py-0.5">
-      <Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="mt-0.5" />
+      <Mark kind={isOpen(row) ? readiness(row) : 'done'} className="mt-0.5" />
       <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere]"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
-      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{statusOf(row).label}</span>}
+      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{KIND_LABEL[readiness(row)]}</span>}
     </li>
   )
 }
@@ -120,11 +121,11 @@ const repoOf = (row: Row) => /github\.com\/([^/]+\/[^/]+)/i.exec(row.html_url ??
 const blockerName = (blocker: Row, row: Row) => `${repoOf(blocker) && repoOf(blocker) !== repoOf(row) ? repoOf(blocker) : ''}#${blocker.number}`
 
 export function WaitsOn({ m, row }: { m: Model; row: Row }) {
-  const open = ['you', 'wait', 'blk'].includes(kindOf(row)) ? m.blockers(row).filter(isOpen) : []
+  const open = m.blockers(row).filter(isOpen)
   if (!open.length) return null
   return (
     <p className="text-muted-foreground [overflow-wrap:anywhere]">waits on {open.map((blocker, i) => (
-      <Fragment key={blocker.html_url ?? blocker.number}>{i > 0 && ', '}<IssueLink row={blocker} className="underline decoration-faint hover:text-foreground hover:decoration-foreground">{blockerName(blocker, row)}</IssueLink> ({statusOf(blocker).label})</Fragment>
+      <Fragment key={blocker.html_url ?? blocker.number}>{i > 0 && ', '}<IssueLink row={blocker} className="underline decoration-faint hover:text-foreground hover:decoration-foreground">{blockerName(blocker, row)}</IssueLink> ({KIND_LABEL[readiness(blocker)]})</Fragment>
     ))}</p>
   )
 }
@@ -153,7 +154,8 @@ function GitHubStatus({ m, row }: { m: Model; row: Row }) {
       {numbers.map(n => {
         const issue = m.sourceBy.get(n)
         if (!issue) return <p key={n}>#{n} · Issue unavailable</p>
-        const status = [issue.state, issue.card?.status?.name, issue.card?.stage?.name].filter(Boolean)
+        const stage = issue.card?.stage?.name
+        const status = [issue.state, issue.card?.status?.name, stage !== 'Needs you' && stage].filter(Boolean)
         return <div key={n} className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
           <IssueLink row={issue} className="font-medium underline underline-offset-2">#{n}</IssueLink>
           <span className="capitalize text-muted-foreground">{[...new Set(status)].join(' · ')}</span>
@@ -178,7 +180,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {fs ? <StatusBadge kind={fs.kind} /> : head && <StatusBadge kind={head.kind} label={head.label} />}
+        <StatusBadge kind={fs ? featureReadiness(row, fs.tickets) : isOpen(row) ? readiness(row) : 'done'} />
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>
@@ -227,7 +229,7 @@ export function TicketName({ row, className, children }: { row: Row; className?:
 }
 
 export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
-  const kind = kindOf(row)
+  const kind = readiness(row)
   return (
     <li>
       <Pop label={`Status of #${row.number}`} trigger={
@@ -252,7 +254,7 @@ export function Evidence({ m, row, label, className, children }: { m: Model; row
 }
 
 export function TicketButton({ m, row, status, note, decisions }: { m: Model; row: Row; status?: string; note?: string; decisions?: DecisionNote[] }) {
-  const kind = kindOf(row)
+  const kind = readiness(row)
   const head = headlineOf(row, m.haltOf(row))
   const asks = !decisions && head.question
   const block = !decisions && !asks && head.notes.find((n) => n.tone === 'blk')
@@ -260,7 +262,7 @@ export function TicketButton({ m, row, status, note, decisions }: { m: Model; ro
   const label = asks ? '' : note
   return (
     <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-1.5 gap-y-1 px-1.5 py-1.5">
-      <Evidence m={m} row={row} label={status || label || head.label} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
+      <Evidence m={m} row={row} label={status || KIND_LABEL[kind]} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
         <Mark kind={kind} />
       </Evidence>
       <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5 pointer-coarse:pt-3"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>

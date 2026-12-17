@@ -2,21 +2,15 @@ import { ChevronDown, GitBranch, GitPullRequest, Tag, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useMemo } from 'react'
 import type { Model } from '../lib/roadmap.ts'
-import { ticketGroups, type FleetTicket } from '../lib/ticket-plan.ts'
+import { standaloneTitle } from '../lib/explain.ts'
+import { readiness, ticketGroups, type FleetTicket } from '../lib/ticket-plan.ts'
 import { headerButton } from '../panels.tsx'
 import { IssueLink } from './details.tsx'
 import { SelectionControl, ExecutionFeedback } from './execution.tsx'
 import { Empty, StatusBadge } from './ui.tsx'
 
-const states = {
-  ready: { kind: 'ready', label: 'Ready' },
-  active: { kind: 'run', label: 'In progress' },
-  blocked: { kind: 'blk', label: 'Blocked' },
-  held: { kind: 'held', label: 'Held' },
-  check: { kind: 'you', label: 'Check setup' },
-} as const
-
 function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
+  const leader = m.by.get(ticket.issues[0])
   return (
     <li className="grid min-w-0 gap-2 px-4 py-3">
       {ticket.batch_label && <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -33,7 +27,7 @@ function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
             </li>
           })}
         </ul>
-        <div className="grid justify-items-end gap-1"><StatusBadge {...states[ticket.status]} />{!ticket.selected && ticket.status !== 'active' && <span className="text-xs text-muted-foreground">Backlog · not activated</span>}</div>
+        <div className="grid justify-items-end gap-1"><StatusBadge kind={leader ? readiness(leader) : 'held'} />{!ticket.selected && ticket.status !== 'active' && <span className="text-xs text-muted-foreground">Backlog · not activated</span>}</div>
       </div>
       {ticket.blockers.length > 0 && <p className="text-[13px] text-blk">Blocked by {ticket.blockers.join(', ')}</p>}
       {ticket.reasons.map((reason) => <p key={reason} className="text-[13px] text-you">{reason}</p>)}
@@ -86,12 +80,12 @@ export function TicketPlan({ m, repo }: { m: Model; repo: string }) {
                 <h3 className="font-semibold wrap-anywhere">{number == null ? 'No milestone' :
                   m.milestones.find((v) => v.milestone.number === number)?.milestone.title ?? `Milestone #${number}`}</h3>
                 {number != null && <SelectionControl scope="milestone" number={number} label={`milestone #${number}`} />}
-                {features.map(({ id, parent, tickets }) => (
+                {features.map(({ id, parent, standalone, tickets }) => (
                   <section key={id ?? 'missing'} className="min-w-0 rounded-xl border">
                     <h4 className="rounded-t-xl border-b bg-muted px-4 py-3 font-semibold wrap-anywhere">
-                      {parent ? <IssueLink row={parent}>#{id} · {parent.title}</IssueLink> : 'Check feature links'}
+                      {parent ? <IssueLink row={parent}>#{id} · {standalone ? standaloneTitle(parent) : parent.title}</IssueLink> : 'Check feature links'}
                     </h4>
-                    {id != null && <div className="px-4 py-2"><SelectionControl scope="feature" number={id} label={`feature #${id}`} /></div>}
+                    {!standalone && id != null && <div className="px-4 py-2"><SelectionControl scope="feature" number={id} label={`feature #${id}`} /></div>}
                     <ul className="divide-y">{tickets.map((ticket) => <Ticket key={ticket.issues.join('-')} m={m} ticket={ticket} />)}</ul>
                   </section>
                 ))}

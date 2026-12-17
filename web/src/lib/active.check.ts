@@ -95,4 +95,8 @@ const heldView = (row: Row) => {
 assert.deepEqual(heldView(deferred), [[[46, 'Labelled later']], []], 'a deferred ticket counts as Held with its reason and asks nothing')
 assert.deepEqual(heldView({ ...deferred, ...decides({ id: 'm5', text: 'Keep A or B?' }) }), [[[46, 'Labelled later']], ['Keep A or B?']],
   'a real question on the same Held ticket still needs action')
+for (const hold of ['held', 'later']) {
+  const waits = activeView([R(46, 'Todo', { labels: label(hold) })], REPO)
+  assert.deepEqual([waits.counts.Todo.length, waits.counts.Held.map((e) => e.reason)], [0, [`Labelled ${hold}`]], `a Todo ticket labelled ${hold} is held`)
+}
 console.log('active ok')

@@ -1,7 +1,7 @@
-import { awaitsOperator, isOpen, settled, type Ref, type Row } from './model.ts'
+import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, settled, type Ref, type Row } from './model.ts'
 import { decisionNotes, excerptOf, type DecisionNote } from './attention.ts'
 import { nextUp } from './next-up.ts'
-import { isFeature, statusOf } from './roadmap.ts'
+import { statusOf } from './roadmap.ts'
 
 export type BoardStatus = 'Todo' | 'Blocked' | 'Active' | 'Waiting' | 'Held' | 'Done'
 export const BUCKETS = ['Todo', 'Blocked', 'Waiting', 'Held'] as const
@@ -11,7 +11,6 @@ export type Group = { name: string; number: number | null; rows: Row[] }
 export type ActiveView = { groups: Group[]; active: number; counts: Record<Bucket, Entry[]>; needsYou: Entry[] }
 
 const STATUSES: BoardStatus[] = ['Todo', 'Blocked', 'Active', 'Waiting', 'Held', 'Done']
-const HOLD_LABELS = ['held', 'later']
 const byNumber = (a: Row, b: Row) => a.number - b.number
 const labels = (row: Row) => (row.labels ?? []).map((label) => label.name)
 
@@ -19,6 +18,7 @@ export function boardStatus(row: Row): BoardStatus {
   if (!isOpen(row)) return 'Done'
   const name = row.card?.status?.name
   if (name === 'In Progress') return 'Active'
+  if (name === 'Todo' && holdLabel(row)) return 'Held'
   return STATUSES.find((status) => status === name) ?? 'Todo'
 }
 
@@ -45,7 +45,7 @@ function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<type
     return [open && `Waiting for ${open}`, ...waits, step].filter(Boolean).join(' · ') || statusOf(row).label
   }
   if (bucket === 'Held') {
-    const hold = labels(row).find((name) => HOLD_LABELS.includes(name))
+    const hold = holdLabel(row)
     return hold ? `Labelled ${hold}` : 'Held'
   }
   const next = queue.next.indexOf(row)
@@ -59,7 +59,7 @@ const briefStep = (row: Row) => {
 }
 
 export function activeView(rows: Row[], repo: string): ActiveView {
-  const tickets = rows.filter((row) => !isFeature(row)).sort(byNumber)
+  const tickets = rows.filter(isTicket).sort(byNumber)
   const queue = nextUp(rows, repo)
   const active = tickets.filter((row) => boardStatus(row) === 'Active')
   const groups: Group[] = []
@@ -71,7 +71,7 @@ export function activeView(rows: Row[], repo: string): ActiveView {
   }
   const counts = Object.fromEntries(BUCKETS.map((bucket) => [bucket,
     tickets.filter((row) => boardStatus(row) === bucket).map((row) => ({ row, reason: reasonOf(row, bucket, repo, queue) }))])) as Record<Bucket, Entry[]>
-  const you = tickets.flatMap((row) => {
+  const you = rows.filter((row) => !isFeature(row)).sort(byNumber).flatMap((row) => {
     const decisions = decisionNotes(row)
     return decisions.length ? [{ row, reason: decisions[0].lead, decisions }] : []
   })

@@ -1,7 +1,7 @@
 import { RotateCcw, Settings2, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useRef, useState, type FormEvent } from 'react'
-import { baseline, handoffPlan, payload, projectGroup, type Account, type Settings, type Worker } from './lib/worker-settings.ts'
+import { baseline, editAccounts, handoffPlan, payload, planGroups, planLimits, projectGroup, setPlanLimit, type Account, type Settings, type Worker } from './lib/worker-settings.ts'
 import type { Store } from './lib/model.ts'
 import { headerButton } from './panels.tsx'
 
@@ -12,11 +12,11 @@ const primary = 'rounded-lg bg-foreground px-4 py-2 text-[13px] font-semibold te
 const panel = 'fixed top-1/2 left-1/2 flex max-h-[94dvh] -translate-1/2 flex-col rounded-2xl border bg-card shadow-2xl'
 const endpoint = '/api/worker-settings'
 
-function Limit({ label, value, set, disabled, project }: {
-  label: string; value: number | null; set: (n: number) => void; disabled?: boolean; project?: boolean
+function Limit({ label, value, set, disabled, project, mixed }: {
+  label: string; value: number | null; set: (n: number) => void; disabled?: boolean; project?: boolean; mixed?: boolean
 }) {
-  return <input type="number" min="0" max={Number.MAX_SAFE_INTEGER} step="1" required={!project} aria-label={label}
-    disabled={disabled} placeholder={project ? 'Unlimited' : undefined} value={value === null || Number.isNaN(value) ? '' : value}
+  return <input type="number" min="0" max={Number.MAX_SAFE_INTEGER} step="1" required={!project && !mixed} aria-label={label}
+    disabled={disabled} placeholder={project ? 'Unlimited' : mixed ? 'Mixed' : undefined} value={value === null || Number.isNaN(value) ? '' : value}
     onChange={(e) => set(e.currentTarget.valueAsNumber)} className={input + (project ? ' w-28' : ' w-20')} />
 }
 
@@ -81,10 +81,7 @@ function AccountRow({ name, view, change }: Editor & { name: string }) {
   const account = view.accounts[name]
   const { sessions, enabled } = account
   const workers = view.workers.filter((w) => w.account === name)
-  const update = (patch: Partial<Account>) => change({
-    ...view, accounts: { ...view.accounts, [name]: { ...account, ...patch } },
-    handoffs: view.handoffs.filter((id) => !workers.some((w) => w.id === id)),
-  })
+  const update = (patch: Partial<Account>) => change(editAccounts(view, [name], (entry) => ({ ...entry, ...patch })))
   const count = workers.length
   const fixed = workers.filter((w) => !w.movable)
   const base = view.baseline[name]
@@ -111,6 +108,40 @@ function AccountRow({ name, view, change }: Editor & { name: string }) {
         </div>
       </div>
       {fixed.length > 0 && <p className={hint + ' mb-2'}>Finishing in place · {fixed.map((w) => `${w.repository} #${w.issue} ${w.role}`).join(', ')}</p>}
+    </div>
+  )
+}
+
+function PlanGroup({ view, change, names, agent, plan }: Editor & { names: string[]; agent: string; plan: string }) {
+  const enabled = names.filter(name => view.accounts[name].enabled).length
+  const all = enabled === names.length
+  const label = `${agent} ${plan}`
+  const toggle = (on: boolean) => change(editAccounts(view, names, (entry, name) => ({
+    enabled: on, sessions: on ? entry.sessions : validCaps(entry.sessions, view.baseline[name]),
+  })))
+  return (
+    <div className="mt-2 rounded-xl border">
+      {plan ? <div className={row + ' rounded-t-xl border-b bg-muted px-3'}>
+        <label className="flex min-w-0 cursor-pointer items-center gap-3">
+          <input type="checkbox" ref={node => { if (node) node.indeterminate = enabled > 0 && !all }}
+            checked={all} aria-label={`Enable all ${label} accounts`} className="size-4 shrink-0 accent-done"
+            onChange={e => toggle(e.target.checked)} />
+          <span className="grid gap-0.5"><strong className="font-semibold wrap-anywhere">{plan}</strong>
+            <span className={hint}>{enabled} of {names.length} enabled</span></span>
+        </label>
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
+          {planLimits(view, names).map(({ family, value }) => (
+            <label key={family} className="flex items-center gap-2 text-xs text-muted-foreground">
+              {family && family + ' · '}Per account
+              <Limit label={`Workers per ${label} account${family ? ' · ' + family : ''}`} value={value} mixed={value === null}
+                set={n => change(setPlanLimit(view, names, family, n))} />
+            </label>
+          ))}
+        </div>
+      </div> : <p className={hint + ' border-b px-3 py-2'}>Plan unavailable · individual limits</p>}
+      <div className="divide-y px-3 sm:pl-8">
+        {names.map(name => <AccountRow key={name} name={name} view={view} change={change} />)}
+      </div>
     </div>
   )
 }
@@ -246,14 +277,14 @@ export function WorkerSettings({ needed, issues }: Roster & { needed: number }) 
                   <div className="mt-4 flex items-center justify-between gap-2 border-t pt-4">
                     <h3 className="font-semibold">Active accounts</h3><span className={hint}>Worker limit</span>
                   </div>
-                  <p className={hint + ' mt-1'}>Check the accounts Fleet can use. Quota and model restrictions still apply.</p>
+                  <p className={hint + ' mt-1'}>Set a limit for each account on a plan, then adjust individual accounts. Quotas and model restrictions still apply.</p>
                   <div className="mt-4 grid gap-4">
-                    {Object.entries(view.agents).map(([agent, names]) => (
+                    {Object.keys(view.agents).map(agent => (
                       <section key={agent} aria-label={agent}>
                         <h4 className="mb-1 font-semibold capitalize text-run">{agent}</h4>
-                        <div className="divide-y">
-                          {names.map((name) => <AccountRow key={name} name={name} view={view} change={change} />)}
-                        </div>
+                        {planGroups(view, agent).map(([plan, names]) => (
+                          <PlanGroup key={plan} plan={plan} agent={agent} names={names} view={view} change={change} />
+                        ))}
                       </section>
                     ))}
                     {!Object.keys(view.accounts).length && <p className={hint}>No accounts configured.</p>}

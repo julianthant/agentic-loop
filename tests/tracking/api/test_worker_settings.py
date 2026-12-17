@@ -75,6 +75,17 @@ class WorkerSettingsTest(TestCase):
         self.assertTrue(view["writable"])
         return {key: view[key] for key in ("revision", "accounts", "projects", "handoffs", "project_handoffs")}
 
+    def test_plan_membership_affects_revision_without_exposing_provider_ids(self):
+        before = self.edit()
+        self.config.write_text(CONFIG.replace('agent = "codex"', 'agent = "codex"\nplan = " Plus "'))
+        view = self.request()
+        self.assertEqual(view["plans"], {"first": "Plus"})
+        self.assertNotIn("secret-identity", json.dumps(view))
+        self.assertNotEqual(before["revision"], view["revision"])
+        self.request(before, status=409)
+        self.config.write_text(CONFIG.replace('agent = "codex"', 'agent = "codex"\nplan = 2'))
+        self.request(status=503)
+
     def test_local_settings_need_no_credentials_and_group_accounts_by_agent(self):
         root = self.config.parent
         self.config.write_text(CONFIG + '\n[accounts.third]\nagent = "codex"\nhosts = ["mac"]\n')

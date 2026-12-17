@@ -5,6 +5,12 @@ Open **Fleet settings** in the Roadmap header. The dialog covers every project o
 - **Concurrent tickets per project** counts each ticket once from its first worker reservation through CI, review and landing. A second role on a ticket uses another worker seat but no extra ticket slot. Blank means unlimited. Zero holds new starts and requests handoffs for all eligible sessions. Manual starts respect the same limit.
 - **Active accounts** groups accounts by the agent in the machine configuration. Each checkbox controls whether that account can receive workers. Unchecking an account retains its limits. Set the worker count for each account or each configured model family. A zero limit blocks new seats. Existing usage thresholds, model rules and weighted capacity still apply.
 
+### Manage a plan
+
+Set `plan` on each account in the private machine configuration using its verified subscription name, for example `plan = "Plus"`. Update the name when the subscription changes. Accounts without this field keep their individual controls under **Plan unavailable**.
+
+Each agent has separate plan controls. The checkbox enables or disables the accounts in that group. **Per account** applies the same limit to each current member, including disabled accounts. Family limits apply only to members with that family. **Mixed** means the values differ. Adjust individual rows before saving to keep exceptions. The saved settings still apply per account, so newly added accounts start with their own defaults.
+
 ## Choose sessions to hand off
 
 Edit the limits and choose **Save changes**. If no handoffs are needed, Roadmap saves immediately. Otherwise a popup lists the affected tickets, accounts, roles and routes. To reduce five running sessions to two, choose three sessions and select **Confirm and save**. **Cancel** returns to the edited limits without saving or asking anyone to hand off. Fleet never substitutes another worker for a selected session.

@@ -1,3 +1,4 @@
+import type { FleetTicket } from './ticket-plan.ts'
 import type { RunnerReport } from './health.ts'
 import type { Outcome } from './outcomes.ts'
 import type { AccountsState, CustodyResource, LoopState, Run, Status } from './panels.ts'
@@ -24,6 +25,7 @@ export type Contract = {
   findings: { field: string; code: string; message: string; conclusive: boolean }[]
 }
 export type Row = {
+  fleet_ticket?: FleetTicket
   number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]

@@ -5,6 +5,7 @@ import { OutcomesPanel } from './components/outcomes.tsx'
 import { StatusStrip, NeedsYou } from './components/active.tsx'
 import { ActiveTable, Milestones, RoadmapGrid } from './components/board.tsx'
 import { StaleSince } from './components/details.tsx'
+import { TicketPlan } from './components/ticket-plan.tsx'
 import { Toast } from './components/toast.tsx'
 import { Region, card, cn } from './components/ui.tsx'
 import { activeView } from './lib/active.ts'
@@ -100,7 +101,7 @@ export default function App() {
             </Region>
             {m && view && (
               <>
-                <Region id="h-road" title="Roadmap" meta="Select a ticket for what it is about or a Feature for its dependencies">
+                <Region id="h-road" title="Roadmap" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
                   <div className={card}><RoadmapGrid m={m} /></div>
                 </Region>
                 <Region id="h-ms" title="Milestones" meta="Closed of total tickets and open work by state"><Milestones m={m} /></Region>

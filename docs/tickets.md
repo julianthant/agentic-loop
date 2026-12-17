@@ -5,6 +5,25 @@ tickets. The project defaults to the current checkout. The command makes two tra
 list and the issue list, and changes nothing. Findings do not change the exit code, and nothing in
 publishing, admission or dispatch reads them. Exit 1 means the report could not be made.
 
+## Fleet ticket preview
+
+Open **Fleet tickets** in the Roadmap section. The preview groups open work by milestone and feature. Expand a branch to see suggested commit messages, a PR title and a description. The preview makes no assignments or GitHub changes. The running scheduler still uses the existing branch and issue rules below.
+
+1. Put a feature in an open GitHub milestone. Give its issues short titles such as `[Auth] Add email verification`.
+2. Add each piece of work as a native sub-issue. A child can inherit the feature’s milestone in the preview. A conflicting milestone or missing parent link needs correction.
+3. Leave a sub-issue unlabelled for one ticket and one PR. To combine siblings, give each the same GitHub label, such as `fleet:batch:email-verification`. Use a short kebab-case name after `fleet:batch:`. The same label on another feature, milestone or repository creates a separate group. Removing a label returns the issue to its own ticket on the next tracking update.
+4. Use GitHub’s blocked-by relationship for dependencies. An open blocker on a feature or any member holds the whole ticket. A blocker between two members still counts. Split them if the first needs to merge before the second can start.
+
+### Naming
+
+For sub-issue #11, the preview suggests a branch like `feat/11-add-verified-at-column`. For #11, #12 and #13 under #10, the shared label above gives `feat/10-11-12-13-email-verification`. Branches list child numbers in ascending order. A group with one remaining open child uses the single-issue form.
+
+Commit messages use the child’s scope, title and number. PR titles use the feature for a group and the child for a single ticket. A Bug defaults to `fix` and other work defaults to `feat`. A single change-type label can specify `feat`, `fix`, `test`, `refactor` or `chore`. Each child gets its own closing line in the PR description. The feature stays open.
+
+### Reading the plan
+
+**Ready** means the proposed ticket has no known holds, active work or open dependencies in the current snapshot. Worker availability, existing admission checks and rollout approval still apply. **Check setup** identifies stale data, broken links, invalid labels or conflicting PR coverage. A shared PR alone never groups issues. The preview has no local grouping records.
+
 ## Canonical fields
 
 Write each label once, at the start of a line, with its value on that line. `Summary:` and `Acceptance:`

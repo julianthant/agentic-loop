@@ -3,6 +3,7 @@ import { custodyLines, HOLD_LIMIT, loopNotes, ago, byAgent, thresholds, loopHeal
 import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 import './worker-settings.check.ts'
+import './ticket-plan.check.ts'
 import './chains.check.ts'
 import './next-up.check.ts'
 import './health.check.ts'

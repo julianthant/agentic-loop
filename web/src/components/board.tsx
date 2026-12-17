@@ -12,7 +12,7 @@ function Status({ m, row }: { m: Model; row: Row }) {
   const head = headlineOf(row, m.haltOf(row))
   return (
     <div className="grid min-w-0 gap-2">
-      <Evidence m={m} row={row} label={head.label} className="justify-self-start font-medium"><Mark kind={head.kind} className="size-3.5" />{head.label}</Evidence>
+      <Evidence m={m} row={row} label={head.label} className="justify-self-start font-medium"><Mark kind={head.kind} className="size-3.5" />{head.label}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
       <Notes notes={head.notes} compact />
       <Chain m={m} row={row} />
       {head.counters && <p className="text-muted-foreground">{head.counters}</p>}
@@ -260,7 +260,7 @@ function TicketsView({ m, v }: { m: Model; v: View }) {
         <section key={g.kind} aria-label={KIND_LABEL[g.kind]} className="grid gap-0.5">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold"><Mark kind={g.kind} className="size-3.5" />{KIND_LABEL[g.kind]} · {g.rows.length}</h4>
           <ShowAll total={g.rows.length} label="tickets">
-            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>}
+            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} />)}</ul>}
           </ShowAll>
         </section>
       ))}
@@ -290,7 +290,7 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
 function FeaturesView({ m, v }: { m: Model; v: View }) {
   if (!v.features.length && !v.loose.length) return <Empty>No open Features.</Empty>
   const kids = (rows: Row[]) => (
-    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} note={note(m, row)} />)}</ul>
+    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} />)}</ul>
   )
   return (
     <div className="grid gap-1">

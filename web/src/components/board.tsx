@@ -229,10 +229,7 @@ function Waves({ m }: { m: Model }) {
 
 function note(m: Model, row: Row) {
   const kind = readiness(row)
-  const blocks = m.blocksText(row)
-  if (kind === 'ready' && !row.round) return blocks ?? 'blocks none'
-  const base = kind === 'blk' ? m.waitsText(row) ?? KIND_LABEL.blk : KIND_LABEL[kind]
-  return blocks ? `${base} · ${blocks}` : base
+  return [KIND_LABEL[kind], kind === 'blk' && m.waitsText(row), m.blocksText(row)].filter(Boolean).join(' · ')
 }
 
 type View = Model['milestones'][number]

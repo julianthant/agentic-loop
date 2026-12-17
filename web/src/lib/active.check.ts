@@ -67,6 +67,10 @@ for (const state of ['none', 'answered', 'orchestrator', 'waiting', 'unknown'] a
 assert.deepEqual(needs(R(40, 'Active', { ...asks, ...attention('orchestrator') })), [], 'a worker question stays with Fleet')
 
 const gate = { id: 'gate:g', text: 'gate pending: copy proof' }
+const cardWait = { id: 'card', text: 'Waiting on: operator' }
+assert.deepEqual(needs(R(47, 'Waiting', { ...old, ...decides(cardWait, gate) })).flatMap(e => e.decisions!.map(d => d.id)), ['gate:g'],
+  'the card wait stays in the popover while a separate gate remains actionable')
+assert.equal(needs(R(48, 'Waiting', { ...old, ...asks, ...decides(cardWait) })).length, 1, 'a live question keeps its decision')
 const linked = { id: 'm2', text: 'Keep A or B?\n\nRecommendation: keep A. It is stored.' }
 const [both, ...rest] = needs(R(41, 'Blocked', { blocked_by: [ref(13)], ...attention('operator', { decisions: [linked, gate, linked], blockers: [{ repository: REPO, number: 13 }] }) }))
 assert.equal(rest.length, 0, 'a ticket has one row, so it offers one action')

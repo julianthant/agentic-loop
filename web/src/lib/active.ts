@@ -1,4 +1,4 @@
-import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, settled, type Ref, type Row } from './model.ts'
+import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, personWait, settled, type Ref, type Row } from './model.ts'
 import { decisionNotes, excerptOf, type DecisionNote } from './attention.ts'
 import { plannedKind, readiness } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
@@ -46,7 +46,7 @@ function reasonOf(row: Row, bucket: Bucket, repo: string, queue: ReturnType<type
   }
   if (bucket === 'Held' && row.card?.status?.name === 'Waiting') {
     const waits = labels(row).filter((name) => name.startsWith('wait:') && (name !== 'wait:operator' || awaitsOperator(row)))
-    return [...waits, step].filter(Boolean).join(' · ') || statusOf(row).label
+    return [...waits, step].filter(Boolean).join(' · ') || decisionNotes(row)[0]?.lead || statusOf(row).label
   }
   if (bucket === 'Held') {
     const hold = holdLabel(row)
@@ -79,8 +79,9 @@ export function activeView(rows: Row[], repo: string): ActiveView {
     counts[bucket].push({ row, reason: reasonOf(row, bucket, repo, queue) })
   }
   const you = rows.filter((row) => !isFeature(row)).sort(byNumber).flatMap((row) => {
-    const passive = !row.round && !row.leases.length && !row.waiting?.questions.length && row.card?.step?.text
-    const decisions = decisionNotes(row).filter(note => !passive || note.id !== `wait:${passive}`)
+    const step = row.card?.step?.text?.trim()
+    const passive = !row.round && !row.leases.length && !row.waiting?.questions.length && personWait(step)
+    const decisions = decisionNotes(row).filter(({ id }) => !passive || (id !== 'card' && id !== `wait:${step}`))
     return decisions.length ? [{ row, reason: decisions[0].lead, decisions }] : []
   })
   return { groups, active: active.length, counts, needsYou: you }

@@ -24,7 +24,7 @@ export const unlistedRow = (repo: string, number: number, leases: Lease[]): Row 
 })
 
 export const READINESS = ['ready', 'blk', 'held'] as const
-export type Readiness = typeof READINESS[number]
+type Readiness = typeof READINESS[number]
 
 export function readiness(row: Row): Readiness {
   const ticket = row.fleet_ticket

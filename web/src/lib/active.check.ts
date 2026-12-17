@@ -42,20 +42,21 @@ assert.deepEqual(view.groups.map((g) => [g.name, g.rows.map((row) => row.number)
 assert.equal(view.active, 3)
 
 const listed = (bucket: keyof typeof view.counts) => view.counts[bucket].map((e) => [e.row.number, e.reason])
-assert.deepEqual(Object.fromEntries(Object.entries(view.counts).map(([k, v]) => [k, v.length])), { Todo: 4, Blocked: 1, Waiting: 2, Held: 2 },
-  'the strip counts Todo, Blocked, Waiting and Held tickets')
+assert.deepEqual(Object.fromEntries(Object.entries(view.counts).map(([k, v]) => [k, v.length])), { Available: 1, Blocked: 1, Held: 10 },
+  'the strip counts each open ticket once, including active work and missing cards')
 assert.deepEqual(listed('Blocked'), [[14, 'Blocked by #13']], 'a blocked ticket names its open blocker')
-assert.deepEqual(listed('Waiting'), [[15, 'wait:ci · Waiting on: ci'], [16, 'wait:operator · Waiting on: operator']], 'a waiting ticket names its wait label')
-assert.deepEqual(listed('Held'), [[17, 'Labelled held'], [21, 'Labelled later']], 'a held ticket names its hold label')
-assert.deepEqual(listed('Todo').map(([n]) => n), [13, 19, 20, 23])
-assert.ok(listed('Todo').every(([, reason]) => typeof reason === 'string' && reason.length > 0), 'a Todo ticket says why it is or is not next')
+assert.deepEqual(listed('Held').filter(([n]) => n === 15 || n === 16), [[15, 'wait:ci · Waiting on: ci'], [16, 'wait:operator · Waiting on: operator']], 'a waiting ticket names its wait label')
+assert.deepEqual(listed('Held').filter(([n]) => n === 17 || n === 21), [[17, 'Labelled held'], [21, 'Labelled later']], 'a held ticket names its hold label')
+assert.deepEqual(listed('Available').map(([n]) => n), [13])
+assert.ok(listed('Available').every(([, reason]) => typeof reason === 'string' && reason.length > 0), 'a Todo ticket says why it is or is not next')
 
-assert.deepEqual(view.needsYou.map((e) => [e.row.number, e.reason]), [[16, 'Waiting on: operator'], [19, 'Pick the schema']],
-  'Needs action lists only the decisions tracking confirms')
+assert.deepEqual(view.needsYou.map((e) => [e.row.number, e.reason]), [[19, 'Pick the schema']],
+  'a passive board note stays with the held ticket while live questions remain visible')
+assert.equal(activeView([{ ...rows[6], leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }], REPO).needsYou.length, 1)
 assert.deepEqual(activeView([R(30, 'Done', { state: 'closed', labels: label('wait:operator') })], REPO).needsYou, [], 'a closed ticket never needs you')
 assert.deepEqual(activeView([R(31, 'Blocked', { blocked_by: [{ number: 4, state: 'OPEN', repository: { nameWithOwner: 'x/y' } }] })], REPO).counts.Blocked[0].reason,
   'Blocked by x/y#4', 'a blocker in another project keeps its project name')
-assert.deepEqual(activeView([], REPO), { groups: [], active: 0, counts: { Todo: [], Blocked: [], Waiting: [], Held: [] }, needsYou: [] })
+assert.deepEqual(activeView([], REPO), { groups: [], active: 0, counts: { Available: [], Blocked: [], Held: [] }, needsYou: [] })
 
 const needs = (...list: Row[]) => activeView(list, REPO).needsYou
 const operatorCard = { status: { name: 'Waiting' }, stage: { name: 'Needs you' }, step: { text: 'Waiting on: operator' } }
@@ -79,8 +80,8 @@ const again = { ...first, ...decides({ id: 'm4', text: 'Use A?' }) }
 assert.deepEqual([first, first, answered, again].map((row) => needs(row).flatMap((e) => e.decisions!.map((d) => d.id))), [['m3'], ['m3'], [], ['m4']],
   'a refresh repeats nothing, an answer clears the row and a new question returns it')
 
-const waitingReason = (o: Partial<Row>) => activeView([R(44, 'Waiting', { ...old, ...o })], REPO).counts.Waiting[0].reason
-assert.equal(waitingReason(attention('waiting', { blockers: [{ repository: REPO, number: 13 }] })), 'Waiting for #13')
+const waitingReason = (o: Partial<Row>) => activeView([R(44, 'Waiting', { ...old, ...o })], REPO).counts.Held[0].reason
+assert.equal(activeView([R(44, 'Waiting', attention('waiting', { blockers: [{ repository: REPO, number: 13 }] }))], REPO).counts.Blocked[0].reason, 'Blocked by #13')
 assert.equal(waitingReason(attention('answered')), 'Answered')
 assert.equal(waitingReason({ ...asks, ...attention('orchestrator') }), 'Worker question')
 assert.equal(activeView([R(45, 'Blocked', attention('waiting', { blockers: [{ repository: 'x/y', number: 4 }] }))], REPO).counts.Blocked[0].reason, 'Blocked by x/y#4',
@@ -97,6 +98,6 @@ assert.deepEqual(heldView({ ...deferred, ...decides({ id: 'm5', text: 'Keep A or
   'a real question on the same Held ticket still needs action')
 for (const hold of ['held', 'later']) {
   const waits = activeView([R(46, 'Todo', { labels: label(hold) })], REPO)
-  assert.deepEqual([waits.counts.Todo.length, waits.counts.Held.map((e) => e.reason)], [0, [`Labelled ${hold}`]], `a Todo ticket labelled ${hold} is held`)
+  assert.deepEqual([waits.counts.Available.length, waits.counts.Held.map((e) => e.reason)], [0, [`Labelled ${hold}`]], `a Todo ticket labelled ${hold} is held`)
 }
 console.log('active ok')

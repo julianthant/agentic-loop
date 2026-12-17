@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { ticketGroups, ticketRows, type FleetTicket } from './ticket-plan.ts'
+import { featureReadiness, readiness, ticketGroups, ticketRows, type FleetTicket } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { build, kindOf, statusOf } from './roadmap.ts'
 import { boardStatus } from './active.ts'
@@ -19,6 +19,18 @@ assert.deepEqual([plan.total, plan.issues], [2, 3])
 assert.equal(plan.groups[0].features[0].parent?.number, 10)
 assert.deepEqual(plan.groups[0].features[0].tickets.map((item) => item.issues), [[11, 12], [13]])
 assert.deepEqual(ticketGroups(new Map()).groups, [])
+const solo = [14, 15].map(n => ({
+  ...row(n, { ...ticket, feature: null, issues: [n], status: 'check' }),
+  contract: { record: 'task', stale: [], summary: [], findings: [], parent: { status: 'missing' as const, issue: null } },
+}))
+const singles = ticketGroups(new Map(solo.map(item => [item.number, item])))
+assert.deepEqual(singles.groups[0].features.map(group => [group.id, group.standalone]), [[14, true], [15, true]])
+assert.equal(readiness(solo[0]), 'held')
+assert.equal(readiness({ ...solo[0], blocked_by: [{ number: 16, state: 'OPEN' }] }), 'blk')
+assert.equal(readiness(row(11, { ...ticket, selected: false })), 'ready')
+assert.equal(featureReadiness(rows[0], [rows[1], rows[3]]), 'ready')
+assert.equal(featureReadiness(rows[0], [rows[1], solo[1]]), 'blk')
+assert.equal(readiness(row(11, { ...ticket, status: 'active' })), 'held')
 
 const grouped = ticketRows([
   row(11, ticket), row(12),

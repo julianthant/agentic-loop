@@ -1,12 +1,12 @@
 import { ago, parkedReason, span, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { groupRows, placementOf as place, type Placement } from './explain.ts'
 import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
-import { plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
+import { READINESS, readiness, plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
-export const KIND_LABEL: Record<Kind, string> = { you: 'Needs action', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' }
+export const KIND_LABEL = { you: 'Needs action', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' } as const satisfies Record<Kind, string>
 const RANK: Record<Kind, number> = { you: 0, run: 1, ready: 2, blk: 3, wait: 4, held: 5 }
 export const STAGES = ['Code', 'Task CI', 'Review', 'Merge'] as const
 export type Checkpoint = 'pending' | 'active' | 'done' | 'failed' | 'waiting'
@@ -17,7 +17,7 @@ export type Live = { leases?: LiveLease[]; loop?: LoopState | null }
 const byUpdate = (row: Row): LiveLease[] => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)
 export const newestLease = (row: Row): Lease | undefined => byUpdate(row)[0]
 const byNumber = (a: Row, b: Row) => a.number - b.number
-const busy = (v: { tickets: { kind: Kind }[] }) => v.tickets.some((g) => g.kind === 'run' || g.kind === 'you')
+const busy = (v: { tickets: { rows: Row[] }[] }) => v.tickets.some(g => g.rows.some(row => ['run', 'you'].includes(kindOf(row))))
 
 const shortModel = (model: string, agent: string) =>
   model.replace(new RegExp(`^${agent}-`, 'i'), '').split('-').reduce<string[]>((out, w) => {
@@ -214,10 +214,11 @@ export function trackLabel(track: Checkpoint[]) {
 }
 
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>
-export function tally(list: Row[]): Tally {
+export function tally(list: Row[], classify: (row: Row) => Kind = kindOf): Tally {
   const open = list.filter(isOpen)
   const t = { total: list.length, done: list.length - open.length, remaining: open.length } as Tally
-  for (const k of KINDS) t[k] = open.filter((row) => kindOf(row) === k).length
+  for (const k of KINDS) t[k] = 0
+  for (const row of open) t[classify(row)]++
   return t
 }
 
@@ -284,7 +285,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   }
   const waitsText = (row: Row) => {
     const open = blockers(row).filter(isOpen)
-    return open.length ? `waits on ${open.map((b) => `#${b.number} (${statusOf(b).label})`).join(', ')}` : null
+    return open.length ? `waits on ${open.map((b) => `#${b.number} (${KIND_LABEL[readiness(b)]})`).join(', ')}` : null
   }
 
   const memo = new Map<number, number>()
@@ -331,8 +332,8 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const mergedMembers = feed.filter(row => !by.has(row.number) && msOf(row) === ms.number).length
     const closed = ms.tickets ? ms.tickets.closed - records.filter((row) => !isOpen(row)).length : mine.length - open.length
     return {
-      milestone: ms, closed, total: ms.tickets ? ms.tickets.open + ms.tickets.closed - records.length - mergedMembers : mine.length, open: tally(mine), features: feats,
-      tickets: KINDS.map((kind) => ({ kind, rows: open.filter((t) => kindOf(t) === kind).sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)) })).filter((g) => g.rows.length),
+      milestone: ms, closed, total: ms.tickets ? ms.tickets.open + ms.tickets.closed - records.length - mergedMembers : mine.length, open: tally(mine, readiness), features: feats,
+      tickets: READINESS.map((kind) => ({ kind, rows: open.filter((t) => readiness(t) === kind).sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)) })).filter((g) => g.rows.length),
       loose: open.filter(placementOf).sort(byNumber), groups: groupRows(open, placementOf),
       gates: [...gate.values()].sort((a, b) => holds(b.number) - holds(a.number) || a.number - b.number),
     }
@@ -393,7 +394,7 @@ function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number,
   const open = list.filter(isOpen)
   return {
     feature, group, cells, left: open.length, number: feature?.number ?? Infinity,
-    held: !!feature && open.length > 0 && open.every((t) => kindOf(t) === 'held'),
+    held: (!!feature || !!group?.standalone) && open.length > 0 && open.every((t) => readiness(t) === 'held'),
   }
 }
 

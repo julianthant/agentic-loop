@@ -22,7 +22,9 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 ### Reading the plan
 
-**Ready** means the proposed ticket has no known holds, active work or open dependencies in the current snapshot. Worker availability, existing admission checks and rollout approval still apply. **Check setup** identifies stale data, broken links, invalid labels or conflicting PR coverage. A shared PR alone never groups issues. GitHub labels determine membership.
+Each open ticket has one Roadmap status. **Blocked** means an open dependency or a recorded block prevents work. **Held** covers other waits, setup checks and work already underway. **Available** means the ticket has no known hold or blocker. Activation, worker capacity and dispatch checks still apply.
+
+A ticket without a parent gets its own feature row named from its GitHub title. This leaves GitHub links and dispatch rules unchanged. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
 
 ### Running a project
 

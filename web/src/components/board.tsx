@@ -2,7 +2,8 @@ import { isOpen, type Row } from '../lib/model.ts'
 import { useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
-import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { featureReadiness, readiness } from '../lib/ticket-plan.ts'
+import { KIND_LABEL, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, WaitsOn, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
@@ -10,9 +11,10 @@ import { Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from 
 
 function Status({ m, row }: { m: Model; row: Row }) {
   const head = headlineOf(row, m.haltOf(row))
+  const kind = readiness(row)
   return (
     <div className="grid min-w-0 gap-2">
-      <Evidence m={m} row={row} label={head.label} className="justify-self-start font-medium"><Mark kind={head.kind} className="size-3.5" />{head.label}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
+      <Evidence m={m} row={row} label={KIND_LABEL[kind]} className="justify-self-start font-medium"><Mark kind={kind} className="size-3.5" />{KIND_LABEL[kind]}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
       <Notes notes={head.notes} compact />
       <Chain m={m} row={row} />
       {head.counters && <p className="text-muted-foreground">{head.counters}</p>}
@@ -195,7 +197,7 @@ function Waves({ m }: { m: Model }) {
                       <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{r.feature.title}</button>
                     }><Details m={m} row={r.feature} /></Pop> : r.group && <>
                       <span className="block py-1 font-semibold [overflow-wrap:anywhere]">{r.group.url ? <a href={r.group.url} target="_blank" rel="noopener noreferrer" className="scroll-my-24 underline decoration-faint hover:decoration-foreground sm:scroll-my-14">{r.group.title}</a> : r.group.title}</span>
-                      <span className="block pb-1 text-xs text-muted-foreground">{r.group.reason}</span>
+                      {r.group.reason && <span className="block pb-1 text-xs text-muted-foreground">{r.group.reason}</span>}
                     </>}
                     <span className="block text-xs text-muted-foreground">{!r.group && `${done} closed · `}{r.left} open</span>
                   </th>
@@ -226,10 +228,10 @@ function Waves({ m }: { m: Model }) {
 }
 
 function note(m: Model, row: Row) {
-  const kind = kindOf(row)
+  const kind = readiness(row)
   const blocks = m.blocksText(row)
   if (kind === 'ready' && !row.round) return blocks ?? 'blocks none'
-  const base = !row.round && (kind === 'blk' || kind === 'wait') ? m.waitsText(row) ?? statusOf(row).label : statusOf(row).label
+  const base = kind === 'blk' ? m.waitsText(row) ?? KIND_LABEL.blk : KIND_LABEL[kind]
   return blocks ? `${base} · ${blocks}` : base
 }
 
@@ -270,11 +272,12 @@ function TicketsView({ m, v }: { m: Model; v: View }) {
 
 function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
   const total = s.tickets.length
-  const label = s.kind === 'done' ? 'Done' : KIND_LABEL[s.kind]
+  const kind = featureReadiness(f, s.tickets)
+  const label = kind === 'done' ? 'Done' : KIND_LABEL[kind]
   return (
     <Pop label={`Feature #${f.number}`} trigger={
       <button type="button" aria-label={`${f.title}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
-        <Mark kind={s.kind} />
+        <Mark kind={kind} />
         <span className="text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
         {total > 0 ? (
           <span className="flex items-center gap-2">
@@ -302,7 +305,7 @@ function FeaturesView({ m, v }: { m: Model; v: View }) {
             ))}
             {v.groups.map(({ placement, rows }) => (
               <li key={placement.key}>
-                <p className="px-1.5 py-1.5 text-[13px] font-semibold">{placement.title}<span className="block text-xs font-normal text-muted-foreground">{placement.reason}</span></p>
+                <p className="px-1.5 py-1.5 text-[13px] font-semibold">{placement.title}{placement.reason && <span className="block text-xs font-normal text-muted-foreground">{placement.reason}</span>}</p>
                 {kids(rows)}
               </li>
             ))}
@@ -340,7 +343,7 @@ export function Milestones({ m }: { m: Model }) {
           <div className="border-t pt-3">
             <Views label={`${v.milestone.title} view`} views={[
               { value: 'tickets', label: `Tickets · ${v.tickets.reduce((n, g) => n + g.rows.length, 0)}`, content: <TicketsView m={m} v={v} /> },
-              { value: 'features', label: `Features · ${v.features.length}`, content: <FeaturesView m={m} v={v} /> },
+              { value: 'features', label: `Features · ${v.features.length + v.groups.filter(g => g.placement.standalone).length}`, content: <FeaturesView m={m} v={v} /> },
             ]} />
           </div>
           <div className="border-t pt-3"><Gates m={m} v={v} /></div>

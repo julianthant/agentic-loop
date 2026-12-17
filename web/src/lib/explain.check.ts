@@ -105,13 +105,13 @@ const feed = [
   work(29, contract('task', 'ok'), { parent: link(6, 'o/q') }),
   work(30, contract('coordination'), { sub_issues: [link(31)] }), work(31, contract('task', 'ok'), { parent: link(30) }),
   work(32, undefined),
-  work(33, contract('task', 'missing'), { sub_issues: [link(34)] }), work(34, contract('task', 'closed'), { state: 'closed', parent: link(90) }),
+  work(33, contract('task', 'missing'), { title: 'lane 21', sub_issues: [link(34)] }), work(34, contract('task', 'closed'), { state: 'closed', parent: link(90) }),
 ]
 const others = { 'o/q': [feature(6, [], { title: 'q / area: Shared reports' })] }
 const m = build(feed, [{ ...A, open_issues: 0, closed_issues: 0 }], REPO, [], others)
 const grouped = m.grid.filter((r) => !r.feature).map((r) => [r.group!.title, [...r.cells.values()].flatMap((c) => c.open.map((t) => t.number))])
 assert.deepEqual(grouped, [
-  ['Shared reports', [29]], ['Standalone', [20]], ['No parent', [21, 33]], ['No parent', [22]], ['No parent, last known', [28]],
+  ['Shared reports', [29]], ['Lane 20', [20]], ['Lane 21', [21]], ['Lane 22', [22]], ['Lane 28, last known', [28]], ['Lane 21', [33]],
   ['Parent #90 is closed', [23]], ['Parent #21 is not a Feature', [24]], ['Parent x/y#5 is not confirmed', [25]], ['Parent not read yet', [26]],
   ['Unclassified', [27]], ['Not classified yet', [32]],
 ], 'each grouping problem has its own row, even when the parent is outside the feed')
@@ -121,6 +121,9 @@ assert.match(why(22)!.reason, /^The issue author cannot approve/)
 assert.match(why(28)!.reason, /out of date/)
 assert.equal(why(25)!.url, 'https://github.com/x/y/issues/5', 'the parent stays one click away')
 assert.equal(why(20)!.repair, false)
+assert.equal(why(21)!.reason, '')
+assert.ok(m.grid.some(r => r.group?.key === why(21)!.key && r.held))
+assert.equal(placementOf(work(1, contract('task', 'missing'), { title: 'ci-tools / verify-gate: run checks' }), REPO, () => undefined)!.title, 'CI tools · Verify gate')
 assert.equal(placementOf(work(1, contract('unclassified', 'none', { findings: [finding('Type', 'unclassified', false)] })), REPO, () => undefined)!.title, 'Unclassified, last known')
 
 assert.deepEqual(m.coordination.map((r) => r.number), [30])
@@ -140,5 +143,5 @@ const counts: Milestone = { ...A, open_issues: 0, closed_issues: 0, tickets: { o
 assert.equal(build([work(1, contract('coordination'))], [counts], REPO).milestones[0].total, 5, 'a coordination record typed Task leaves the milestone total')
 const asked = { state: 'operator', decisions: [{ id: 'd', text: 'Pick one' }], blockers: [], delivery: null } as const
 const strip = activeView([work(1, contract('coordination'), { attention: { ...asked, decisions: [...asked.decisions], blockers: [] } }), work(2, contract('task', 'missing'))], REPO)
-assert.deepEqual([strip.counts.Todo.map((e) => e.row.number), strip.needsYou.map((e) => e.row.number)], [[2], [1]], 'a coordination record is no work, but its decision still reaches the operator')
+assert.deepEqual([strip.counts.Held.map((e) => e.row.number), strip.needsYou.map((e) => e.row.number)], [[2], [1]], 'a coordination record is no work, but its decision still reaches the operator')
 console.log('explain ok')

@@ -1,13 +1,15 @@
 import { RotateCcw, Settings2, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
-import { useState, type FormEvent } from 'react'
-import { baseline, handoffGroups, payload, projectGroup, type Account, type Settings, type Worker } from './lib/worker-settings.ts'
+import { useRef, useState, type FormEvent } from 'react'
+import { baseline, handoffPlan, payload, projectGroup, type Account, type Settings, type Worker } from './lib/worker-settings.ts'
 import type { Store } from './lib/model.ts'
 import { headerButton } from './panels.tsx'
 
 const input = 'rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60'
 const hint = 'text-xs text-muted-foreground'
 const row = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5'
+const primary = 'rounded-lg bg-foreground px-4 py-2 text-[13px] font-semibold text-background disabled:opacity-50'
+const panel = 'fixed top-1/2 left-1/2 flex max-h-[94dvh] -translate-1/2 flex-col rounded-2xl border bg-card shadow-2xl'
 const endpoint = '/api/worker-settings'
 
 function Limit({ label, value, set, disabled, project }: {
@@ -23,9 +25,10 @@ function validCaps(value: Account['sessions'], base: Account['sessions']) {
   return limits.every((n) => Number.isSafeInteger(n) && n >= 0) ? value : base
 }
 
-type Editor = { view: Settings; change: (view: Settings) => void; issues: Store['issues'] }
+type Editor = { view: Settings; change: (view: Settings) => void }
+type Roster = { issues: Store['issues'] }
 
-function Choices({ view, change, issues, group, count, picked, family, project }: Editor & {
+function Choices({ view, change, issues, group, count, picked, family, project }: Editor & Roster & {
   group: Worker[]; count: number; picked: Worker[]; family?: string | null; project?: boolean
 }) {
   const field = project ? 'project_handoffs' : 'handoffs'
@@ -36,13 +39,15 @@ function Choices({ view, change, issues, group, count, picked, family, project }
   }
   return (
     <fieldset className="mb-3 grid min-w-0 gap-1 rounded-lg border border-you/40 bg-you-bg/25 p-3">
-      <legend className="px-1 text-sm font-medium text-you">Choose {count} {family} {count === 1 ? 'session' : 'sessions'} to hand off · {picked.length} selected</legend>
+      <legend className="px-1 text-sm font-medium text-you">
+        <span aria-live="polite">{picked.length} of {count} {family} {count === 1 ? 'session' : 'sessions'} selected</span>
+      </legend>
       {group.map(({ id, repository, issue, role, account, route }) => {
         const checked = view[field].includes(id)
         const title = issues[repository]?.find((item) => item.number === issue)?.title
         return (
-          <label key={id} className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-accent has-checked:bg-accent/70">
-            <input type="checkbox" checked={checked} className="size-4 shrink-0 accent-you"
+          <label key={id} className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-accent has-checked:bg-accent/70 has-disabled:cursor-default">
+            <input type="checkbox" checked={checked} disabled={!checked && picked.length >= count} className="size-4 shrink-0 accent-you"
               onChange={(e) => select(id, e.target.checked)} />
             <span className="grid gap-0.5 wrap-anywhere">
               <span className="font-medium">{!project && repository} #{issue} {title}</span>
@@ -58,25 +63,21 @@ function Choices({ view, change, issues, group, count, picked, family, project }
   )
 }
 
-function ProjectRow({ repo, view, issues, change }: Editor & { repo: string }) {
+function ProjectRow({ repo, view, change }: Editor & { repo: string }) {
   const choices = projectGroup(view, repo)
   const update = (n: number) => change({
     ...view, projects: { ...view.projects, [repo]: Number.isNaN(n) ? null : n },
     project_handoffs: view.project_handoffs.filter((id) => !choices.group.some((w) => w.id === id)),
   })
   return (
-    <div>
-      <label className={row}>
-        <span className="grid gap-0.5 wrap-anywhere">{repo}<span className={hint}>{view.active[repo]} active</span></span>
-        <Limit project label={`Concurrent tickets for ${repo}`} value={view.projects[repo]} set={update} />
-      </label>
-      {choices.count > 0 && <Choices project view={view} issues={issues} change={change} {...choices} />}
-      {choices.remaining > 0 && <p className={hint + ' mb-3'}>{choices.remaining} more slots must clear. Only tickets with a single active coder can pause now.</p>}
-    </div>
+    <label className={row}>
+      <span className="grid gap-0.5 wrap-anywhere">{repo}<span className={hint}>{view.active[repo]} active</span></span>
+      <Limit project label={`Concurrent tickets for ${repo}`} value={view.projects[repo]} set={update} />
+    </label>
   )
 }
 
-function AccountRow({ name, view, issues, change }: Editor & { name: string }) {
+function AccountRow({ name, view, change }: Editor & { name: string }) {
   const account = view.accounts[name]
   const { sessions, enabled } = account
   const workers = view.workers.filter((w) => w.account === name)
@@ -110,10 +111,52 @@ function AccountRow({ name, view, issues, change }: Editor & { name: string }) {
         </div>
       </div>
       {fixed.length > 0 && <p className={hint + ' mb-2'}>Finishing in place · {fixed.map((w) => `${w.repository} #${w.issue} ${w.role}`).join(', ')}</p>}
-      {handoffGroups(view, name).map((choices) => (
-        <Choices key={choices.family ?? name} view={view} issues={issues} change={change} {...choices} />
-      ))}
     </div>
+  )
+}
+
+function HandoffDialog({ view, issues, change, cancel, confirm, busy, restoreFocus }: Editor & Roster & {
+  cancel: () => void; confirm: () => void; busy: boolean; restoreFocus: () => void
+}) {
+  const { projects, accounts, projectsReady } = handoffPlan(view)
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open && !busy) cancel() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-60 bg-black/70" />
+        <Dialog.Content className={panel + ' z-70 w-[min(36rem,94vw)]'}
+          onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus() }}>
+          <header className="border-b px-5 py-4">
+            <Dialog.Title className="text-lg font-semibold">Choose sessions to hand off</Dialog.Title>
+            <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">
+              Only the sessions you select will receive a handoff request.
+            </Dialog.Description>
+          </header>
+          <fieldset disabled={busy} className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-5 pt-4">
+            {projects.map(({ repo, remaining, ...group }) => (
+              <section key={repo}>
+                <h3 className="mb-2 flex flex-wrap justify-between gap-1 font-semibold wrap-anywhere">
+                  {repo}<span className="font-normal text-muted-foreground">{view.active[repo]} active → {view.projects[repo]} allowed</span>
+                </h3>
+                {group.count > 0 && <Choices project view={view} issues={issues} change={change} {...group} />}
+                {remaining > 0 && <p className={hint + ' mb-3'}>{remaining} more {remaining === 1 ? 'slot must' : 'slots must'} clear. Only tickets with a single active coder can pause now.</p>}
+              </section>
+            ))}
+            {projectsReady && accounts.map(({ name, ...group }) => (
+              <section key={JSON.stringify([name, group.family])}>
+                <h3 className="mb-2 font-semibold wrap-anywhere">{name}</h3>
+                <Choices view={view} issues={issues} change={change} {...group} />
+              </section>
+            ))}
+          </fieldset>
+          <footer className="flex justify-end gap-2 border-t px-5 py-4">
+            <Dialog.Close disabled={busy} className={headerButton}>Cancel</Dialog.Close>
+            <button type="button" className={primary} disabled={busy || !payload(view)} onClick={confirm}>
+              {busy ? 'Saving…' : 'Confirm and save'}
+            </button>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
@@ -124,14 +167,17 @@ async function request(init?: RequestInit): Promise<Settings> {
   return body
 }
 
-export function WorkerSettings({ needed, issues }: { needed: number; issues: Store['issues'] }) {
+export function WorkerSettings({ needed, issues }: Roster & { needed: number }) {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<Settings | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [review, setReview] = useState<Settings | null>(null)
+  const operator = useRef<HTMLInputElement>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
   const change = (value: Settings) => { setView(value); setNotice('') }
-  const body = view && payload(view)
+
   async function load(init?: RequestInit) {
     setBusy(true)
     setNotice('')
@@ -142,21 +188,32 @@ export function WorkerSettings({ needed, issues }: { needed: number; issues: Sto
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not reach Fleet.')
     } finally {
+      setReview(null)
       setBusy(false)
     }
   }
+  function submit(draft: Settings) {
+    const body = payload(draft)
+    if (!draft.writable || busy || !body) return
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (operator.current) {
+      headers.set('X-Fleet-Operator-Token', operator.current.value)
+      operator.current.value = ''
+    }
+    setView(draft)
+    void load({ method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' })
+  }
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!view?.writable || busy || !body) return
-    const token = event.currentTarget.elements.namedItem('operator') as HTMLInputElement
-    const headers = { 'Content-Type': 'application/json', 'X-Fleet-Operator-Token': token.value }
-    token.value = ''
-    void load({ method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' })
+    if (!view?.writable || busy) return
+    if (handoffPlan(view).review) setReview(view)
+    else submit(view)
   }
   return (
     <Dialog.Root open={open} onOpenChange={(next) => {
       if (busy && view) return
       setOpen(next)
+      setReview(null)
       setView(null)
       if (next) void load()
     }}>
@@ -166,7 +223,7 @@ export function WorkerSettings({ needed, issues }: { needed: number; issues: Sto
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[94dvh] w-[min(42rem,96vw)] -translate-1/2 flex-col rounded-2xl border bg-card shadow-2xl">
+        <Dialog.Content className={panel + ' z-50 w-[min(42rem,96vw)]'}>
           <header className="flex items-start justify-between gap-3 border-b px-5 py-4">
             <div>
               <Dialog.Title className="text-lg font-semibold">Fleet settings</Dialog.Title>
@@ -180,18 +237,25 @@ export function WorkerSettings({ needed, issues }: { needed: number; issues: Sto
               <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-4">
                 <fieldset disabled={busy || !view.writable} className="min-w-0">
                   <h3 className="font-semibold">Concurrent tickets per project</h3>
-                  <p className={hint + ' mt-1'}>Lower a limit to choose which sessions hand off. Zero pauses new starts. Leave blank for unlimited.</p>
+                  <p className={hint + ' mt-1'}>Leave blank for unlimited. If a limit requires handoffs, you’ll choose sessions when you save.</p>
                   <div className="mt-2 divide-y">
                     {Object.keys(view.projects).map((repo) => (
-                      <ProjectRow key={repo} repo={repo} view={view} issues={issues} change={change} />
+                      <ProjectRow key={repo} repo={repo} view={view} change={change} />
                     ))}
                   </div>
                   <div className="mt-4 flex items-center justify-between gap-2 border-t pt-4">
                     <h3 className="font-semibold">Active accounts</h3><span className={hint}>Worker limit</span>
                   </div>
                   <p className={hint + ' mt-1'}>Check the accounts Fleet can use. Quota and model restrictions still apply.</p>
-                  <div className="mt-2 divide-y">
-                    {Object.keys(view.accounts).map((name) => <AccountRow key={name} name={name} view={view} issues={issues} change={change} />)}
+                  <div className="mt-4 grid gap-4">
+                    {Object.entries(view.agents).map(([agent, names]) => (
+                      <section key={agent} aria-label={agent}>
+                        <h4 className="mb-1 font-semibold capitalize text-run">{agent}</h4>
+                        <div className="divide-y">
+                          {names.map((name) => <AccountRow key={name} name={name} view={view} change={change} />)}
+                        </div>
+                      </section>
+                    ))}
                     {!Object.keys(view.accounts).length && <p className={hint}>No accounts configured.</p>}
                   </div>
                 </fieldset>
@@ -199,17 +263,16 @@ export function WorkerSettings({ needed, issues }: { needed: number; issues: Sto
               <footer className="grid gap-3 border-t px-5 py-4">
                 {error && <p role="alert" className="text-sm text-blk">{error}</p>}
                 {notice && <p role="status" className="text-sm text-done">{notice}</p>}
-                {!view.writable && <p className="text-sm wrap-anywhere text-you">Read only. Set FLEET_OPERATOR_TOKEN_SHA256 on the Fleet server to enable changes.</p>}
-                {view.writable && !body && <p role="status" className="text-sm text-you">Choose the required workers for each handoff before saving.</p>}
+                {!view.writable && <p className="text-sm wrap-anywhere text-you">Read only. Open Roadmap on the Fleet host using localhost to change settings.</p>}
                 <div className="flex flex-wrap items-center gap-2">
                   <button className={headerButton} type="button" disabled={busy} onClick={() => void load()}>Reload</button>
                   {view.writable && <>
                     <button className={headerButton} type="button" disabled={busy} onClick={() => change(baseline(view))}>
                       <RotateCcw className="size-3.5" aria-hidden />Restore defaults
                     </button>
-                    <input className={input + ' min-w-0 flex-1 basis-32'} type="password" name="operator" autoComplete="off" required
-                      aria-label="Operator token" placeholder="Operator token" title="Private password for saving Fleet settings" disabled={busy} />
-                    <button type="submit" disabled={busy || !body} className="rounded-lg bg-foreground px-4 py-2 text-[13px] font-semibold text-background disabled:opacity-50">
+                    {view.operator_required && <input ref={operator} className={input + ' min-w-0 flex-1 basis-32'} type="password" name="operator" autoComplete="off" required
+                      aria-label="Operator token" placeholder="Operator token" title="Private password for saving Fleet settings" disabled={busy} />}
+                    <button ref={saveButton} type="submit" disabled={busy} className={primary + ' ml-auto'}>
                       {busy ? 'Working…' : 'Save changes'}
                     </button>
                   </>}
@@ -217,6 +280,8 @@ export function WorkerSettings({ needed, issues }: { needed: number; issues: Sto
               </footer>
             </form>
           )}
+          {review && <HandoffDialog view={review} issues={issues} change={setReview} busy={busy}
+            cancel={() => setReview(null)} restoreFocus={() => saveButton.current?.focus()} confirm={() => submit(review)} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

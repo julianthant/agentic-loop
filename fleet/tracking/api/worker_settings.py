@@ -1,6 +1,7 @@
 import json
 from contextlib import nullcontext
 from hashlib import sha256
+from ipaddress import ip_address
 from time import time
 
 from fleet.accounts.worker_limits import project_choices, selections, worker_id, workers
@@ -15,12 +16,20 @@ from .state import APIError
 
 def settings_view(machine, projects, overrides, leases, active):
     accounts = dict(account_settings(machine, overrides))
+    agents = {}
+    for name in accounts:
+        account = machine["accounts"][name]
+        agent = account.get("agent") if isinstance(account, dict) else None
+        if not isinstance(agent, str) or not agent.strip():
+            raise ConfigError("Each account needs an agent.")
+        agents.setdefault(agent, []).append(name)
     rows = workers(leases, accounts, time())
     deferred, _ = project_choices(overrides["projects"], active, rows, set(overrides.get("project_handoffs", [])))
     selected, _ = selections(accounts, rows, set(overrides.get("handoffs", [])), deferred)
     view = {
         "baseline": {name: machine["limits"][name]["sessions"] for name in accounts},
         "accounts": accounts,
+        "agents": agents,
         "projects": {repo: overrides["projects"].get(repo) for repo in projects},
         "workers": rows,
         "active": active,
@@ -43,12 +52,20 @@ def check_project_handoff(store, repo, lease):
         raise APIError(409, "Project handoff no longer available. Keep the session and check Fleet settings.")
 
 
-def worker_settings(handler, projects, repo, params, writable):
+def local_settings(handler):
+    host = handler.headers["Host"].partition(":")[0].lower()
+    return (host in {"localhost", "127.0.0.1"} and ip_address(handler.client_address[0]).is_loopback
+            and not any(key.lower() == "forwarded" or key.lower().startswith("x-forwarded-") for key in handler.headers))
+
+
+def worker_settings(handler, projects, repo, params, operator_required):
     if repo is not None or params:
         raise APIError(400, "Worker settings apply across projects")
+    local = not operator_required and local_settings(handler)
     body = None
     if handler.command == "POST":
-        handler.authorize_operator()
+        if not local:
+            handler.authorize_operator()
         body = handler.body()
     path = machine.config_dir() / "worker-settings.json"
     with host_lock("worker-settings") if body is not None else nullcontext():
@@ -80,4 +97,4 @@ def worker_settings(handler, projects, repo, params, writable):
                 raise APIError(400, "Select exactly the excess workers for each limit.")
             save_settings(path, overrides)
             view = settings_view(baseline, projects, overrides, leases, active)
-    handler.send_json({**view, "writable": writable})
+    handler.send_json({**view, "writable": local or operator_required, "operator_required": operator_required})

@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -12,6 +13,7 @@ from urllib.request import Request, urlopen
 from fleet.config import load_machine
 from fleet.store import LeaseSession, open_project
 from fleet.tracking.api import Project, Tracking, make_server
+from fleet.tracking.api.worker_settings import local_settings
 from tests.tracking.api.fakes import FakePoller
 
 REPO = "team/project"
@@ -42,18 +44,22 @@ class WorkerSettingsTest(TestCase):
         self.config = root / "config.toml"
         self.config.write_text(CONFIG)
         tracking = Tracking({REPO: Project(root / "project.sqlite3")}, FakePoller(), accounts_database=root / "accounts.sqlite3")
-        server = self.enterContext(make_server(("127.0.0.1", 0), tracking, token="shared",
-                                               operator_digest=sha256(b"private").hexdigest()))
+        self.serve(tracking, token="shared", operator_digest=sha256(b"private").hexdigest())
+
+    def serve(self, tracking, **options):
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking, **options))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}/api/worker-settings"
 
-    def request(self, body=None, token="private", status=200):
-        headers = {"Authorization": "Bearer shared"}
+    def request(self, body=None, token="private", status=200, *, headers=None):
+        headers = {"Authorization": "Bearer shared"} if headers is None else dict(headers)
         if body is not None:
-            headers.update({"Content-Type": "application/json", "X-Fleet-Operator-Token": token})
+            headers["Content-Type"] = "application/json"
+            if token is not None:
+                headers["X-Fleet-Operator-Token"] = token
         try:
             response = urlopen(Request(self.url, None if body is None else json.dumps(body).encode(), headers), timeout=5)
         except HTTPError as error:
@@ -68,6 +74,44 @@ class WorkerSettingsTest(TestCase):
         self.assertNotIn("secret-identity", json.dumps(view))
         self.assertTrue(view["writable"])
         return {key: view[key] for key in ("revision", "accounts", "projects", "handoffs", "project_handoffs")}
+
+    def test_local_settings_need_no_credentials_and_group_accounts_by_agent(self):
+        root = self.config.parent
+        self.config.write_text(CONFIG + '\n[accounts.third]\nagent = "codex"\nhosts = ["mac"]\n')
+        tracking = Tracking({REPO: Project(root / "local.sqlite3")}, FakePoller(), accounts_database=root / "local-accounts.sqlite3")
+        self.serve(tracking, host_names=("remote.example",))
+        view = self.request(headers={})
+        self.assertEqual(view["agents"], {"codex": ["first", "third"], "claude": ["second"]})
+        self.assertTrue(view["writable"])
+        self.assertFalse(view["operator_required"])
+        body = self.edit()
+        body["projects"][REPO] = 2
+        self.request(body, None, 403, headers={"Forwarded": "for=192.0.2.1"})
+        self.request(body, None, 403, headers={"X-Forwarded-For": "192.0.2.1"})
+        self.request(body, None, 400, headers={"Origin": "https://foreign.example"})
+        remote = {"Host": self.url.split("/")[2].replace("127.0.0.1", "remote.example")}
+        self.assertFalse(self.request(headers=remote)["writable"])
+        self.request(body, None, 403, headers=remote)
+        saved = self.request(body, None, headers={})
+        self.assertEqual(saved["projects"][REPO], 2)
+        self.assertTrue(load_machine()["paused"])
+
+    def test_local_settings_keep_service_auth_when_the_page_supplies_an_api_token(self):
+        root = self.config.parent
+        tracking = Tracking({REPO: Project(root / "token.sqlite3")}, FakePoller(), accounts_database=root / "token-accounts.sqlite3")
+        self.serve(tracking, token="shared")
+        self.request(status=401, headers={})
+        body = self.edit()
+        body["projects"][REPO] = 1
+        self.request(body, None, 401, headers={})
+        saved = self.request(body, None)
+        self.assertEqual(saved["projects"][REPO], 1)
+        self.assertFalse(saved["operator_required"])
+
+    def test_remote_peer_cannot_gain_local_access_with_a_loopback_host_header(self):
+        for host in ("localhost:8790", "127.0.0.1:8790"):
+            handler = SimpleNamespace(client_address=("192.0.2.1", 1234), headers={"Host": host})
+            self.assertFalse(local_settings(handler))
 
     def test_apply_restore_and_follow_unedited_defaults(self):
         body = self.edit()
@@ -146,7 +190,8 @@ class WorkerSettingsTest(TestCase):
 
     def test_require_operator_and_validate_all_values_before_replacing(self):
         body = self.edit()
-        for token in ("", "shared", "wrong"):
+        self.assertTrue(self.request()["operator_required"])
+        for token in (None, "", "shared", "wrong"):
             self.request(body, token, 403)
         for projects in ({REPO: -1}, {REPO: True}, {REPO: 1.5}, {"unknown": 2}, {}):
             self.request(body | {"projects": projects}, status=400)

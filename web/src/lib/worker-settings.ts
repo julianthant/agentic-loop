@@ -4,6 +4,8 @@ export type Worker = { id: string; movable: boolean; can_defer: boolean; account
 export type Settings = {
   revision: string
   writable: boolean
+  operator_required: boolean
+  agents: Record<string, string[]>
   baseline: Record<string, Sessions>
   projects: Record<string, number | null>
   accounts: Record<string, Account>
@@ -35,14 +37,21 @@ export function handoffGroups(view: Settings, name: string) {
   })
 }
 
+export function handoffPlan(view: Settings) {
+  const projects = Object.keys(view.projects).map((repo) => ({ repo, ...projectGroup(view, repo) }))
+    .filter(({ count, remaining }) => count || remaining)
+  const accounts = Object.keys(view.accounts).flatMap((name) => handoffGroups(view, name).map((group) => ({ name, ...group })))
+  const projectsReady = projects.every(({ count, picked }) => count === picked.length)
+  return { projects, accounts, projectsReady, review: projects.length > 0 || accounts.length > 0 }
+}
+
 export function payload(view: Settings) {
   const { accounts, projects, revision } = view
-  const projectGroups = Object.keys(projects).map((repo) => projectGroup(view, repo))
-  if (projectGroups.some(({ picked, count }) => picked.length !== count)) return null
-  const project_handoffs = projectGroups.flatMap(({ picked }) => picked.map(({ id }) => id))
-  const groups = Object.keys(accounts).flatMap((name) => handoffGroups(view, name))
-  if (groups.some(({ count, picked }) => count !== picked.length)) return null
-  return { revision, accounts, projects, project_handoffs, handoffs: groups.flatMap(({ picked }) => picked.map(({ id }) => id)) }
+  const plan = handoffPlan(view)
+  if (!plan.projectsReady || plan.accounts.some(({ count, picked }) => count !== picked.length)) return null
+  const project_handoffs = plan.projects.flatMap(({ picked }) => picked.map(({ id }) => id))
+  const handoffs = plan.accounts.flatMap(({ picked }) => picked.map(({ id }) => id))
+  return { revision, accounts, projects, project_handoffs, handoffs }
 }
 
 export function baseline(view: Settings): Settings {

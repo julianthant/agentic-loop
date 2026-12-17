@@ -192,6 +192,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             return body
 
         def write(self, route, repo, params):
+            if route == "worker-settings":
+                return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
             raw_number = params.get("number")
             if route in CHECK_WRITES:
                 if repo is not None or raw_number is not None:
@@ -266,8 +268,6 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                         raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
                 try:
-                    if route == "worker-settings":
-                        return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
                     handler(route, repo, params)
                 finally:
                     slots.release()
@@ -285,6 +285,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 
         def read(self, route, repo, params):
+            if route == "worker-settings":
+                return worker_settings(self, tracking.projects, repo, params, bool(operator_digest))
             raw_number = params.get("number")
             if route == "events" and (repo is not None or params):
                 if not repo:

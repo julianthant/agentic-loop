@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { baseline, handoffGroups, payload, projectGroup, type Settings } from './worker-settings.ts'
+import { baseline, handoffGroups, handoffPlan, payload, projectGroup, type Settings } from './worker-settings.ts'
 
 const view: Settings = {
-  revision: 'r', writable: true, baseline: { seat: 5 }, projects: { app: null }, active: { app: 5 }, project_handoffs: [],
+  revision: 'r', writable: true, operator_required: false, agents: { codex: ['seat'] }, baseline: { seat: 5 }, projects: { app: null }, active: { app: 5 }, project_handoffs: [],
   accounts: { seat: { enabled: true, sessions: 2 } }, handoffs: ['1', '3'],
   workers: [1, 2, 3, 4, 5].map((issue) => ({
     account: 'seat', movable: true, can_defer: true, id: String(issue), issue, repository: 'app', role: 'coder', family: null, route: 'agent/model/effort',
@@ -31,3 +31,11 @@ assert.deepEqual(payload(three)?.handoffs, [])
 assert.deepEqual(payload(three)?.project_handoffs, ['1', '3', '5'])
 assert.equal(projectGroup({ ...view, projects: { app: 0 } }, 'app').count, 5)
 assert.equal(payload({ ...three, project_handoffs: ['1', '3', '5', '2'] }), null)
+
+assert.equal(handoffPlan(baseline(view)).review, false)
+assert.equal(handoffPlan(view).review, true)
+assert.equal(handoffPlan(reduction).projectsReady, false)
+assert.equal(handoffPlan(three).projectsReady, true)
+assert.deepEqual(handoffPlan(three).accounts, [])
+assert.equal(handoffPlan({ ...three, accounts: { seat: { enabled: false, sessions: 5 } } }).accounts[0].count, 2)
+assert.equal(handoffPlan({ ...reduction, workers: [] }).projects[0].remaining, 3)

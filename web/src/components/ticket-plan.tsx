@@ -43,7 +43,7 @@ function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
           <GitBranch className="size-4 shrink-0" aria-hidden />
           <code className="wrap-anywhere">{ticket.branch}</code>
           <ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" />
-          <span className="sr-only">Proposed branch, commits and pull request</span>
+          <span className="sr-only">Branch, commits and pull request</span>
         </summary>
         <dl className="mt-2 grid min-w-0 gap-1 rounded-lg bg-background p-3 text-[13px]">
           <dt className="text-muted-foreground">Commits</dt>
@@ -70,7 +70,7 @@ export function TicketPlan({ m, repo }: { m: Model; repo: string }) {
             <div className="min-w-0">
               <Dialog.Title className="text-lg font-semibold wrap-anywhere">Fleet tickets <span className="text-muted-foreground">· {repo}</span></Dialog.Title>
               <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">
-                {issues} open work {issues === 1 ? 'issue' : 'issues'} · {total} {total === 1 ? 'ticket' : 'tickets'} · One PR per ticket. Preview only.
+                {issues} open work {issues === 1 ? 'issue' : 'issues'} · {total} {total === 1 ? 'ticket' : 'tickets'} · One PR per ticket.
               </Dialog.Description>
             </div>
             <Dialog.Close aria-label="Close ticket plan" className="rounded-md p-2 hover:bg-accent"><X className="size-4" /></Dialog.Close>

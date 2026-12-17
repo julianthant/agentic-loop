@@ -18,12 +18,17 @@ export type Attention = {
   state: 'operator' | 'orchestrator' | 'waiting' | 'answered' | 'unknown' | 'stale' | 'none'
   decisions: Decision[]; blockers: { repository: string; number: number }[]; delivery: string | null
 }
+export type Contract = {
+  record: string; stale: string[]; summary: string[]
+  parent: { status: 'ok' | 'none' | 'missing' | 'closed' | 'wrong-type' | 'unknown'; issue: string | null }
+  findings: { field: string; code: string; message: string; conclusive: boolean }[]
+}
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
-  waiting?: Waiting | null; attention?: Attention; signals?: string[]
+  waiting?: Waiting | null; attention?: Attention; signals?: string[]; contract?: Contract
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
@@ -60,8 +65,12 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   return store
 }
 
-const held = (row: Row) =>
-  row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!row.labels?.some((label) => label.name === 'later'))
+const HOLD_LABELS = ['held', 'later']
+export const holdLabel = (row: Row) => row.labels?.find((label) => HOLD_LABELS.includes(label.name))?.name
+export const isFeature = (row: Row) => (row.contract ? row.contract.record === 'feature' : row.type?.name === 'Feature' || row.sub_issues.length > 0)
+export const isCoordination = (row: Row) => row.contract?.record === 'coordination'
+export const isTicket = (row: Row) => !isFeature(row) && !isCoordination(row)
+const held = (row: Row) => row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!holdLabel(row))
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const isMerged = (row: Row) => !!row.pull_request?.merged_at || row.pull_request?.state === 'MERGED'

@@ -1,5 +1,5 @@
 import { isOpen, type Row } from '../lib/model.ts'
-import { useState, type ReactNode } from 'react'
+import { useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
 import { KIND_LABEL, kindOf, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
@@ -32,12 +32,14 @@ function Chain({ m, row }: { m: Model; row: Row }) {
 }
 
 const Title = ({ m, row }: { m: Model; row: Row }) => {
-  const parent = m.find(row.parent)
+  const place = m.placementOf(row)
+  const parent = place ? null : m.find(row.parent)
   return (
     <div className="grid min-w-0 justify-items-start gap-2">
       <IssueLink row={row} className="text-muted-foreground hover:text-foreground">#{row.number}</IssueLink>
-      <TicketName m={m} row={row} className="font-semibold" />
+      <TicketName row={row} className="font-semibold" />
       {parent && <p className="text-muted-foreground [overflow-wrap:anywhere]">{readableTitle(parent.title)}</p>}
+      {place && <p title={place.reason} className="text-muted-foreground [overflow-wrap:anywhere]">{place.title}</p>}
     </div>
   )
 }
@@ -96,7 +98,46 @@ function Active({ m, sections }: { m: Model; sections: Section[] }) {
   )
 }
 
+const RING = 8
+
 export function RoadmapGrid({ m }: { m: Model }) {
+  return (
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+      <Waves m={m} />
+      <Records title="Coordination" note="Records that organise work and are not counted as tickets" rows={m.coordination}>
+        {(row) => (
+          <p className="flex min-w-0 items-start gap-1.5 px-1.5 py-1.5 text-[13px] leading-5">
+            <IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" />
+          </p>
+        )}
+      </Records>
+      <Records title="Features without open tickets" rows={m.idle}>{(row) => <FeatureRow m={m} f={row} s={m.featureState(row)} />}</Records>
+    </div>
+  )
+}
+
+function Records({ title, note, rows, children }: { title: string; note?: string; rows: Row[]; children: (row: Row) => ReactNode }) {
+  if (!rows.length) return null
+  return (
+    <details className="min-w-0 border-t pt-3">
+      <summary className="w-fit cursor-pointer rounded-md py-1 text-[13px] font-semibold pointer-coarse:py-3">{title} · {rows.length}</summary>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      <ul className="-mx-1.5 mt-1 grid">{rows.map((row) => <li key={row.number}>{children(row)}</li>)}</ul>
+    </details>
+  )
+}
+
+function revealControl({ currentTarget: box, target }: FocusEvent<HTMLElement>) {
+  if (!target.matches(':focus-visible')) return
+  const [area, control] = [box.getBoundingClientRect(), target.getBoundingClientRect()]
+  const covered = target.closest('th') ? 0 : parseFloat(getComputedStyle(box).scrollPaddingLeft) || 0
+  const before = control.left - area.left - covered - RING
+  const after = control.right - area.right + RING
+  if (before < 0) box.scrollLeft += before
+  else if (after > 0) box.scrollLeft += Math.min(after, before)
+}
+
+function Waves({ m }: { m: Model }) {
   const [showHeld, setShowHeld] = useState(false)
   const [picked, setPicked] = useState<number[]>([])
   if (!m.grid.length) return <Empty>No open tickets to place on the graph.</Empty>
@@ -136,33 +177,36 @@ export function RoadmapGrid({ m }: { m: Model }) {
     <div className="grid min-w-0 content-start gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">{filter}<Legend /></div>
       {!rows.length && <Empty>{titles.length ? `No open tickets in ${titles.join(', ')}.` : 'No open tickets to place on the graph.'}</Empty>}
-      <div className={cn('overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]', !rows.length && 'hidden')}>
-        <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 200 + waves.length * 120 }}>
+      <div onFocus={revealControl} className={cn('overflow-x-auto rounded-lg border md:scroll-pl-[260px]', !rows.length && 'hidden')}>
+        <table className="w-full min-w-[calc(160px+var(--waves)*190px)] table-fixed border-collapse text-[13px] md:min-w-[calc(260px+var(--waves)*190px)]" style={{ '--waves': waves.length } as CSSProperties}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
           <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
-            <th scope="col" className="sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">Feature</th>
+            <th scope="col" className="max-md:static sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">Feature</th>
             {waves.map((w) => <th scope="col" key={w} className={cn('px-2 py-2.5 font-medium', band(w))}>Wave {w}</th>)}
           </tr></thead>
           <tbody>
             {rows.map((r) => {
               const done = [...r.cells.values()].reduce((n, c) => n + c.done, 0)
               return (
-                <tr key={r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
-                  <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
+                <tr key={r.group?.key ?? r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
+                  <th scope="row" className="max-md:static sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
                     {r.feature ? <Pop label={`Feature #${r.number}`} trigger={
                       <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{r.feature.title}</button>
-                    }><Details m={m} row={r.feature} /></Pop> : <span className="block py-1 font-semibold text-muted-foreground">Not in a Feature</span>}
-                    <span className="block text-xs text-muted-foreground">{done} closed · {r.left} open</span>
+                    }><Details m={m} row={r.feature} /></Pop> : r.group && <>
+                      <span className="block py-1 font-semibold [overflow-wrap:anywhere]">{r.group.url ? <a href={r.group.url} target="_blank" rel="noopener noreferrer" className="scroll-my-24 underline decoration-faint hover:decoration-foreground sm:scroll-my-14">{r.group.title}</a> : r.group.title}</span>
+                      <span className="block pb-1 text-xs text-muted-foreground">{r.group.reason}</span>
+                    </>}
+                    <span className="block text-xs text-muted-foreground">{!r.group && `${done} closed · `}{r.left} open</span>
                   </th>
                   {waves.map((w) => {
                     const c = r.cells.get(w)
                     return (
                       <td key={w} className={cn('px-1.5 py-2 align-top', band(w))}>
-                        {c && <span className="flex flex-wrap items-start gap-0.5">
-                          {c.done > 0 && <span className="mr-1 inline-flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
-                          {c.open.map((row) => <Square key={row.number} m={m} row={row} wave={w} />)}
-                        </span>}
+                        {c && <>
+                          {c.done > 0 && <span className="flex h-7 items-center"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
+                          {c.open.length > 0 && <ul className="grid">{c.open.map((row) => <Square key={row.number} row={row} wave={w} />)}</ul>}
+                        </>}
                       </td>
                     )
                   })}
@@ -257,7 +301,12 @@ function FeaturesView({ m, v }: { m: Model; v: View }) {
             {v.features.slice(0, limit).map(({ f, s }) => (
               <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
             ))}
-            {v.loose.length > 0 && <li><p className="px-1.5 py-1.5 text-[13px] font-semibold text-muted-foreground">Not in a Feature</p>{kids(v.loose)}</li>}
+            {v.groups.map(({ placement, rows }) => (
+              <li key={placement.key}>
+                <p className="px-1.5 py-1.5 text-[13px] font-semibold">{placement.title}<span className="block text-xs font-normal text-muted-foreground">{placement.reason}</span></p>
+                {kids(rows)}
+              </li>
+            ))}
           </ul>
         )}
       </ShowAll>

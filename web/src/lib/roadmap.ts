@@ -1,5 +1,6 @@
 import { ago, parkedReason, span, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
-import { awaitsOperator, decisionsOf, fleetWait, isMerged, isOpen, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
+import { groupRows, placementOf as place, type Placement } from './explain.ts'
+import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
@@ -10,7 +11,6 @@ export const STAGES = ['Code', 'Task CI', 'Review', 'Merge'] as const
 export type Checkpoint = 'pending' | 'active' | 'done' | 'failed' | 'waiting'
 
 const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
-export const isFeature = (row: Row) => row.type?.name === 'Feature' || row.sub_issues.length > 0
 export type LiveLease = Lease & { issue?: number; repository?: string; started_at?: number }
 export type Live = { leases?: LiveLease[]; loop?: LoopState | null }
 const byUpdate = (row: Row): LiveLease[] => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)
@@ -71,7 +71,7 @@ export const whoOf = (row: Row, now: number) => {
   return byUpdate(row).map((l) => whoParts(l, now, row.leases.find((c) => c.role === 'coder'), row.parked, waiting))
 }
 
-const inBatch = (row: Row) => !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
+const inBatch = (row: Row) => !row.leases.length && !!holdLabel(row)
 const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
 const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
@@ -225,7 +225,7 @@ export const projectTotals = (views: { closed: number; total: number }[], stray:
 }
 
 export type Cell = { done: number; open: Row[] }
-export type GridRow = { feature: Row | null; number: number; cells: Map<number, Cell>; left: number; held: boolean }
+export type GridRow = { feature: Row | null; group: Placement | null; number: number; cells: Map<number, Cell>; left: number; held: boolean }
 export type FeatureState = { kind: Kind | 'done'; tickets: Row[]; done: number; running: number; waits: Row[]; frees: Row[] }
 
 const unlistedRow = (repo: string, number: number, leases: Lease[]): Row => ({
@@ -256,15 +256,19 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const project = (name: string) => name.toLowerCase() === repo.toLowerCase() ? rows
     : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] ?? []
   const waited = (row: Row) => waitRefs(row).flatMap((ref) => project(ref.repository ?? repo).filter((r) => r.number === ref.number && isOpen(r)))
+  const places = new Map(rows.filter(isTicket).map((row) =>
+    [row, place(row, repo, (ref) => project(ref.repository?.nameWithOwner ?? repo).find((r) => r.number === ref.number))]))
+  const placementOf = (row: Row) => places.get(row) ?? null
   const kids = new Map<number, Row[]>()
   for (const row of rows) {
-    const parent = find(row.parent)
+    const parent = placementOf(row) ? undefined : find(row.parent)
     if (parent) kids.set(parent.number, [...(kids.get(parent.number) ?? []), row])
   }
   const ticketed = (row: Row) => row.sub_issues.length > 0
-  const items = rows.filter((row) => !ticketed(row))
-  const tickets = rows.filter((row) => !isFeature(row))
-  const features = rows.filter(isFeature)
+  const items = rows.filter((row) => isTicket(row) || (isFeature(row) && !ticketed(row)))
+  const tickets = rows.filter(isTicket)
+  const heads = rows.filter((row) => isFeature(row) || (isCoordination(row) && kids.has(row.number)))
+  const openWork = (f: Row) => !!kids.get(f.number)?.some((t) => isOpen(t) && isTicket(t))
   const msOf = (row: Row) => row.milestone?.number ?? null
   const unseen = (row: Row) => (row.attention?.blockers ?? []).filter((ref) => !project(ref.repository).some((r) => r.number === ref.number))
     .map((ref) => ({ ...unlistedRow(ref.repository, ref.number, []), card: { stage: { name: 'Open' } } }))
@@ -293,7 +297,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     for (const ref of (row.blocked_by ?? []).filter(refOpen)) {
       const b = find(ref)
       if (!b) w = Math.max(w, 2)
-      else if (isOpen(b) && !isFeature(b)) w = Math.max(w, 1 + waveOf(b, path))
+      else if (isOpen(b) && isTicket(b)) w = Math.max(w, 1 + waveOf(b, path))
     }
     path.delete(row.number)
     memo.set(row.number, w)
@@ -303,39 +307,40 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const featureState = (f: Row, slice?: Row[]): FeatureState => {
     const list = slice ?? kids.get(f.number) ?? []
     const open = list.filter(isOpen)
-    const src = ticketed(f) ? open : isOpen(f) ? [f] : []
+    const tickets = list.filter(isTicket)
+    const src = list.length ? open : isOpen(f) ? [f] : []
     const own = new Set([f.number, ...list.map((t) => t.number)])
     const kinds = src.map(kindOf).sort((a, b) => RANK[a] - RANK[b])
     const waits = [...new Map(src.flatMap(blockers).filter((b) => !own.has(b.number)).map((b) => [b.number, b])).values()]
     const frees = [...new Map([f, ...list].flatMap((x) => unblocks.get(x.number) ?? []).filter((x) => !own.has(x.number)).map((x) => [x.number, x])).values()]
-    return { kind: kinds[0] ?? 'done', tickets: list, done: list.length - open.length, running: kinds.filter((k) => k === 'run').length, waits, frees }
+    return { kind: kinds[0] ?? 'done', tickets, done: tickets.filter((t) => !isOpen(t)).length, running: kinds.filter((k) => k === 'run').length, waits, frees }
   }
 
   const views = milestones.map((ms) => {
     const list = items.filter((row) => msOf(row) === ms.number)
-    const feats = features.filter(isOpen).flatMap((f) => {
+    const feats = heads.filter(isOpen).flatMap((f) => {
       if (!ticketed(f)) return msOf(f) === ms.number ? [{ f, s: featureState(f, []) }] : []
       const here = (kids.get(f.number) ?? []).filter((t) => msOf(t) === ms.number)
       return here.some(isOpen) ? [{ f, s: featureState(f, here) }] : []
     }).sort((a, b) => rank(a.s.kind) - rank(b.s.kind) || a.f.number - b.f.number)
     const gate = new Map<number, Row>()
     for (const row of list.filter(isOpen)) for (const b of blockers(row)) if (msOf(b) !== ms.number) gate.set(b.number, b)
-    const mine = list.filter((row) => !isFeature(row))
+    const mine = list.filter(isTicket)
+    const records = rows.filter((row) => isCoordination(row) && msOf(row) === ms.number && ['Task', 'Bug'].includes(row.type?.name ?? ''))
     const open = mine.filter(isOpen)
-    const closed = ms.tickets ? ms.tickets.closed : mine.length - open.length
+    const closed = ms.tickets ? ms.tickets.closed - records.filter((row) => !isOpen(row)).length : mine.length - open.length
     return {
-      milestone: ms, closed, total: ms.tickets ? ms.tickets.open + ms.tickets.closed : mine.length, open: tally(mine), features: feats,
+      milestone: ms, closed, total: ms.tickets ? ms.tickets.open + ms.tickets.closed - records.length : mine.length, open: tally(mine), features: feats,
       tickets: KINDS.map((kind) => ({ kind, rows: open.filter((t) => kindOf(t) === kind).sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)) })).filter((g) => g.rows.length),
-      loose: open.filter((t) => !find(t.parent)).sort(byNumber),
+      loose: open.filter(placementOf).sort(byNumber), groups: groupRows(open, placementOf),
       gates: [...gate.values()].sort((a, b) => holds(b.number) - holds(a.number) || a.number - b.number),
     }
   }).sort((a, b) => +!busy(a) - +!busy(b))
 
   const graph = (picked: number[]) => {
-    const keep = (t: Row) => !isFeature(t) && (!picked.length || picked.includes(msOf(t) ?? -1))
-    const grid: GridRow[] = features.filter((f) => isOpen(f) && kids.has(f.number)).map((f) => gridRow(f, kids.get(f.number)!.filter(keep), waveOf))
-    const loose = tickets.filter((t) => isOpen(t) && !find(t.parent) && keep(t))
-    if (loose.length) grid.push(gridRow(null, loose, waveOf))
+    const keep = (t: Row) => isTicket(t) && (!picked.length || picked.includes(msOf(t) ?? -1))
+    const grid: GridRow[] = heads.filter((f) => kids.has(f.number) && (isOpen(f) || openWork(f))).map((f) => gridRow(f, kids.get(f.number)!.filter(keep), waveOf))
+    for (const g of groupRows(tickets.filter((t) => isOpen(t) && keep(t)), placementOf)) grid.push(gridRow(null, g.rows, waveOf, g.placement))
     const msRank = (r: GridRow) => (r.feature ? msOf(r.feature) ?? Math.min(...(kids.get(r.feature.number) ?? []).map((t) => msOf(t) ?? Infinity)) : Infinity)
     const rows = grid.filter((r) => r.cells.size > 0 && (r.left > 0 || picked.length > 0))
       .sort((a, b) => +!a.feature - +!b.feature || msRank(a) - msRank(b) || a.number - b.number)
@@ -348,7 +353,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const step = (t: Row) => trackOf(t)?.findIndex((c) => c !== 'done') ?? -1
   const hasLease = (t: Row) => t.leases.length > 0
   const working = (t: Row) => kindOf(t) !== 'wait' && kindOf(t) !== 'held' && (!!t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t)))
-  const now = [...rows.filter((t) => (!isFeature(t) || hasLease(t)) && (hasLease(t) || (isOpen(t) && working(t)))), ...unlisted]
+  const now = [...rows.filter((t) => (isTicket(t) || hasLease(t)) && (hasLease(t) || (isOpen(t) && working(t)))), ...unlisted]
     .sort((a, b) => +!hasLease(a) - +!hasLease(b) || rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
   const result = live.loop?.result
   const haltOf = (row: Row) => {
@@ -359,7 +364,9 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)
 
   return {
-    by, kids, find, msOf, holds, unblocks, blockers, blocksText, waitsText, featureState, waveOf,
+    by, kids, find, placementOf, msOf,
+    coordination: rows.filter((t) => isCoordination(t) && isOpen(t)).sort(byNumber), idle: rows.filter((f) => isFeature(f) && isOpen(f) && !openWork(f)).sort(byNumber),
+    holds, unblocks, blockers, blocksText, waitsText, featureState, waveOf,
     overall: tally(tickets), project: projectTotals(views, tickets.filter((t) => !milestones.some((ms) => ms.number === msOf(t)))), milestones: views, grid, maxWave, graph, now, sections,
     inFlight: now.filter(hasLease).length, haltOf, waiting: of('wait'),
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
@@ -373,7 +380,7 @@ export type Model = ReturnType<typeof build>
 
 const rank = (k: Kind | 'done') => (k === 'done' ? 9 : RANK[k])
 
-function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number): GridRow {
+function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number, group: Placement | null = null): GridRow {
   const cells = new Map<number, Cell>()
   for (const t of list) {
     const w = waveOf(t), cell = cells.get(w) ?? { done: 0, open: [] }
@@ -384,8 +391,8 @@ function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number)
   for (const cell of cells.values()) cell.open.sort((a, b) => RANK[kindOf(a)] - RANK[kindOf(b)] || byNumber(a, b))
   const open = list.filter(isOpen)
   return {
-    feature, cells, left: open.length, number: feature?.number ?? Infinity,
-    held: open.length > 0 && open.every((t) => kindOf(t) === 'held'),
+    feature, group, cells, left: open.length, number: feature?.number ?? Infinity,
+    held: !!feature && open.length > 0 && open.every((t) => kindOf(t) === 'held'),
   }
 }
 

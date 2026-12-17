@@ -88,7 +88,8 @@ class WorkerSettingsTest(TestCase):
         body["projects"][REPO] = 2
         self.request(body, None, 403, headers={"Forwarded": "for=192.0.2.1"})
         self.request(body, None, 403, headers={"X-Forwarded-For": "192.0.2.1"})
-        self.request(body, None, 400, headers={"Origin": "https://foreign.example"})
+        denied = self.request(body, None, 403, headers={"Origin": "https://foreign.example"})
+        self.assertEqual(denied["error"], "Origin must match the service")
         remote = {"Host": self.url.split("/")[2].replace("127.0.0.1", "remote.example")}
         self.assertFalse(self.request(headers=remote)["writable"])
         self.request(body, None, 403, headers=remote)

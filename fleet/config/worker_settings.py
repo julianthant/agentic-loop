@@ -5,6 +5,10 @@ from tempfile import NamedTemporaryFile
 from .project import ConfigError
 
 
+class WorkerSettingsError(ConfigError):
+    pass
+
+
 def valid_limit(value):
     return type(value) is int and 0 <= value <= 2**53 - 1
 
@@ -21,14 +25,14 @@ def read_overrides(path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"accounts": {}, "projects": {}}
-    except (ValueError, RecursionError) as error:
-        raise ConfigError("Cannot read worker-settings.json") from error
+    except (ValueError, RecursionError, OSError) as error:
+        raise WorkerSettingsError("Cannot read worker-settings.json") from error
     if (not isinstance(data, dict) or not {"accounts", "projects"} <= data.keys() <= {"accounts", "projects", "handoffs", "project_handoffs"}
             or not all(isinstance(data[key], dict) for key in ("accounts", "projects"))
             or not all(isinstance(data.get(key, []), list) and all(isinstance(i, str) for i in data.get(key, []))
                        for key in ("handoffs", "project_handoffs"))
             or not all(valid_limit(limit) for limit in data["projects"].values())):
-        raise ConfigError("Invalid worker-settings.json")
+        raise WorkerSettingsError("Invalid worker-settings.json")
     return data
 
 
@@ -41,7 +45,7 @@ def account_settings(machine, overrides):
         if (not isinstance(change, dict) or change.keys() - {"enabled", "sessions"}
                 or type(change.get("enabled", True)) is not bool
                 or "sessions" in change and not valid_sessions(change["sessions"], baseline, partial=True)):
-            raise ConfigError("Invalid worker account override in worker-settings.json")
+            raise WorkerSettingsError("Invalid worker account override in worker-settings.json")
         sessions = change.get("sessions", baseline)
         if isinstance(baseline, dict):
             sessions = baseline | sessions

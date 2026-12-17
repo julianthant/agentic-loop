@@ -8,6 +8,7 @@ from fleet.accounts import worker_limits
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
+from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
@@ -114,10 +115,11 @@ class Loop:
         if self.read_machine is not None:
             try:
                 self.machine = self.read_machine()
+                self.paused = self._pause_flag or self.machine["paused"]
             except (ConfigError, OSError, UnicodeError) as error:
                 self.log(f"fleet loop: machine config reload failed: {error}")
                 config_error = "Machine config reload failed. See the loop log for details."
-            self.paused = self._pause_flag or self.machine["paused"] or config_error is not None
+                self.paused = self.paused or isinstance(error, WorkerSettingsError)
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()

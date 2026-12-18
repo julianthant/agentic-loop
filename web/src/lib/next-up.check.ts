@@ -16,7 +16,7 @@ const lease = (stage: string) => ({ role: 'coder', stage, restarts: 0, updated_a
 const shared = nextUp(fixture.rows as Row[])
 assert.deepEqual(shared.next.map((t) => t.number), fixture.next)
 assert.deepEqual(Object.fromEntries(shared.waiting.map((w) => [w.row.number, w.reason])), {
-  4: 'Card is Backlog, not Todo', 5: 'A Feature, not a Task or Bug', 6: 'No milestone', 8: 'Blocked by #12',
+  4: 'Card is Backlog, not Todo', 5: 'A Feature, not a Task or Bug', 6: 'No milestone', 8: 'Waits on #12',
   9: 'Labelled later', 10: 'Card is Needs you', 11: 'No type, not a Task or Bug',
 })
 assert.deepEqual(build(fixture.rows as Row[], [M(1, 'A'), M(2, 'B')], REPO).next.map((t) => t.number), fixture.next)
@@ -27,8 +27,8 @@ const crowded = nextUp([ceiling(T(1, { card: { status: { name: 'In Progress' } }
 assert.deepEqual(crowded.next.map((t) => t.number), [3])
 assert.deepEqual(crowded.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Shares a.py with #1'], [4, 'Shares b.py with #3']])
 assert.deepEqual(nextUp([T(1, { sub_issues: [ref(2)], type: { name: 'Feature' } })]).waiting, [])
-assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Blocked by other/repo#2')
-assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')
+assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Waits on other/repo#2')
+assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Waits on #2')
 const settledCard = T(1, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } }, attention: { state: 'answered', decisions: [], blockers: [], delivery: null } })
 assert.equal(nextUp([settledCard]).waiting[0].reason, 'Fleet has not cleared the answered card', 'a settled card waits for Fleet, not for you')
 for (const name of ['held', 'later']) assert.equal(nextUp([T(1, { labels: [{ name }] })]).waiting[0].reason, `Labelled ${name}`)

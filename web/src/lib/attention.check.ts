@@ -48,7 +48,7 @@ assert.deepEqual(headlineOf(linked).notes.map((n) => [n.label, n.lead]), [[null,
 assert.deepEqual(activeView([linked], REPO).needsYou.map((e) => e.reason), ['May this ticket also edit `fleet/store/leases.py`?'], 'the list stays compact')
 const hold = R(8, { ...decides('Pick the release window', 'hold:1'), card: { stage: { name: 'Needs you' }, step: { text: 'Pick the release window' } }, round: round({ hold: 'operator' }) })
 assert.deepEqual([headlineOf(hold).label, headlineOf(hold).notes[0].lead], ['Needs you', 'Pick the release window'])
-assert.equal(headlineOf(R(9, decides('Waiting on: operator — kit paired-84e77f90e9 ready (asked in msg_80975170be77)', 'w9'))).notes[0].lead, 'kit paired-84e77f9 ready',
+assert.equal(headlineOf(R(9, decides('Waiting on: operator — kit paired-84e77f90e9 ready (asked in msg_0a1b2c3d4e5f)', 'w9'))).notes[0].lead, 'kit paired-84e77f9 ready',
   'a decision drops the operator prefix its status already says, and machine ids')
 const unrounded = { ...asking, card: { status: { name: 'In Progress' }, stage: { name: 'Coding' } }, round: null }
 assert.deepEqual([kindOf(unrounded), headlineOf(unrounded).label], ['you', 'Worker question'], 'a question shows before the first stored round and is the operator\'s')

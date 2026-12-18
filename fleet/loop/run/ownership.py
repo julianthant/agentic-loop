@@ -33,7 +33,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         dispatch, host = worker["dispatch"], worker["host"]
         pending.pop(dispatch, None)
         incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
-        unsettled = bool(worker["uncertain"]) and dispatch not in held
+        unsettled = bool(worker["uncertain"])
         if incomplete and unsettled or not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
         if unsettled and settle_gone(orcas, down, accounts, worker, local):

@@ -6,6 +6,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -137,3 +138,16 @@ class HealthTest(TestCase):
         output = "Python /opt/bin/fleet serve a\npython3 /opt/bin/fleet loop a\nfleet loop b\nzsh -c fleet loop\nfleet health"
         with patch("fleet.orca.processes.subprocess.run", return_value=SimpleNamespace(stdout=output)):
             self.assertEqual(counts(), {"serve": 1, "loop": 2})
+
+    def test_a_checkout_blocked_twice_in_a_row_is_degraded_until_it_pulls(self):
+        self.tracking.accounts.record_check("loop", {"checked_at": time()})
+        blocked = {"checked_at": 9, "repository": REPO, "branch": "main", "state": "skipped: local changes",
+                   "changed": 3, "blocked": 2}
+        self.tracking.accounts.record_check(f"pull:{REPO}", blocked)
+        [row] = [row for row in health(self.tracking, False)["checks"] if row["name"] == "Checkout pull"]
+        self.assertEqual(row["status"], "degraded")
+        self.assertIn(f"{REPO} main", row["detail"])
+        self.assertIn("3 changed files", row["detail"])
+        self.assertNotIn("Checkout pull", str(health(self.tracking, True)))
+        self.tracking.accounts.record_check(f"pull:{REPO}", blocked | {"state": "fast-forwarded", "blocked": 0})
+        self.assertNotIn("Checkout pull", str(health(self.tracking, False)))

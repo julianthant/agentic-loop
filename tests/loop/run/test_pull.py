@@ -164,7 +164,7 @@ class FastForwardTest(unittest.TestCase):
             local_edit.write_text("staged edit\n")
             self.assertEqual(git(local, "add", "local.txt")[0], 0)
             head = git(local, "rev-parse", "HEAD")[1]
-            self.assertEqual(fast_forward(local, "main"), PullResult("skipped: local changes", behind=True))
+            self.assertEqual(fast_forward(local, "main"), PullResult("skipped: local changes", behind=True, changed=1))
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
             self.assertEqual(git(local, "status", "--porcelain")[1], "A  local.txt")
 
@@ -280,8 +280,8 @@ class FastForwardTest(unittest.TestCase):
         self.assertNotIn("merge", git.verbs())
 
     def test_local_changes_are_skipped_without_merging(self):
-        git = Git(status=(0, " M file.py"))
-        self.assertEqual(fast_forward("/p", "main", git).state, "skipped: local changes")
+        git = Git(status=(0, " M file.py\n M other.py"))
+        self.assertEqual(fast_forward("/p", "main", git), PullResult("skipped: local changes", changed=2))
         self.assertNotIn("merge", git.verbs())
 
     def test_a_diverged_branch_fails_and_is_left_alone(self):

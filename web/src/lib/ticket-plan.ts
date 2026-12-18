@@ -54,6 +54,13 @@ export function plannedKind(row: Row) {
   if (!ticket.selected || ticket.status === 'held') return 'held'
 }
 
+export function activeTicket(row: Row) {
+  const planned = plannedKind(row)
+  if (planned) return planned === 'run'
+  const status = row.card?.status?.name
+  return !!(row.round || row.leases.length || status === 'In Progress' || status === 'Active')
+}
+
 export function ticketGroups(by: Map<number, Row>) {
   const milestones = new Map<number | null, Map<number | null, FleetTicket[]>>()
   const seen = new Set<number>()

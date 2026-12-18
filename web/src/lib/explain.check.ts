@@ -127,7 +127,7 @@ const waves = build([
   feature(40, [41, 42]),
   work(41, contract('task', 'ok'), { parent: link(40), round: { state: 'ci_pending', ci_rounds: 0, fix_rounds: 0, blocked: null } }),
   work(42, contract('task', 'ok'), { parent: link(40), card: { status: { name: 'Held' } } }),
-  work(43, contract('standalone'), { leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }),
+  work(43, contract('standalone'), { card: { stage: { name: 'Coding' } }, leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }),
   work(44, contract('standalone'), { card: { status: { name: 'Held' } } }),
   work(45, contract('standalone'), { blocked_by: [link(41)] }),
 ], [], REPO)

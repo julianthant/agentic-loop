@@ -6,6 +6,7 @@ from pathlib import Path
 from fleet.loop.escalation import timestamp, trusted
 from fleet.loop.run.followups import follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
+from fleet.loop.run.resume import resume_lines
 from fleet.orca import OrcaError
 
 
@@ -75,7 +76,8 @@ def metadata_steps(project, info, body):
     return "\n".join(steps)
 
 
-def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None, orca=None):
+def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None, orca=None,
+                 worktree=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
@@ -97,12 +99,13 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         *ticket_lines(info.plan),
         *session_lines(),
         *ruling_lines(progress, info.comments, orca=orca),
+        *(resume_lines(progress, worktree or remote_worktree, project.base_branch, orca=orca) if restarted else ()),
         f"Keep your progress in {progress}.",
     ]
     if restarted:
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
-                     "and continue from its next step.")
+                     "and continue from the journal's last line.")
     lines += limits
     if not read_only:
         lines += handback_lines(project, info, progress, round_head, same_head)
@@ -172,7 +175,7 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     source = "gate" if is_gate_round(state) else "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     if source == "landing" and state.failure and json.loads(state.failure).get("metadata"):
         source = "metadata"
-    brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
+    brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None, worktree=path,
                          round_head=(state.head_sha, source) if state.head_sha else None,
                          orca=orca if remote else None)
     if not state.notes or is_read_only(project, info):

@@ -265,11 +265,11 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     remote = seat.host != machine["accounts"].get("local_host", "local")
     def describe(worktree):
         return worker_brief(project, info, restarted=resumed or action.kind == "restart" or bool(info.resume_head),
-                            answers=answers, orca=orca if remote else None, remote_worktree=worktree)
+                            answers=answers, orca=orca if remote else None, remote_worktree=worktree if remote else None, worktree=worktree)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
     else:
-        brief = describe if remote and workspace else describe(path if remote else None)
+        brief = describe if remote and workspace else describe(path)
 
     def prepare():
         if action.kind == "restart":

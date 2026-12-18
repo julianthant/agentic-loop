@@ -42,9 +42,7 @@ shell call so the hook sees its deadline. For an overdue tool, Fleet tries one i
 A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
 extended by advancing terminal output.
 
-`fleet lease update` also accepts a manual renewal from the owning session. A coder's `--note <text>` also appends that text as one dated line to the ticket journal (below). The hook exits 0 and prints nothing for a session with no lease or a read-only advisor.
-The roadmap shows Orca's process
-observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
+`fleet lease update` also accepts a manual renewal from the owning session. A coder's `--note <text>` also appends that text as one dated line to the ticket journal (below). The hook exits 0 and prints nothing for a session with no lease or a read-only advisor. The roadmap shows Orca's process observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
 

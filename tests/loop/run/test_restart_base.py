@@ -56,10 +56,10 @@ class RestartBaseTest(LoopCase):
         remote.environment, remote.timeout = "paired", 30
 
         def destination(argv, timeout):
-            self.assertIn("stop_worker", [name for name, _ in self.orcas["mac"].calls])
             if argv[0] == "python3":
                 self.assertIn(remote.worktrees["task/a"], argv)
                 return 0, '{"progress": "", "log": [0, ""], "status": [0, ""]}'
+            self.assertIn("stop_worker", [name for name, _ in self.orcas["mac"].calls])
             self.assertEqual(remote.workers, [])
             self.assertEqual(argv, ["git", "-C", remote.worktrees["task/a"], "rev-parse", "--verify", "HEAD^{commit}"])
             return 0, "2" * 40
@@ -112,3 +112,20 @@ class RestartBaseTest(LoopCase):
                 self.replace_coder("mac")
         self.assertEqual(orca.workers, [])
         self.assertEqual(len(self.sessions()), 1)
+
+    def test_paired_brief_failure_leaves_the_incumbent_running_and_allows_retry(self):
+        remote = self.orcas["pc"]
+        remote.environment, remote.timeout = "paired", 30
+        with patch.object(actions, "worker_brief", side_effect=OrcaError("paired brief unavailable")):
+            with self.assertRaisesRegex(OrcaError, "paired brief unavailable"):
+                self.replace_coder("pc")
+        self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orcas["mac"].calls))
+        self.assertEqual(remote.workers, [])
+        self.assertEqual(self.leases()[0].session, self.old.session)
+        with patch.object(remote, "terminal_output", side_effect=[
+            (0, '{"progress": "", "log": [0, ""], "status": [0, ""]}'),
+            (0, "2" * 40),
+        ]):
+            session = self.replace_coder("pc")
+        self.assertEqual(len(remote.workers), 1)
+        self.assert_review(session)

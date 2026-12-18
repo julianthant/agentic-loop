@@ -54,7 +54,7 @@ whether or not it was ever forwarded. The ticket is read from the item's `#<n>` 
 | `stop rate` | A forward-rate marker from before this change | Settled with its worker. New ones are not raised. |
 | `stuck` | A loop check flags a ticket (conditions below) | Listed while the condition holds; the loop removes it when the condition clears. Settled when the ticket closes. |
 | `custody` | A custody hold outlives its limit | Listed for the operator; removed when the hold ends. Settled when the ticket closes. |
-| `replacement` | A coder replacement is uncertain or has no seat | Listed for the operator; removed when the replacement's project has a live lease again. Also flagged `coder-replacement` while the lease remains. Settled when the ticket closes. |
+| `replacement` | A coder replacement is uncertain or has no seat | Listed for the operator; removed once no coder lease of its project matches it. Flagged `coder-replacement` while one does. Settled when the ticket closes. |
 | `worktree` | A ticket's worktree drifted from its branch | Listed for the operator; removed when the drift clears. Settled when the ticket closes. |
 | `no first turn` / `blocked` | A started session never took a first turn or stopped at a startup prompt | Listed for the operator, who checks the session by hand. Settled when the ticket closes. |
 | `pull` | The main checkout is behind and the same pull blocker appears twice | Listed for the operator; removed after a successful pull. |
@@ -69,9 +69,9 @@ The `stuck` conditions, each listed while it holds and removed by the check that
 | `after-advice` | A hard ticket stays red after advice | Operator: a trusted `Ruling:`, an escalation or a new commit clears it. |
 | `no-commit` | No commit, progress note or card change after a prompt | Mechanical: progress clears it. |
 | `restart-mail` | A restart was skipped because mail could not be confirmed | Mechanical: clears when mail is confirmed. |
-| `idle-round`, `ci-round`, `landing-round`, `landing-gate`, `review` | A round has not moved, or lacks the route or gate it needs | Operator, unless the round moves. |
-| `landing` | Landing waits on a moved head, an unclear verdict publication, a missing PR title, a cancelled CI run or the landing slot | Operator, unless landing advances. |
-| `review-start` | A reviewer died three times or cannot be proven | Operator, unless a reviewer starts. |
+| `idle-round`, `ci-round`, `landing-round`, `landing-gate`, `review` | A round has not moved, records a blocker such as a cancelled landing CI run, or lacks the route or gate it needs | Operator, unless the round moves. |
+| `landing` | Landing cannot advance: a changed head, a conflict, missing admission evidence, a batch stage or a held landing slot | Operator, unless landing advances. |
+| `review-start` | A replacement reviewer waits for proof that the old one exited or its launch happened | Operator, unless the proof arrives. |
 | `launch-hold`, `unprovable-pane`, `branch-allocation` | A start cannot be proven or allocated | Operator, unless the start settles. |
 | `custody:<resource>` | A custody queue holds the ticket too long | Operator, unless the hold ends. |
 | `resume hold`, `stale-wait` | A dependency wait outlived its blocker | Mechanical: the next resume or a new step clears it. |

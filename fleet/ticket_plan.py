@@ -1,7 +1,9 @@
 import re
 from collections import defaultdict
 
+from fleet.github.tickets import ticket_fields
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, TICKET_TYPES
+from fleet.store.authors import COMMIT
 
 BATCH = "fleet:batch:"
 TYPES = {"feat", "fix", "refactor", "test", "chore"}
@@ -109,6 +111,21 @@ def batch_name(row):
     return keys[0], None
 
 
+def resume_head(repo, row, pulls):
+    pull = row.get("pull_request") or {}
+    head, base = pull.get("head") or {}, pull.get("base") or {}
+    branch = head.get("ref") or ""
+    if (managed(row) or row.get("assignment") or not branch.startswith("task/")
+            or ticket_fields(row.get("body")).get("Branch") not in ([branch], [f"`{branch}`"])
+            or pull.get("state") != "open" or pull.get("draft") is not True or pull.get("merged_at")
+            or pull.get("auto_merge") or pulls != {f"#{pull.get('number')}"}
+            or not base.get("ref") or not COMMIT.fullmatch(head.get("sha") or "")
+            or any(((side.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()
+                   for side in (head, base))):
+        return None
+    return head["sha"]
+
+
 def inspect_group(repo, parent, members, stale, problems):
     blockers, pulls = set(), set()
     active = held = False
@@ -155,9 +172,13 @@ def inspect_group(repo, parent, members, stale, problems):
         problems.add("Resolve competing open pull requests.")
     if pulls and len(linked) != len(members):
         problems.add("The linked PR does not cover every issue in this ticket.")
-    status = ("check" if problems else "active" if active or pulls else "blocked" if blockers
+    resume = resume_head(repo, members[0], pulls) if pulls and len(members) == 1 else None
+    if resume:
+        held |= any(name.startswith("wait:") for name in labels(members[0]))
+    status = ("check" if problems else "active" if active or pulls and not resume else "blocked" if blockers
               else "held" if held else "ready")
-    return {"feature": parent["number"] if parent else None, "milestone": milestone.get("number"),
+    return {**({"resume_head": resume} if resume else {}),
+            "feature": parent["number"] if parent else None, "milestone": milestone.get("number"),
             "status": status, "blockers": sorted(blockers), "pulls": sorted(pulls), "reasons": sorted(problems)}
 
 

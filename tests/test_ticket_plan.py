@@ -22,6 +22,12 @@ def feature():
     return issue(10, "[Auth] Implement email verification", parent=None, sub_issues=[link(11), link(12), link(13)])
 
 
+def draft(repo=REPO, branch="task/auth/token"):
+    source = {"full_name": repo}
+    return {"number": 56, "draft": True, "state": "open", "base": {"repo": source, "ref": "main"},
+            "head": {"repo": source, "ref": branch, "sha": "1" * 40}}
+
+
 class TicketPlanTest(TestCase):
     def test_native_children_get_one_ticket_each_and_inherit_the_milestone(self):
         rows = [feature(), issue(11, "[DB] Add verified_at column", milestone=None),
@@ -90,6 +96,29 @@ class TicketPlanTest(TestCase):
                 [ticket] = plan_tickets(REPO, [feature(), rows[2] | changes])
                 self.assertEqual(ticket["status"], "check")
                 self.assertTrue(ticket["reasons"])
+
+    def test_only_an_idle_ticket_with_its_own_draft_can_resume(self):
+        pull = draft()
+        row = issue(11, "[Auth] Add token", body="Branch: `task/auth/token`", pull_requests=[link(56)], pull_request=pull)
+        for fields, expected in (({}, "ready"), ({"blocked_by": [link(65)]}, "blocked"),
+                                 ({"labels": [{"name": "held"}]}, "held"),
+                                 ({"labels": [{"name": "wait:operator"}]}, "held"),
+                                 ({"card": {"status": {"name": "Waiting"}}}, "held"),
+                                 ({"leases": [{"role": "coder"}]}, "active"), ({"round": {"state": "push"}}, "active"),
+                                 ({"body": ""}, "active"), ({"assignment": {"issues": [11]}}, "active"),
+                                 ({"pull_requests": [link(56, repository="sample/fork")]}, "active"),
+                                 ({"pull_requests": [link(56), link(57)]}, "check")):
+            with self.subTest(fields=fields):
+                [ticket] = plan_tickets(REPO, [feature(), row | fields])
+                self.assertEqual(ticket["status"], expected)
+                self.assertTrue(ticket["pulls"])
+        for change in ({"number": 57}, {"state": "closed"}, {"draft": False}, {"auto_merge": {"enabled": True}},
+                       {"head": None}, {"base": None}, {"head": pull["head"] | {"sha": ""}},
+                       {"head": pull["head"] | {"repo": {"full_name": "sample/fork"}}},
+                       {"head": pull["head"] | {"ref": "task/auth/different"}}):
+            with self.subTest(change=change):
+                [ticket] = plan_tickets(REPO, [feature(), row | {"pull_request": pull | change}])
+                self.assertEqual(ticket["status"], "active")
 
     def test_existing_work_is_visible_and_never_presented_as_new_work(self):
         child = issue(11, "[Auth] Add token")

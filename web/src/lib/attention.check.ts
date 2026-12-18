@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { activeView } from './active.ts'
+import { activeView, ticketStatus } from './active.ts'
 import { headlineOf, leadOf } from './attention.ts'
-import type { Attention, Harness, Round, Row } from './model.ts'
+import { apply, emptyStore, type Attention, type Harness, type Round, type Row } from './model.ts'
 import { withSignals } from './panels.ts'
 import { build, kindOf, trackOf, whoOf, type LiveLease } from './roadmap.ts'
 
@@ -153,4 +153,26 @@ const deferred = R(1, { ...operatorStep, labels: [{ name: 'held' }], card: { ...
 const roadmapOf = (row: Row) => { const m = build([row], [], REPO); return [kindOf(m.by.get(1)!), m.you, headlineOf(m.by.get(1)!).label] }
 assert.deepEqual(roadmapOf(deferred), ['held', 0, 'Held'], 'a deferred ticket reads as Held on the roadmap')
 assert.deepEqual(roadmapOf({ ...deferred, ...decides('Use A?') }), ['you', 1, 'Needs you'], 'a question on a Held ticket still reads as Needs you')
+const display = (row: Row) => ticketStatus(row, headlineOf(row))
+assert.deepEqual(display(R(31, { leases: [lease()] })), { kind: 'run', label: 'Coding' })
+assert.deepEqual(display(R(32, { round: round({ state: 'ci_pending' }) })), { kind: 'run', label: 'Task CI running' })
+assert.deepEqual(display(R(33, { round: round({ state: 'reviewing' }) })), { kind: 'run', label: 'Reviewing' })
+assert.deepEqual(display(linked), { kind: 'you', label: 'Waiting on operator' })
+assert.deepEqual(display(deferred), { kind: 'held', label: 'Held' })
+assert.deepEqual(display(R(34, { card: { status: { name: 'Todo' } } })), { kind: 'ready', label: 'Available' })
+
+const forwarding = R(35, { ...attention('unknown'), ...operatorStep, leases: [lease({ harness: idle, updated_at: NOW })],
+  waiting: { questions: [{ id: 'q', text: null }], question_hold: false }, signals: ['Worker replacement failed'] })
+const first = apply(emptyStore, 'issues', REPO, [forwarding], undefined, NOW)
+const refresh = apply(first, 'issues', REPO, [forwarding], undefined, NOW + 50)
+const pending = headlineOf(refresh.issues[REPO][0], null, NOW + 55)
+assert.equal(pending.label, 'Syncing status')
+assert.deepEqual(pending.warnings, ['Worker replacement failed'], 'only the temporary ownership warning waits')
+assert.match(headlineOf(refresh.issues[REPO][0], null, NOW + 91).warnings[0], /cannot confirm/, 'refresh cannot extend the grace period')
+const resolved = apply(refresh, 'issues', REPO, [{ ...forwarding, ...decides('Approve the window?') }], undefined, NOW + 56)
+assert.equal(display(resolved.issues[REPO][0]).label, 'Waiting on operator')
+const resuming = { ...forwarding, waiting: null, labels: [{ name: 'wait:operator' }], card: { status: { name: 'Waiting' }, step: { text: 'Preparing the copy' } } }
+const resumed = apply(resolved, 'issues', REPO, [resuming], undefined, NOW + 120)
+assert.equal(headlineOf(resumed.issues[REPO][0], null, NOW + 121).label, 'Syncing status')
+assert.match(headlineOf({ ...resumed.issues[REPO][0], leases: [] }, null, NOW + 121).warnings[0], /cannot confirm/)
 console.log('attention ok')

@@ -8,7 +8,8 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
-from fleet.loop.escalation import escalations, trusted
+from fleet.post_signature import lease_signature
+from fleet.loop.escalation import escalations, transitioned, trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, relay_diagnosis
 from fleet.orca import Orca, OrcaError
@@ -60,7 +61,7 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     if mine["stage"] == "Releasing":
         return fail(f"#{number}'s advisor is being released")
     request = escalations(comments).get(round_no)
-    if not request or request["body"].splitlines()[-1] == "Transition: hard":
+    if not request or transitioned(request):
         return fail(f"#{number} has no Escalation {round_no} to answer")
     if not (db := os.environ.get("FLEET_DB")):
         return fail("FLEET_DB must name the project database")
@@ -71,7 +72,8 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     with open_project(db) as store, store.owned_lease(number, "advisor", **owner):
         record_diagnosis(store, number, round_no, f"{prefix}\n\n{findings}\n\n"
                          f"https://github.com/{repo}/issues/{number}\n{next_step}")
-    url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
+    url = found.get("html_url") if found else GitHub().comment(
+        repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}", by=lease_signature(mine))
     with open_project(db) as store, store.owned_lease(number, "advisor", **owner):
         link_diagnosis(store, number, round_no, f"{prefix}: {url} {next_step}")
     tell_coder(db, repo, number, round_no)
@@ -117,7 +119,7 @@ def deliver_review(repo, number, verdict, findings, owner, leases, comments):
         heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
         existing = next((c for c in trusted(comments) if c["body"].split("\n", 1)[0].strip() == heading), None)
         url = existing.get("html_url") if existing else GitHub().comment(
-            repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
+            repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}", by=lease_signature(mine))
         if coder := leases.get("coder"):
             Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
         api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"],

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.inputs import TrackingError
 from fleet.store import LeaseSession, open_project
+from fleet.post_signature import signed
 from fleet.store.tickets import RoundConflict
 from fleet.tracking.api import holds
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
@@ -59,7 +60,7 @@ class ReleaseTest(ControlsCase):
                         store.open_round_lease(store.ticket_round(REPO, 7),
                                                replace(coder.session, dispatch="retry", terminal="retry-pane"),
                                                managed=False, base="a" * 40)
-                def handoff_during_release(*_args):
+                def handoff_during_release(*_args, by):
                     with open_project(self.database) as store, self.assertRaisesRegex(RoundConflict, "being released"):
                         store.complete_round(REPO, 7, dispatch="retry", terminal="retry-pane",
                                              branch="task/a", worktree="/saved", pushed="c" * 40)
@@ -103,6 +104,7 @@ class ReleaseTest(ControlsCase):
             github.return_value.comment.assert_called_once()
             self.assertTrue(github.return_value.comment.call_args.args[2].startswith(
                 "Fleet release: Waiting for operator availability\n\n<!-- fleet-release "))
+            self.assertEqual(github.return_value.comment.call_args.kwargs, {"by": "Posted by Fleet"})
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.live_workers(), [])
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
@@ -126,7 +128,7 @@ class ReleaseTest(ControlsCase):
         github = self.enterContext(patch("fleet.cli.release.GitHub", autospec=True))
         issue = self.tracking.rows[0]
         issue["comments"] = []
-        github.return_value.comment.side_effect = lambda repo, number, body: issue["comments"].append({"body": body})
+        github.return_value.comment.side_effect = lambda repo, number, body, by: issue["comments"].append({"body": signed(body, by)})
         return github.return_value.comment
 
     def test_a_cleanup_failure_after_the_comment_resumes_in_a_fresh_command_without_a_second_comment(self):
@@ -152,8 +154,8 @@ class ReleaseTest(ControlsCase):
         comment = self.posting()
         landed = comment.side_effect
 
-        def lost(*args):
-            landed(*args)
+        def lost(*args, by):
+            landed(*args, by=by)
             raise OSError("connection reset")
 
         comment.side_effect = lost

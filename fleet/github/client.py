@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 
 from fleet.config.project import load_project
 from fleet.github.cards import CardWriter
+from fleet.post_signature import signed
 
 CARD_FIELD = """
 query CardField($item: ID!, $field: String!) {
@@ -64,8 +65,8 @@ class GitHub:
             raise GitHubError(f"GitHub GraphQL failed: {message}")
         return (data, missing) if partial else data
 
-    def comment(self, repo, number, body):
-        return self.rest("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})["html_url"]
+    def comment(self, repo, number, body, *, by):
+        return self.rest("POST", f"repos/{repo}/issues/{number}/comments", {"body": signed(body, by)})["html_url"]
 
     def branch_head(self, repo, branch):
         ref = self.rest("GET", f"repos/{repo}/git/ref/heads/{quote(branch)}")

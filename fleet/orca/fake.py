@@ -195,7 +195,7 @@ class FakeOrca:
 
     def terminal_output(self, argv, timeout):
         self.record("terminal_output", argv=argv, timeout=timeout)
-        return self.terminal_replies.pop(0)
+        return self.terminal_replies.pop(0) if self.terminal_replies else (1, "")
 
     def terminal_alive(self, terminal):
         self.record("terminal_alive", terminal=terminal)

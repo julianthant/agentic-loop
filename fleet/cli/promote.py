@@ -1,15 +1,19 @@
 """Hand off a normal ticket after two failed attempts following advisor feedback."""
 
 from dataclasses import asdict
+from pathlib import Path
 from functools import partial
 from time import time
 from types import SimpleNamespace
 
+from fleet import journal
 from fleet.accounts.pick import pick_seat
 from fleet.accounts.usage import check_accounts
 from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
+from fleet.config.project import ConfigError, load_project
 from fleet.github.client import GitHub
+from fleet.post_signature import lease_signature, unsigned
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
 from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.custody import stop_confirmed
@@ -17,6 +21,7 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.followups import carries_authority, follow_up_brief
 from fleet.loop.run.inputs import read_ticket, ticket_kind
+from fleet.loop.run.resume import resume_lines
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca
 from fleet.orca.worker_environment import lease_environment
@@ -25,7 +30,7 @@ from fleet.store.accounts import AccountsStore
 TRANSITION = "Transition: hard"
 
 
-def promotion_brief(project, info):
+def promotion_brief(project, info, *, progress=None, base_branch=None):
     target = f"{project.repository}#{info.issue}"
     goal, limits = follow_up_brief(project, info, target)
     return "\n".join([
@@ -33,6 +38,7 @@ def promotion_brief(project, info):
         "Role: load the worker skill.",
         "Follow this repository's coder controls in README.md.",
         f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
+        *(resume_lines(progress, project.root if base_branch else None, base_branch) if progress else ()),
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
         *limits,
@@ -103,7 +109,12 @@ def handoff(args, owner, issue, coder, *, locked=False):
     release(orca, current.get("advisor"), args.db, where)
     _, info = read_ticket(issue)
     project = SimpleNamespace(repository=repo, root=worktree())
-    brief = promotion_brief(project, info)
+    root = Path(args.db).absolute().parent.parent
+    try:
+        base_branch = load_project(root)["base_branch"]
+    except (ConfigError, OSError):
+        base_branch = None
+    brief = promotion_brief(project, info, progress=journal.progress_file(root, number), base_branch=base_branch)
     started, _ = launch_with_base(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
                                   brief=brief, title=f"#{number} coder", request=key,
                                   authority=partial(carries_authority, project, info),
@@ -111,10 +122,10 @@ def handoff(args, owner, issue, coder, *, locked=False):
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))
     reason = "handoff to hard after two failed rounds following advice"
-    latest = comments.get(ordinal, {}).get("body", "")
+    latest = unsigned(comments.get(ordinal, {}).get("body", ""))
     if latest != f"Escalation {ordinal}: {reason}\n{TRANSITION}":
         ordinal += 1
-        GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}")
+        GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}", by=lease_signature(coder))
     try:
         api("leases", {"action": "promote", "role": "coder", "session": asdict(started),
                        "number": ordinal, "reason": reason, **owner,

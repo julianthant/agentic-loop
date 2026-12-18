@@ -27,7 +27,8 @@ CANCELLED_JOB = {
         {"name": "Lint README.md and docs, and check their links", "status": "pending", "conclusion": None},
     ],
 }
-LEASE = {"role": "coder", "session": {"dispatch": "ctx_coder", "terminal": "term_coder"}}
+LEASE = {"role": "coder", "session": {"dispatch": "ctx_coder", "terminal": "term_coder",
+                                      "route": "codex/gpt-6/high"}}
 REASON = "team/project#42"
 
 
@@ -101,6 +102,7 @@ class RerunTest(unittest.TestCase):
         self.assertEqual(len(self.issue["comments"]), 1)
         self.assertIn(REASON, self.issue["comments"][0]["body"])
         self.assertIn(SHA, self.issue["comments"][0]["body"])
+        self.assertTrue(self.issue["comments"][0]["body"].endswith("\n\nPosted by Codex (coder)"))
 
         code, output = self.invoke()
         self.assertEqual(code, 1, output)

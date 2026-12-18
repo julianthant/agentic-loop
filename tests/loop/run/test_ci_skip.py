@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.post_signature import signed
 from fleet.store import open_project
 from fleet.store.ci_skips import ci_skip, record_ci_skip
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
@@ -124,8 +125,8 @@ class SkipCommandTest(ReviewCase):
         self.push()
         posts = []
 
-        def post(repo, number, body):
-            posts.append((repo, number, body, self.recorded_skip()))
+        def post(repo, number, body, *, by):
+            posts.append((repo, number, signed(body, by), self.recorded_skip()))
             return "https://github.test/c/skip"
 
         self.comment.side_effect = post
@@ -134,6 +135,7 @@ class SkipCommandTest(ReviewCase):
         self.assertEqual((repo, number, recorded), (REPO, 1, None))
         self.assertIn(SHA, body)
         self.assertIn("Reason: runner outage", body)
+        self.assertTrue(body.endswith("\n\nPosted by Fleet"))
         self.assertEqual(self.recorded_skip()["comment"], "https://github.test/c/skip")
         self.assertEqual(self.tracking.workflow_runs, {})
         for _ in range(3):

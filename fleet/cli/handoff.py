@@ -33,7 +33,8 @@ from fleet.store.events import by_hand
 
 def add_parser(verbs):
     parser = verbs.add_parser("handoff", help="hand this session's ticket or the orchestrator to a new session")
-    parser.add_argument("--file", type=Path, help="the handoff this session wrote")
+    parser.add_argument("--file", type=Path, help="the handoff this session wrote; a coder may omit it to hand off "
+                        "from its progress.md journal")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--orchestrator", action="store_true", help="hand off the orchestrator")
     mode.add_argument("--register-orchestrator", action="store_true", help="register this session for orchestrator mail")
@@ -54,9 +55,9 @@ def run(args, c):
             raise Refused("use a live orchestrator terminal via ORCA_TERMINAL_HANDLE or --from")
         register(c.accounts, args.terminal)
         return {"role": "orchestrator", "terminal": args.terminal}
-    if args.file is None:
-        raise Refused("a handoff needs --file")
-    handoff = args.file.read_text(encoding="utf-8")
+    if args.file is None and (args.orchestrator or args.role != "coder"):
+        raise Refused("a handoff needs --file; only a coder hands off from its progress.md journal")
+    handoff = None if args.file is None else args.file.read_text(encoding="utf-8")
     if args.orchestrator:
         return orchestrator(c, args.file.resolve(), args.terminal)
     missing = [name for name in ("issue", "role", "dispatch") if getattr(args, name) is None]
@@ -91,8 +92,11 @@ def transfer(c, info, number, role, dispatch, handoff):
     if lease.session.dispatch != dispatch:
         raise Refused(f"this session does not hold #{number}'s {role} lease; stop here")
     path = c.project.root / "roadmap" / "tickets" / str(number) / f"handoff-{role}.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(handoff, encoding="utf-8")
+    if handoff is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(handoff, encoding="utf-8")
     excluded_models = set()
     spawned_by = None
     if role == "reviewer":
@@ -120,7 +124,7 @@ def transfer(c, info, number, role, dispatch, handoff):
     orca = c.orca(seat.host)
     worktree = held_worktree(orca, c.accounts, c.project.repository, repo=c.project.hosts[seat.host],
                              branch=info.branch, base=c.project.base_branch, issue=number)
-    launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
+    launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path if handoff is not None else None, worktree),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))
 
@@ -192,11 +196,13 @@ def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     return Seat(c.host, seat.account.account, seat.route, tier, same_model_fallback=seat.same_model_fallback)
 
 
-def successor_brief(project, info, lease, path):
+def successor_brief(project, info, lease, path, worktree):
     if lease.role == "coder":
-        brief = worker_brief(project, info, restarted=True)
+        brief = worker_brief(project, info, restarted=True, worktree=worktree)
     else:
         brief = review.brief(project.repository, info.issue, lease.commit, project.database)
+    if path is None:
+        return f"{brief}\nThe session before you handed off from its journal: continue from the journal's last line."
     return f"{brief}\nThe session before you handed off: read {path} first and continue from it."
 
 

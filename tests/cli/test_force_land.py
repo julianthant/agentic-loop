@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
+from fleet.post_signature import signed
 from fleet.store import open_project
 from tests.cli.controls_support import REPO, ControlsCase
 
@@ -30,9 +31,9 @@ class ForceLandTest(ControlsCase):
         self.gh = self.enterContext(patch("fleet.github.landing.gh", side_effect=self.merge))
         self.enterContext(patch("fleet.finish.owned.remove_one"))
 
-    def post(self, repo, issue, body):
-        self.assertEqual((repo, issue), (REPO, 7))
-        self.comments.append({"body": body, "author_association": "OWNER"})
+    def post(self, repo, issue, body, *, by):
+        self.assertEqual((repo, issue, by), (REPO, 7, "Posted by Fleet"))
+        self.comments.append({"body": signed(body, by), "author_association": "OWNER"})
 
     def merge(self, args, payload):
         self.assertEqual(len(self.comments), 1)

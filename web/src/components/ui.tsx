@@ -1,8 +1,7 @@
 import { Check, Clock, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { READINESS } from '../lib/ticket-plan.ts'
-import { KIND_LABEL, type Kind, type Tally } from '../lib/roadmap.ts'
+import { KINDS, KIND_LABEL, type Kind, type Tally } from '../lib/roadmap.ts'
 
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
 
@@ -34,7 +33,7 @@ export const ticketTone: Record<Kind, string> = {
 export function Legend() {
   return (
     <ul aria-label="Legend" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      {READINESS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
+      {KINDS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
         <span aria-hidden className={cn('size-3 rounded border', ticketTone[k])} />{KIND_LABEL[k]}
       </li>)}
     </ul>

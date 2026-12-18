@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { explain, placementOf, readableTitle } from './explain.ts'
-import { activeView } from './active.ts'
+import { activeView, ticketStatus } from './active.ts'
 import { apply, emptyStore, isOpen, type Contract, type Milestone, type Ref, type Row } from './model.ts'
 import { build } from './roadmap.ts'
 
@@ -123,6 +123,19 @@ assert.equal(why(25)!.url, 'https://github.com/x/y/issues/5', 'the parent stays 
 assert.equal(why(20)!.repair, false)
 assert.equal(why(21)!.reason, '')
 assert.ok(m.grid.some(r => r.group?.key === why(21)!.key && r.held))
+const waves = build([
+  feature(40, [41, 42]),
+  work(41, contract('task', 'ok'), { parent: link(40), round: { state: 'ci_pending', ci_rounds: 0, fix_rounds: 0, blocked: null } }),
+  work(42, contract('task', 'ok'), { parent: link(40), card: { status: { name: 'Held' } } }),
+  work(43, contract('standalone'), { card: { stage: { name: 'Coding' } }, leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }),
+  work(44, contract('standalone'), { card: { status: { name: 'Held' } } }),
+  work(45, contract('standalone'), { blocked_by: [link(41)] }),
+], [], REPO)
+assert.deepEqual(waves.graph([1]).rows.filter(r => r.held).map(r => r.group?.title), ['Lane 44'],
+  'hiding held features keeps active standalone tickets and features with CI in progress')
+const waveStatus = (n: number) => ticketStatus(waves.by.get(n)!)
+assert.deepEqual([41, 42, 43, 44, 45].map(waveStatus).map(s => s.kind), ['run', 'held', 'run', 'held', 'blk'])
+assert.deepEqual([41, 43].map(waveStatus).map(s => s.label), ['Task CI running', 'Coding'])
 assert.equal(placementOf(work(1, contract('task', 'missing'), { title: 'ci-tools / verify-gate: run checks' }), REPO, () => undefined)!.title, 'CI tools · Verify gate')
 assert.equal(placementOf(work(1, contract('unclassified', 'none', { findings: [finding('Type', 'unclassified', false)] })), REPO, () => undefined)!.title, 'Unclassified, last known')
 

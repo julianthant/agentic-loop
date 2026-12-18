@@ -104,11 +104,12 @@ export function Who({ row }: { row: Row }) {
 }
 
 function MiniRow({ row, status }: { row: Row; status?: boolean }) {
+  const { kind, label } = ticketStatus(row)
   return (
     <li className="flex flex-wrap items-start gap-x-2 py-0.5">
-      <Mark kind={isOpen(row) ? readiness(row) : 'done'} className="mt-0.5" />
+      <Mark kind={kind} className="mt-0.5" />
       <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere]"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
-      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{KIND_LABEL[readiness(row)]}</span>}
+      {status && isOpen(row) && <span className="text-xs text-muted-foreground max-sm:basis-full max-sm:pl-6 sm:shrink-0 sm:whitespace-nowrap">{label}</span>}
     </li>
   )
 }
@@ -126,7 +127,7 @@ export function WaitsOn({ m, row }: { m: Model; row: Row }) {
   if (!open.length) return null
   return (
     <p className="text-muted-foreground [overflow-wrap:anywhere]">waits on {open.map((blocker, i) => (
-      <Fragment key={blocker.html_url ?? blocker.number}>{i > 0 && ', '}<IssueLink row={blocker} className="underline decoration-faint hover:text-foreground hover:decoration-foreground">{blockerName(blocker, row)}</IssueLink> ({KIND_LABEL[readiness(blocker)]})</Fragment>
+      <Fragment key={blocker.html_url ?? blocker.number}>{i > 0 && ', '}<IssueLink row={blocker} className="underline decoration-faint hover:text-foreground hover:decoration-foreground">{blockerName(blocker, row)}</IssueLink> ({ticketStatus(blocker).label})</Fragment>
     ))}</p>
   )
 }
@@ -181,7 +182,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {fs && <StatusBadge kind={featureReadiness(row, fs.tickets)} />}
+        {fs && <StatusBadge kind={fs.running ? 'run' : featureReadiness(row, fs.tickets)} />}
         {head && <StatusBadge {...ticketStatus(row, head)} />}
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
@@ -235,11 +236,12 @@ export function TicketName({ row, className, children }: { row: Row; className?:
 }
 
 export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
-  const kind = readiness(row)
+  const { kind, label } = ticketStatus(row)
+  if (kind === 'done') return null
   return (
     <li>
       <Pop label={`Status of #${row.number}`} trigger={
-        <button type="button" aria-label={`Status of #${row.number}, ${row.title}, ${KIND_LABEL[kind]}, wave ${wave}`}
+        <button type="button" aria-label={`Status of #${row.number}, ${row.title}, ${label}, wave ${wave}`}
           className={cn('min-h-8 min-w-16 scroll-my-24 rounded-lg border px-2.5 py-1 text-[13px] font-semibold tabular-nums transition-colors hover:border-current data-[state=open]:ring-2 data-[state=open]:ring-current pointer-coarse:min-h-11 sm:scroll-my-14', ticketTone[kind])}>
           #{row.number}
         </button>

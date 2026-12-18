@@ -1,6 +1,6 @@
 import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, personWait, settled, type Ref, type Row } from './model.ts'
-import { decisionNotes, excerptOf, type DecisionNote, type Headline } from './attention.ts'
-import { plannedKind, readiness } from './ticket-plan.ts'
+import { decisionNotes, excerptOf, headlineOf, type DecisionNote, type Headline } from './attention.ts'
+import { activeTicket, plannedKind, readiness } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { KIND_LABEL, statusOf } from './roadmap.ts'
 
@@ -17,17 +17,16 @@ const labels = (row: Row) => (row.labels ?? []).map((label) => label.name)
 
 export function boardStatus(row: Row): BoardStatus {
   if (!isOpen(row)) return 'Done'
+  if (activeTicket(row)) return 'Active'
   const kind = plannedKind(row)
-  if (kind === 'run' || row.leases.length || row.round) return 'Active'
   if (kind === 'blk') return 'Blocked'
   if (kind === 'held') return 'Held'
   const name = row.card?.status?.name
-  if (name === 'In Progress') return 'Active'
   if (name === 'Todo' && holdLabel(row)) return 'Held'
   return STATUSES.find((status) => status === name) ?? 'Todo'
 }
 
-export function ticketStatus(row: Row, head: Headline): Pick<Headline, 'kind' | 'label'> {
+export function ticketStatus(row: Row, head = headlineOf(row)): Pick<Headline, 'kind' | 'label'> {
   if (boardStatus(row) !== 'Active') {
     const kind = isOpen(row) ? readiness(row) : 'done'
     return { kind, label: kind === 'done' ? 'Done' : KIND_LABEL[kind] }

@@ -1,7 +1,7 @@
 import { ago, parkedReason, span, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { groupRows, placementOf as place, type Placement } from './explain.ts'
 import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
-import { READINESS, readiness, plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
+import { READINESS, activeTicket, readiness, plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
@@ -394,7 +394,7 @@ function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number,
   const open = list.filter(isOpen)
   return {
     feature, group, cells, left: open.length, number: feature?.number ?? Infinity,
-    held: (!!feature || !!group?.standalone) && open.length > 0 && open.every((t) => readiness(t) === 'held'),
+    held: (!!feature || !!group?.standalone) && open.length > 0 && open.every((t) => (activeTicket(t) ? kindOf(t) : readiness(t)) === 'held'),
   }
 }
 

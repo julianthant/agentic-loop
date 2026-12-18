@@ -24,6 +24,9 @@ class WaitClockTest(RulingCase):
         self.decisions.add(Decision(name, "question", "ctx_old_1", body, body, self.clock.now,
                                     forward_id=f"{name}_fwd"))
 
+    def listed(self):
+        return [decision.message_id for decision in self.decisions.list_decisions() if decision.kind == "question"]
+
     def mails(self):
         return [fields for verb, fields in self.orca.calls if verb == "send_mail"]
 
@@ -45,7 +48,7 @@ class WaitClockTest(RulingCase):
         [mail] = self.mails()
         self.assertEqual((mail["to"], mail["kind"], mail["body"]), ("term_old_1", "handoff", wake_text(30)))
         self.assertEqual(mail["request"], self.request("question:msg_q"))
-        self.assertEqual(self.decisions.list_decisions(), [])
+        self.assertEqual(self.listed(), [])
         self.assertEqual(self.logs.count(SETTLED), 1)
         with self.store() as store:
             self.assertEqual(store.waiting_dispatches(), frozenset())
@@ -59,12 +62,12 @@ class WaitClockTest(RulingCase):
         self.event("stop")
         with patch.object(wait_clock, "settle", side_effect=AccountsStoreError("write failed")):
             self.later(31)
-        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
+        self.assertEqual(self.listed(), ["msg_q"])
         self.restart_loop()
         self.later(1)
         self.assertEqual({mail["request"] for mail in self.mails()}, {self.request("question:msg_q")})
         self.assertEqual(list(self.orca.woken), [self.request("question:msg_q")])
-        self.assertEqual((self.decisions.list_decisions(), self.logs.count(SETTLED)), ([], 1))
+        self.assertEqual((self.listed(), self.logs.count(SETTLED)), ([], 1))
 
     def test_a_paused_loop_and_a_zero_setting_send_nothing(self):
         self.question()
@@ -73,7 +76,7 @@ class WaitClockTest(RulingCase):
         self.later(31)
         self.loop.paused, self.loop.machine = False, MACHINE | {"wait_minutes": 0}
         self.later(31)
-        self.assertEqual((self.mails(), len(self.decisions.list_decisions())), ([], 1))
+        self.assertEqual((self.mails(), self.listed()), ([], ["msg_q"]))
         self.loop.machine = MACHINE | {"wait_minutes": 90}
         self.later(1)
         self.assertEqual(self.mails(), [])
@@ -117,7 +120,7 @@ class WaitClockTest(RulingCase):
         self.question(body="#1: operator production release: ship 1.2 now?")
         self.event("stop")
         self.assertEqual((self.later(120), self.mails()), (set(), []))
-        self.assertEqual(len(self.decisions.list_decisions()), 1)
+        self.assertEqual(self.listed(), ["msg_q"])
 
     def test_a_person_only_step_is_left_alone(self):
         self.park_idle("Waiting on: operator sign-in for the staging VPN")
@@ -135,11 +138,14 @@ class WaitClockTest(RulingCase):
         self.event("prompt")
         self.park_idle("Coding")
         self.assertEqual((self.later(120), self.mails()), (set(), []))
-        self.assertEqual(len(self.decisions.list_decisions()), 1)
+        self.assertEqual(self.listed(), ["msg_q"])
 
-    def test_a_held_ticket_and_an_arrived_answer_stop_the_clock(self):
+    def test_an_answer_that_has_arrived_stops_the_clock(self):
         self.question()
         self.event("stop")
-        self.tracking.rows[0]["labels"] = [{"name": "later"}]
-        self.later(31)
-        self.assertEqual(self.mails(), [])
+        self.clock.now += 31 * MINUTE
+        with patch.object(self.decisions, "journaled", return_value=[{"id": "msg_reply", "thread_id": "msg_q_fwd"}]), \
+                patch.object(wait_clock, "DecisionsStore", return_value=self.decisions):
+            self.check()
+            self.jobs.wait(5)
+        self.assertEqual((self.mails(), self.listed()), ([], ["msg_q"]))

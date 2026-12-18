@@ -109,7 +109,7 @@ def climb(reset, loop, project, state):
             if before == state and current is not None and current.tier == state.tier:
                 clear_ladder(store, state.issue, state.tier)
             return
-        if not enabled(loop.machine):
+        if not store.match_unleased_round(state) or not enabled(loop.machine):
             return
         steps, last = ladder_steps(store, state.issue), last_failure(store, state)
     step = next_step(state, (steps.get(state.tier) or {}).get("step"), rounds.ROUND_LIMIT)
@@ -127,7 +127,8 @@ def climb(reset, loop, project, state):
                           notes=f"{state.notes}\n\n{text}" if state.notes else text, last=last)
     elif step == "fail":
         with open_project(project.database) as store:
-            fail_round(store, state, base=base(), last=last)
+            if not fail_round(store, state, base=base(), last=last):
+                return
         end_ticket(loop, project, state.issue, state.tier, state.head_sha)
 
 

@@ -58,7 +58,8 @@ def promote_round(store, state, *, tier, base, notes, last):
 
 def fail_round(store, state, *, base, last):
     with store._transaction(immediate=True):
-        if store.ticket_round(*state.key) != state:
+        if (not store.match_unleased_round(state)
+                or (ladder_steps(store, state.issue).get(state.tier) or {}).get("step") not in ("advised", "failed")):
             return False
         _close_step(store, state, "failed", base, last)
         return True

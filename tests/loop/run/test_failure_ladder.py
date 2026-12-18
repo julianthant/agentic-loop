@@ -7,12 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fleet.loop.run import ladder
-from fleet.loop.run.rounds import ROUND_LIMIT, plan
-from fleet.store import open_project
-from fleet.store.ladder import ladder_steps
-from fleet.store.tickets import TicketRound
+from fleet.github.client import GitHubError
 from fleet.loop.decide import Ticket
+from fleet.loop.run import ladder
+from fleet.loop.run.inputs import TrackingError
+from fleet.loop.run.rounds import ROUND_LIMIT, plan
+from fleet.store import LeaseSession, open_project
+from fleet.store.ladder import clear_ladder, ladder_steps
+from fleet.store.tickets import TicketRound
 
 from . import test_rounds as base
 from .support import REPO, FakeTracking, row
@@ -185,6 +187,86 @@ class ClimbTest(ClimbCase):
         ladder.climb(manual, self.loop, self.project, spent)
         state, steps = self.current()
         self.assertEqual((state.ci_rounds, state.tier, steps), (0, "normal", {}))
+
+    def test_superseded_round_before_fail_posts_no_comment_or_label(self):
+        session = LeaseSession("ctx_2", "term_2", "mac", "acct-mac", "claude/opus/medium", "hard")
+
+        def reset_round(spent):
+            self.seed(replace(spent, ci_rounds=0, updated_at=spent.updated_at + 1))
+
+        def delete_round(_):
+            with open_project(self.database) as store:
+                store.forget_ticket_round(REPO, 1)
+
+        def lease_round(_):
+            with open_project(self.database) as store:
+                store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+
+        def clear_step(_):
+            with open_project(self.database) as store:
+                clear_ladder(store, 1, "hard")
+
+        real_next_step = ladder.next_step
+        for name, supersede in (("reset", reset_round), ("deleted", delete_round),
+                                ("leased", lease_round), ("cleared", clear_step)):
+            with self.subTest(case=name):
+                self.database = self.database.with_name(f"{name}.sqlite3")
+                self.project = SimpleNamespace(repository=REPO, database=self.database, base_branch="main")
+                self.posted.clear()
+                self.tracking.rows[0].pop("labels", None)
+                advised, _ = self.climb(self.seed(round_at(tier="hard")))
+                spent = self.seed(replace(advised, ci_rounds=ROUND_LIMIT))
+
+                def race(*args, _supersede=supersede, _spent=spent):
+                    _supersede(_spent)
+                    return real_next_step(*args)
+
+                with patch.object(ladder, "next_step", side_effect=race):
+                    ladder.climb(self.reset, self.loop, self.project, spent)
+                self.assertEqual(self.posted, [])
+                self.assertNotIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0].get("labels", [])})
+                _, steps = self.current()
+                self.assertNotEqual((steps.get("hard") or {}).get("step"), "failed")
+
+    def test_leased_round_is_not_failed_by_climb(self):
+        advised, _ = self.climb(self.seed(round_at(tier="hard")))
+        spent = self.seed(replace(advised, ci_rounds=ROUND_LIMIT))
+        session = LeaseSession("ctx_2", "term_2", "mac", "acct-mac", "claude/opus/medium", "hard")
+        with open_project(self.database) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+        _, steps = self.climb(spent)
+        self.assertEqual(self.posted, [])
+        self.assertNotIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0].get("labels", [])})
+        self.assertEqual(steps["hard"]["step"], "advised")
+
+    def test_failure_retry_finishes_comment_and_label_without_recounting(self):
+        advised, _ = self.climb(self.seed(round_at(tier="hard")))
+        spent = self.seed(replace(advised, ci_rounds=ROUND_LIMIT))
+        expected = ROUND_LIMIT + ladder.ADVISED_ROUNDS
+
+        def fail_comment(*args):
+            raise GitHubError("temporary GitHub failure")
+
+        with patch("fleet.loop.run.ladder.GitHub", return_value=SimpleNamespace(comment=fail_comment)):
+            with self.assertRaises(GitHubError):
+                ladder.climb(self.reset, self.loop, self.project, spent)
+        _, steps = self.current()
+        self.assertEqual((steps["hard"]["step"], steps["hard"]["ci_rounds"]), ("failed", expected))
+        self.assertEqual(self.posted, [])
+        self.assertNotIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0].get("labels", [])})
+
+        with patch.object(self.tracking, "write_labels", side_effect=TrackingError("label write failed")):
+            with self.assertRaises(TrackingError):
+                ladder.climb(self.reset, self.loop, self.project, spent)
+        [(number, body)] = self.posted
+        self.assertEqual(number, 1)
+        self.assertNotIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0].get("labels", [])})
+        self.tracking.rows[0]["comments"] = [comment(body)]
+
+        _, steps = self.climb(spent)
+        self.assertEqual(len(self.posted), 1)
+        self.assertIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0]["labels"]})
+        self.assertEqual((steps["hard"]["step"], steps["hard"]["ci_rounds"]), ("failed", expected))
 
 
 class ScreenTest(ClimbCase):

@@ -93,6 +93,7 @@ Publication checks the brief and native links before writing. The audit reports 
 ## Example briefs
 
 Use `fleet ticket` for a Task, `--type Bug` for a manual Bug or `--type Feature` for a Feature.
+After publishing, `fleet ticket` asks tracking to read the new issue, so the roadmap lists it at the next poll instead of waiting for GitHub's issue list; if tracking is unreachable it says so on stderr and still exits 0.
 An approved standalone uses its Task or Bug type. Write Coordination records in GitHub.
 A program that files issues uses the Automatic Bug form. The full-suite
 runner does not write `Summary:` or `Acceptance:` yet, so the audit reports those fields on its Bugs.

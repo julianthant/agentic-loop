@@ -17,7 +17,8 @@ A live coder's question also leaves when its [wait clock](rounds.md) runs out: a
 (default 30; 0 turns it off) without an answer, the loop mails the coder to proceed on its own recommendation
 and settles the question with the log line `settled: no answer in N minutes; the coder proceeds on its own
 recommendation`. A reply that arrives after that is dropped with a log line. A question that names
-`operator sign-in`, `operator live run` or `operator production release` waits for a person and has no clock.
+`operator sign-in`, `operator live run`, `operator production release` or `operator preview`
+waits for a person and has no clock.
 The same endpoint includes stuck tickets from the loop's latest check. To clear a FIX decision and
 restart its count, post a trusted `Ruling:` comment on the issue with exactly `Resets: FIX count` on
 line two. The next three FIX verdicts on that tier open a new decision and send a new notification.

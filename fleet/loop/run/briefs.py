@@ -6,6 +6,7 @@ from pathlib import Path
 from fleet import journal
 from fleet.loop.run.followups import changed_at, follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
+from fleet.loop.run.parked_wait import clocked
 from fleet.loop.run.resume import UNREADABLE, read_state, resume_lines, status_lines
 from fleet.orca import OrcaError
 
@@ -181,7 +182,7 @@ def from_review(state):
 
 
 def round_notes(state, progress):
-    if landing_round(state):
+    if landing_round(state) or clocked(state):
         return f"\n\nProgress from the previous round:\n{progress}\n\n{state.notes}"
     cause = (f"Review FIX on {state.head_sha}. Address each finding below."
              if from_review(state) else f"Task CI failed on {state.head_sha}.")

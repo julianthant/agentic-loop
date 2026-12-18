@@ -6,7 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import actions, execution, gates, ladder, landing, landing_cycle, landing_tracking, parking, settlement
+from fleet.loop.run import actions, execution, gates, ladder, landing, landing_cycle, landing_tracking, parked_wait, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -306,7 +306,7 @@ def start(loop, project, seat, action, state, parked=None):
     resume = action.kind == RESUME
     held = partial(hold_resume, loop, state) if resume else lambda reason: None
     repo, issue = state.key
-    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume and not ticket_capacity.deferred(state) else None
+    evidence = {ref: fresh_blocker_state(loop, ref) for ref in sorted(blockers(state))} if resume and not ticket_capacity.deferred(state) and not parked_wait.clocked(state) else None
     ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
     if current_info.plan:
         landing_tracking.verify_group(loop.tracking, repo, row, current_info.plan)

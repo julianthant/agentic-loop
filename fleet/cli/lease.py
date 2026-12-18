@@ -4,9 +4,10 @@ import sys
 from argparse import REMAINDER, ArgumentTypeError, Namespace
 from pathlib import Path
 
+from fleet import journal
 from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
 from fleet.orca.worker_environment import local_store, write_environment
-from fleet.store import StoreError, open_project, seats, validate_lease_event
+from fleet.store import LeaseNotFound, StoreError, open_project, seats, validate_lease_event
 from fleet.store.accounts import AccountsStoreError
 
 
@@ -21,6 +22,7 @@ def add_parser(verbs):
     update.add_argument("--issue", type=_issue_number, default=issue, required=issue is None)
     update.add_argument("--role", type=_role, default=role, required=role is None)
     update.add_argument("--event", type=_event, help="record a worker lifecycle hook event")
+    update.add_argument("--note", type=_note, help="append one dated line to the ticket's journal in progress.md")
     hook = actions.add_parser("hook", help="handle one agent lifecycle event from standard input")
     hook.set_defaults(run_lease=run_hook, role=role)
     bind = actions.add_parser("bind", help="register a supervised worker's launch receipt on this host")
@@ -43,11 +45,25 @@ def add_parser(verbs):
 
 def update(args):
     owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if getattr(args, "note", None):
+        if (progress := journal.session_progress(args.issue, args.role)) is None:
+            print("fleet lease update: only a coder session with FLEET_PROJECT keeps the ticket journal", file=sys.stderr)
+            return 1
+        try:
+            journal.append(progress, args.note)
+        except OSError as error:
+            print(f"fleet lease update: the journal in progress.md could not be written: {error}", file=sys.stderr)
+            return 1
     if args.db is None:
         return update_remote(args, owner)
     try:
         with open_project(args.db) as store:
             store.update_lease(args.issue, args.role, **owner, event=args.event)
+    except LeaseNotFound as error:
+        if getattr(args, "hook", False):
+            return 0
+        print(error, file=sys.stderr)
+        return 1
     except StoreError as error:
         print(error, file=sys.stderr)
         return 1
@@ -67,7 +83,7 @@ def run_hook(_args):
     except (ArgumentTypeError, ValueError) as error:
         print(f"fleet lease hook: {error}", file=sys.stderr)
         return 1
-    return update(Namespace(issue=issue, role=role, db=os.environ.get("FLEET_DB") or None, event=event))
+    return update(Namespace(issue=issue, role=role, db=os.environ.get("FLEET_DB") or None, event=event, hook=True))
 
 
 def bind_environment(args):
@@ -156,9 +172,17 @@ def update_remote(args, owner):
         event = {"event": args.event} if args.event is not None else {}
         api("leases", {"action": "update", "role": args.role, **owner, **event}, repo=repo, number=args.issue)
     except TrackingError as error:
+        if getattr(args, "hook", False) and error.status == 404:
+            return 0
         print(f"fleet lease update: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _note(value):
+    if not value.strip() or len(value) > 1024:
+        raise ArgumentTypeError("expected 1 to 1024 characters of text")
+    return value
 
 
 def _event(value):

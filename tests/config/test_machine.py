@@ -72,6 +72,12 @@ class MachineConfigTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "loop.gate_hold_minutes"):
                 self.load(f"[loop]\ngate_hold_minutes = {invalid}\n")
 
+    def test_failure_ladder_defaults_on_and_rejects_a_non_boolean(self):
+        self.assertIs(self.load()["failure_ladder"], True)
+        self.assertIs(self.load("[loop]\nfailure_ladder = false\n")["failure_ladder"], False)
+        with self.assertRaisesRegex(ConfigError, "loop.failure_ladder"):
+            self.load('[loop]\nfailure_ladder = "no"\n')
+
     def test_example_overrides_only_what_it_names(self):
         config = self.load(EXAMPLE)
         self.assertEqual(config["tiers"]["normal"], ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"])

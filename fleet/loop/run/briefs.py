@@ -139,10 +139,20 @@ def launch_prompt(agent, brief):
     return opening + brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."
 
 
-def reviewer_brief(repo, number, commit, plan=None):
+def ui_review_lines(kind):
+    if kind.casefold() != "ui":
+        return []
+    return ["This is a UI ticket: also load the ui-review skill.",
+            "Judge the interface as rendered, not only the diff. Render it with this repository's own preview or "
+            "screenshot instructions, read-only.",
+            "Judge each scope and design decision the coder recorded on the issue and in the ticket's progress.md."]
+
+
+def reviewer_brief(repo, number, commit, plan=None, *, kind="backend"):
     return "\n".join([
         f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
+        *ui_review_lines(kind),
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
         *ticket_lines(plan),

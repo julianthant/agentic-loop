@@ -2,6 +2,7 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from hashlib import sha256
 from threading import Thread
 from types import SimpleNamespace
@@ -67,6 +68,7 @@ class SkippedTaskCITest(ReviewCase):
         self.assertEqual(self.reviewers(), [])
 
     def test_a_ticket_reclassified_as_ui_after_the_skip_settles_still_needs_task_ci(self):
+        self.loop.projects = [replace(self.project, ui_review=False)]
         self.push()
         self.skip()
         self.check()

@@ -7,6 +7,10 @@ from fleet.store.conflicts import BASE_CONFLICT as BASE_CONFLICT, CONFLICT_NOTES
 PREVIEW_ATTEMPTS = 3
 
 
+def conflicted(state):
+    return state.state == "ci_failed" and state.blocked == BASE_CONFLICT
+
+
 def conflict_notes(loop, project, state):
     pulls = LandingPulls(state.repository, state.branch, project.base_branch).listed()
     if not (pull := next((row for row in pulls if row["baseRefName"] == project.base_branch), None)):

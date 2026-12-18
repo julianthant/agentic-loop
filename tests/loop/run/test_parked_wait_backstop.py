@@ -21,6 +21,7 @@ OPERATOR_WAIT = "Waiting on: operator to select the correct base"
 class ParkedWaitBackstopTest(RoundCase):
     def setUp(self):
         super().setUp()
+        self.loop.machine = self.loop.machine | {"wait_minutes": 0}
         self.decisions = DecisionsStore(self.accounts.path)
 
     def park(self, reason):

@@ -13,6 +13,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
+from fleet.post_signature import lease_signature, unsigned
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.mail import send_leased_mail
@@ -102,7 +103,7 @@ def advise(args, owner):
     if (old and not closing and lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
             and old["session"]["route"].split("/")[1] not in excluded_models):
         pending_file.unlink(missing_ok=True)
-        url = escalate(repo, number, comments, round_no, args.reason, args.commit)
+        url = escalate(repo, number, comments, round_no, args.reason, args.commit, lease_signature(coder))
         record(where, owner, round_no, args.reason)
         def resolve_advisor():
             for row in api("leases", **where):
@@ -150,7 +151,8 @@ def advise(args, owner):
         if old and not saved_intent(store, pending["key"]):
             remove_checkout(checkout)
         if "url" not in pending:
-            pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit)
+            pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit,
+                                      lease_signature(coder))
             save_pending(pending_file, pending)
         record(where, owner, pending["round"], args.reason)
         prepare_checkout(worktree(), checkout, args.commit)
@@ -223,19 +225,19 @@ def escalation_body(round_no, reason, commit):
 def next_round(comments, reason, commit, *, retry):
     asked = escalations(comments)
     latest = max(asked, default=0)
-    if retry and latest and asked[latest]["body"] == escalation_body(latest, reason, commit):
+    if retry and latest and unsigned(asked[latest]["body"]) == escalation_body(latest, reason, commit):
         if not any(row["body"].split("\n", 1)[0] == f"Diagnosis: round {latest}" for row in comments):
             return latest
     return latest + 1
 
 
-def escalate(repo, number, comments, round_no, reason, commit):
+def escalate(repo, number, comments, round_no, reason, commit, by):
     body = escalation_body(round_no, reason, commit)
     if posted := escalations(comments).get(round_no):
-        if posted["body"] != body:
+        if unsigned(posted["body"]) != body:
             raise TrackingError(f"Escalation {round_no} already names a different request")
         return posted["html_url"]
-    return GitHub().comment(repo, number, body)
+    return GitHub().comment(repo, number, body, by=by)
 
 
 def question(round_no, reason, commit, url):

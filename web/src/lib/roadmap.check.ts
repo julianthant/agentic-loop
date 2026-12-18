@@ -22,7 +22,7 @@ for (const card of [{ status: { name: 'In Progress' } }, { status: { name: 'In P
 }
 for (const name of ['later', 'held']) assert.equal(kindOf(T(1, { labels: [{ name }], blocked_by: [ref(2)] })), 'held')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2)] })), 'wait')
-assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waiting for other/repo#2')
+assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waits on other/repo#2')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')
 
 assert.equal(trackOf(T(1)), null)
@@ -60,7 +60,7 @@ for (const card of [stale, { stage: { name: 'Coding' }, step: { text: 'Waiting o
   const leased = { card, leases: [lease('Coding')], ...needs(card.step.text) }
   for (const [row, label] of [[T(1, leased), 'Needs you'], [at('coding', { asking: false }, leased), 'Needs you'], [at('coding', { asking: true }, { card, ...fleet }), 'Worker question']] as const) {
     assert.equal(awaitsOperator(row), label === 'Needs you')
-    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], [label === 'Needs you' ? 'you' : 'wait', label, card.step.text])
+    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', label, card.step.text])
   }
 }
 for (const [card, hold] of [[held, 'question']] as const) {

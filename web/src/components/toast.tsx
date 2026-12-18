@@ -32,9 +32,9 @@ export function Toast({ toast, onDismiss }: { toast: ActionToast | null; onDismi
           onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
           onFocus={() => setFocused(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false) }}
           onKeyDown={(event) => { if (event.key === 'Escape') close() }}
-          className="pointer-events-auto grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-2 rounded-xl border border-you/50 bg-popover p-3 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)] sm:w-96">
+          className="pointer-events-auto grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-2 rounded-xl border border-blk/50 bg-popover p-3 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)] sm:w-96">
           <div className="grid min-w-0 gap-1 break-words">
-            <p className="font-medium text-you">{toast.message}{toast.count > 1 && <span className="font-normal text-muted-foreground"> · failed {toast.count} times</span>}</p>
+            <p className="font-medium text-blk">{toast.message}{toast.count > 1 && <span className="font-normal text-muted-foreground"> · failed {toast.count} times</span>}</p>
             <p>{toast.next}</p>
             <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{toast.detail}</p>
           </div>

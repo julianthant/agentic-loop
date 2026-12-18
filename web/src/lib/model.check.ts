@@ -18,6 +18,7 @@ import './updates.check.ts'
 import './layout.check.ts'
 import './action.check.ts'
 import './execution.check.ts'
+import './present.check.ts'
 import './system-health.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }

@@ -4,7 +4,7 @@ import { healthView, parseHealth, type SystemHealth } from '../lib/system-health
 import { headerButton } from '../panels.tsx'
 import { cn, Pop } from './ui.tsx'
 
-const tone = { healthy: 'text-done', degraded: 'text-you', critical: 'text-blk' }
+const tone = { healthy: 'text-done', degraded: 'text-muted-foreground', critical: 'text-blk' }
 
 export function SystemHealthButton({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<SystemHealth | null>()

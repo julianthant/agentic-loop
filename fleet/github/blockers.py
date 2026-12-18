@@ -1,4 +1,5 @@
 from fleet.github.client import GitHubError
+from fleet.post_signature import FLEET
 
 LINKS = """
 query BlockerLinks($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -53,7 +54,7 @@ def unblock(github, repo, number, blocker, reason):
         raise GitHubError("GitHub did not confirm the blocked-by removal")
     why = reason or f"The orchestrator requested that this ticket proceed without waiting for #{blocker}."
     try:
-        github.comment(repo, number, f"Fleet removed #{blocker} as a blocker at {requester}'s request. {why}")
+        github.comment(repo, number, f"Fleet removed #{blocker} as a blocker at {requester}'s request. {why}", by=FLEET)
     except GitHubError as error:
         raise GitHubError(f"Removed #{blocker} from #{number}, but the comment failed: {error}") from error
     return True

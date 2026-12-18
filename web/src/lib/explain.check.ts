@@ -159,5 +159,5 @@ const counts: Milestone = { ...A, state: 'open', open_issues: 0, closed_issues: 
 assert.equal(build([work(1, contract('coordination'))], [counts], REPO).milestones[0].total, 5, 'a coordination record typed Task leaves the milestone total')
 const asked = { state: 'operator', decisions: [{ id: 'd', text: 'Pick one' }], blockers: [], delivery: null } as const
 const strip = activeView([work(1, contract('coordination'), { attention: { ...asked, decisions: [...asked.decisions], blockers: [] } }), work(2, contract('task', 'missing'))], REPO)
-assert.deepEqual([strip.counts.Held.map((e) => e.row.number), strip.needsYou.map((e) => e.row.number)], [[2], [1]], 'a coordination record is no work, but its decision still reaches the operator')
+assert.deepEqual([strip.counts.held.map((e) => e.row.number), strip.needsYou.map((e) => e.row.number)], [[2], [1]], 'a coordination record is no work, but its decision still reaches the operator')
 console.log('explain ok')

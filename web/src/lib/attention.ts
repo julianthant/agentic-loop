@@ -1,4 +1,5 @@
 import { syncingWait } from './ticket-plan.ts'
+import { readable } from './present.ts'
 import { awaitsOperator, decisionsOf, fleetWait, isMerged, isOpen, personWait, type Row } from './model.ts'
 import { kindOf, liveBlock, statusOf, type Kind } from './roadmap.ts'
 
@@ -40,7 +41,7 @@ function leadFrom(text: string, pick: (blocks: string[]) => string | undefined):
   const full = text.trim()
   const said = full.replace(ISSUE_PREFIX, '')
   const blocks = blocksOf(said)
-  const lead = clip(pick(blocks) ?? blocks[0] ?? said.replace(/\s+/g, ' '))
+  const lead = clip(readable(pick(blocks) ?? blocks[0] ?? said.replace(/\s+/g, ' ')))
   return { lead, full: lead === said ? null : full }
 }
 
@@ -55,7 +56,7 @@ function readQuestion(text: string) {
   const said = warning ? text.slice(warning[0].length) : text
   const recommended = recommendationIn(blocksOf(said.trim().replace(ISSUE_PREFIX, '')))
   const { lead, full } = leadOf(said)
-  return { lead, full, warning: warning?.[1] ?? null, recommendation: recommended && !lead.includes(recommended) ? clip(recommended) : null }
+  return { lead, full, warning: warning ? readable(warning[1]) : null, recommendation: recommended && !lead.includes(recommended) ? clip(recommended) : null }
 }
 
 export type DecisionNote = ReturnType<typeof readQuestion> & { id: string }

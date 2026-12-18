@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from fleet.config import ConfigError, load_project
-from fleet.config.project import REQUIRED, TASK_PREFIXES, auto_select, check_landing_owners
+from fleet.config.project import REQUIRED, TASK_PREFIXES, auto_select, check_landing_owners, ui_review
 from fleet.github.tickets import TASK_BRANCHES
 from tests.config import write_workflows
 
@@ -25,6 +25,14 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(config["board"], 1)
         self.assertEqual(config["hosts"]["laptop"]["checkout"], "Projects/example-app")
         self.assertEqual(config["size_ceilings"], "ceilings.json")
+
+    def test_ui_review_is_on_unless_the_tickets_table_turns_it_off(self):
+        self.assertTrue(ui_review(self.load(EXAMPLE)))
+        self.assertTrue(ui_review(self.load(EXAMPLE + "\n[tickets]\nui_review = true\n")))
+        self.assertFalse(ui_review(self.load(EXAMPLE + "\n[tickets]\nui_review = false\n")))
+        for value in ('"no"', "0"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "'tickets.ui_review' must be true or false"):
+                self.load(EXAMPLE + f"\n[tickets]\nui_review = {value}\n")
 
     def test_auto_select_is_on_unless_the_tickets_table_turns_it_off(self):
         self.assertTrue(auto_select(self.load(EXAMPLE)))
@@ -153,6 +161,13 @@ class ProjectConfigTest(unittest.TestCase):
         for bad in ('"a.json"', '["/abs"]', '["a b"]'):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.name_in_pr_body"):
                 self.load(EXAMPLE + f"\n[tickets]\nname_in_pr_body = {bad}\n")
+
+    def test_tickets_person_gates_lists_gate_names(self):
+        valid = self.load(EXAMPLE + '\n[tickets]\nperson_gates = ["operator preview", "store review"]\n')
+        self.assertEqual(valid["tickets"]["person_gates"], ["operator preview", "store review"])
+        for bad in ('"operator preview"', '[1]', '[""]', '["  "]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.person_gates"):
+                self.load(EXAMPLE + f"\n[tickets]\nperson_gates = {bad}\n")
 
     def test_full_suite_needs_a_command_a_limit_and_the_runner_checkout(self):
         wsl = '\n[hosts.wsl]\ncheckout = "app"\n'

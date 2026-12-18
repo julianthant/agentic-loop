@@ -1,9 +1,8 @@
-import { useState } from 'react'
-import { BUCKETS, type ActiveView, type Bucket, type Entry } from '../lib/active.ts'
+import { type ActiveView, type Entry } from '../lib/active.ts'
 import { headlineOf } from '../lib/attention.ts'
-import type { Model } from '../lib/roadmap.ts'
+import { KINDS, KIND_LABEL, type Model } from '../lib/roadmap.ts'
 import { TicketButton } from './details.tsx'
-import { Empty, Panel, cn } from './ui.tsx'
+import { Empty, Heading, Mark, Pop, Panel } from './ui.tsx'
 
 const attentionNote = (label: string) => (label === 'Needs you' ? '' : label)
 
@@ -19,35 +18,31 @@ function Entries({ m, entries, label, detailed }: { m: Model; entries: Entry[]; 
 }
 
 export function StatusStrip({ m, view }: { m: Model; view: ActiveView }) {
-  const [open, setOpen] = useState<Bucket | null>(null)
-  const item = 'inline-flex min-h-8 items-center gap-1.5 pointer-coarse:min-h-11'
+  const shown = KINDS.filter((kind) => view.counts[kind].length > 0)
+  if (!shown.length) return <p className="text-[13px] text-muted-foreground">No open tickets</p>
   return (
-    <div className="grid gap-3">
-      <ul aria-label="Counts" className="flex flex-wrap items-center gap-x-5 text-[13px] leading-5 text-muted-foreground tabular-nums">
-        {BUCKETS.map((bucket) => (
-          <li key={bucket}>
-            <button type="button" aria-expanded={open === bucket} aria-controls="status-list" onClick={() => setOpen(open === bucket ? null : bucket)}
-              className={cn(item, 'border-y-2 border-transparent transition-colors hover:text-foreground', open === bucket && 'border-b-foreground text-foreground')}>
-              <b className="font-semibold text-foreground">{view.counts[bucket].length}</b>{bucket.toLowerCase()}
+    <ul aria-label="Counts" className="flex flex-wrap items-center gap-x-4 text-[13px] leading-5 text-muted-foreground tabular-nums">
+      {KINDS.map((kind) => view.counts[kind].length > 0 && (
+        <li key={kind}>
+          <Pop label={KIND_LABEL[kind]} trigger={
+            <button type="button" className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 transition-colors hover:bg-accent/50 hover:text-foreground data-[state=open]:bg-accent pointer-coarse:min-h-11">
+              <Mark kind={kind} className="size-3.5" /><b className="font-semibold text-foreground">{view.counts[kind].length}</b>{KIND_LABEL[kind].toLowerCase()}
             </button>
-          </li>
-        ))}
-      </ul>
-      {open && (
-        <section id="status-list" aria-label={open} className="rounded-xl border bg-card p-4">
-          <h2 className="mb-2 text-sm font-semibold">{open} · {view.counts[open].length}</h2>
-          <Entries m={m} entries={view.counts[open]} label={open} />
-        </section>
-      )}
-    </div>
+          }>
+            <Heading sub>{KIND_LABEL[kind]} · {view.counts[kind].length}</Heading>
+            <Entries m={m} entries={view.counts[kind]} label={KIND_LABEL[kind]} />
+          </Pop>
+        </li>
+      ))}
+    </ul>
   )
 }
 
 export function NeedsYou({ m, view }: { m: Model; view: ActiveView }) {
   if (!view.needsYou.length) return null
   return (
-    <Panel sub id="h-you" title="Operator decisions">
-      <Entries m={m} entries={view.needsYou} label="Operator decisions" detailed />
+    <Panel sub id="h-you" title="Needs you">
+      <Entries m={m} entries={view.needsYou} label="Needs you" detailed />
     </Panel>
   )
 }

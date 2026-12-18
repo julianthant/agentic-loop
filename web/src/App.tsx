@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CustodyPanel } from './components/custody.tsx'
+import { CustodyChip, CustodyPanel } from './components/custody.tsx'
 import { SystemHealthButton } from './components/system-health.tsx'
 import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
@@ -14,17 +14,17 @@ import { openingProject } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { clock, custodyLines, staleSources, withSignals } from './lib/panels.ts'
+import { clock, custodyLines, custodyView, staleSources, withSignals } from './lib/panels.ts'
 import { updateNotice } from './lib/updates.ts'
 import { CiPanel, LoopButton, UpdateStatus } from './panels.tsx'
 import { WorkerSettings } from './worker-settings.tsx'
-import { ExecutionControls } from './components/execution.tsx'
+import { ExecutionBar, ExecutionControls } from './components/execution.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
 const JUMPS = [
   { href: '#h-active', label: 'Active' },
-  { href: '#h-road', label: 'Roadmap' },
+  { href: '#h-road', label: 'Waves' },
   { href: '#h-ms', label: 'Milestones' },
   { href: '#h-outcomes', label: 'Outcomes' },
 ]
@@ -54,14 +54,15 @@ export default function App() {
 
   const view = useMemo(() => (m && repo ? activeView([...m.by.values()], repo) : null), [m, repo])
   const lines = repo ? custodyLines(store.custody[repo], rows ?? [], now) : []
-  const custodyShown = lines.length > 0 || !!errors.custody
+  const custodyIdle = custodyView(lines).idle
+  const custodyShown = !custodyIdle || !!errors.custody
   const needsShown = !!m && !!view?.needsYou.length
   return (
     <StaleSince value={staleSince}>
     <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-6 pb-12 sm:px-6">
       <header className="grid gap-2">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <h1 className="text-lg font-semibold tracking-[-0.01em]">Roadmap</h1>
+          <h1 className="text-xl font-semibold tracking-[-0.01em]">Roadmap</h1>
           <nav aria-label="Projects" className="flex flex-wrap gap-1">
             {projects.map((name) => (
               <button key={name} type="button" aria-pressed={name === repo} aria-label={name} onClick={() => pick(name)}
@@ -80,21 +81,24 @@ export default function App() {
         </div>
         {m && view && <StatusStrip key={repo} m={m} view={view} />}
       </header>
-      {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
+      {error && <p role="alert" className="rounded-xl border border-blk/50 bg-blk-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
-          <nav aria-label="Sections" className="sticky top-0 z-20 -mx-4 flex flex-wrap gap-x-1 border-b bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
+          <ExecutionControls key={repo} repo={repo} live={store.issues[repo]}>
+          <nav aria-label="Sections" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-start gap-x-1 gap-y-1 border-b bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
             {JUMPS.map((jump) => (
               <a key={jump.href} href={jump.href} className="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground">{jump.label}</a>
             ))}
+            <ExecutionBar />
           </nav>
-          <ExecutionControls key={repo} repo={repo}><div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
-            <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
+          <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
+            <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order"
+              right={custodyShown ? undefined : <CustodyChip lines={lines} />}>
               {(custodyShown || needsShown) && (
-                <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
+                <div className={cn('grid grid-cols-[minmax(0,1fr)] items-start gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
                   {custodyShown && <CustodyPanel m={m} repo={repo} lines={lines} error={errors.custody} />}
                   {needsShown && <NeedsYou m={m!} view={view!} />}
                 </div>
@@ -103,14 +107,15 @@ export default function App() {
             </Region>
             {m && view && (
               <>
-                <Region id="h-road" title="Roadmap" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
+                <Region id="h-road" title="Waves" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
                   <div className={card}><RoadmapGrid m={m} /></div>
                 </Region>
                 <Region id="h-ms" title="Milestones" meta="Closed of total tickets and open work by state"><Milestones m={m} /></Region>
               </>
             )}
             <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
-          </div></ExecutionControls>
+          </div>
+          </ExecutionControls>
         </>
       )}
       <Toast toast={toast} onDismiss={dismissToast} />

@@ -1,5 +1,6 @@
 from fleet.github.landing import LandingPulls
 from fleet.github.branches import worker_branch_problem
+from fleet.post_signature import FLEET
 from fleet.loop.escalation import trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run._receipt import settle_merged
@@ -34,7 +35,7 @@ def force_land(project, tracking, orcas, issue, reason):
             marker = f"<!-- fleet-force-land {number} {state.head_sha} -->"
             if not any(marker in comment["body"] for comment in trusted(info.comments)):
                 body = f"Fleet force-land PR #{number} at {state.head_sha}: {reason.strip()}\n\n{marker}"
-                pulls.github.comment(repo, issue, body)
+                pulls.github.comment(repo, issue, body, by=FLEET)
             title, body = with_closing(issue, pull["title"], pull["body"], info.plan)
             if (title, body) != (pull["title"], pull["body"]):
                 pulls.rewrite(number, title, body)

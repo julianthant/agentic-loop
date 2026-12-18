@@ -20,10 +20,10 @@ An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a
 comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
 name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
 or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
-Landing-gate proof is not an evidence item; the landing round clears it. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
+Landing-gate proof is not an evidence item; the gate round posts it as a trusted comment whose first line is `Evidence: <gate>` and that names the landing head, by the same rule, and that comment clears every gate except those in `[tickets] person_gates`, which need a `Ruling:`. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating the same completion leaves the round unchanged.
 
-Fresh starts and handoffs require a verified destination HEAD. For a handoff, Fleet first confirms the previous coder stopped on its own host.
+Each coder `fleet track`, and each `fleet lease update --note <text>`, appends one dated line to the `## Journal` section of `progress.md`. A restarted, handed-off, promoted or cold-started coder's brief lists the last 12 journal lines, the branch's commits beyond `origin/<base_branch>` and whether the worktree has uncommitted changes before it points at `progress.md`, so the coder continues from the journal's last line. A coder runs `fleet handoff` without `--file` to hand off from the journal. Fresh starts and handoffs require a verified destination HEAD. For a handoff, Fleet first confirms the previous coder stopped on its own host.
 Fleet saves HEAD before launch and records it with the lease. If verification fails, check the destination checkout and retry.
 Replays reuse the saved commit, and parked coders keep their original base.
 
@@ -158,12 +158,7 @@ hours in amber.
 
 ## Loop-routed review
 
-Green task CI on the handed-off head starts one reviewer in the saved
-worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's
-model unless no other seat is free, which is the same-model fallback. A UI ticket
-skips review: green CI marks it ready to land. The reviewer finishes with
-`fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop
-publishes it and retires the reviewer.
+Green task CI on the handed-off head starts one reviewer in the saved worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's model unless no other seat is free, which is the same-model fallback. A UI ticket gets a reviewer the same way, on the tier's Claude routes; its brief loads the `ui-review` skill and asks it to judge the interface as rendered, through the project's own preview or screenshot instructions and read-only, and the coder's recorded decisions. With `ui_review = false` under `[tickets]` in `fleet.toml`, green CI marks a UI ticket ready to land instead. The reviewer finishes with `fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop publishes it and retires the reviewer.
 
 ### Review attempts
 
@@ -179,7 +174,7 @@ A submission for any other SHA is kept as evidence and never settles that SHA. A
 retry by the same reviewer returns the canonical verdict, including after
 retirement. The loop serializes publication and saves the comment URL. A definite
 refusal permits a retry. If the outcome is unclear, later ticks look for the
-complete verdict in trusted comments. After two minutes without a match, the
+complete verdict in trusted comments, ignoring its [signature](comment-signatures.md). After two minutes without a match, the
 round raises a decision and keeps the verdict and reviewer lease. A matching
 comment clears that publication hold and lets the loop route the verdict. A
 completed legacy verdict already on the issue can settle the same head at CI

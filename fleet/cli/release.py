@@ -10,6 +10,7 @@ from fleet.cli.lease import _issue_number
 from fleet.cli.start import Refused, add_common, find_ticket
 from fleet.cli.track import _text, call
 from fleet.github.client import GitHub
+from fleet.post_signature import FLEET
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.board import status_for
@@ -92,7 +93,8 @@ class Release:
     def run(self):
         if "comment" not in self.operation["done"]:
             if not self._commented():
-                GitHub().comment(self.repo, self.number, f"Fleet release: {self.operation['reason']}\n\n{self.marker}")
+                GitHub().comment(self.repo, self.number, f"Fleet release: {self.operation['reason']}\n\n{self.marker}",
+                                 by=FLEET)
             self._done("comment")
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:

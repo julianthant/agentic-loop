@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fleet import journal
 from fleet.cli.lease import _issue_number, _role
 from fleet.loop.decide import HOLD_STATE
 
@@ -15,7 +16,9 @@ TIMEOUT = 10
 
 
 class TrackingError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def add_parser(verbs):
@@ -55,6 +58,12 @@ def run(args):
               file=sys.stderr)
         return 1
     where = {"repo": args.repo, "number": args.issue}
+    try:
+        if progress := journal.session_progress(args.issue, args.role):
+            journal.append(progress, f"{args.state}: {args.step}")
+    except OSError as error:
+        print(f"fleet track: the journal in progress.md could not be written: {error}", file=sys.stderr)
+        return 1
     try:
         api("leases", {"action": "stage", "role": args.role, "stage": args.state, **owner}, **where)
         session = {"role": args.role, **owner}
@@ -96,6 +105,6 @@ def call(route, request, read, timeout=TIMEOUT):
             message = json.load(error).get("error")
         except (ValueError, AttributeError, OSError):
             message = None
-        raise TrackingError(f"{route}: HTTP {error.code}: {message or error.reason}") from error
+        raise TrackingError(f"{route}: HTTP {error.code}: {message or error.reason}", error.code) from error
     except (URLError, OSError, ValueError) as error:
         raise TrackingError(f"tracking API unavailable: {error}") from error

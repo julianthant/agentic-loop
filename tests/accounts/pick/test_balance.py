@@ -78,3 +78,6 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(reviewer.route, CODEX)
         ui = pick_seat("normal", "UI", "coder", TIERS, accounts, [], now=NOW, limits=limits)
         self.assertEqual(ui.route, CLAUDE)
+        ui_reviewer = pick_seat("normal", "ui", "reviewer", TIERS, accounts, [], now=NOW, limits=limits,
+                                author_models=("example-sol",))
+        self.assertEqual(ui_reviewer.route, CLAUDE)

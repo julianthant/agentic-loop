@@ -27,7 +27,7 @@ function skipReason(row: Row, repo: string) {
   if (status !== 'Todo') return status ? `Card is ${status}, not Todo` : 'No card status, not Todo'
   if (!row.milestone) return 'No milestone'
   const refs = (row.blocked_by ?? []).filter(refOpen)
-  return refs.length ? `Blocked by ${refs.map((ref) => refName(ref, repo)).join(', ')}` : null
+  return refs.length ? `Waits on ${refs.map((ref) => refName(ref, repo)).join(', ')}` : null
 }
 
 export function nextUp(rows: Row[], repo = '') {

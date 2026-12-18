@@ -1,10 +1,9 @@
-"""Read local diagnostics without requesting a tick, polling GitHub or repairing state."""
-
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE
 from fleet.config.machine import load_machine
 from fleet.config.project import ConfigError
+from fleet.loop.run.pull_health import blocked_checkouts
 from fleet.orca.processes import counts
 from fleet.store import StoreError, lease_occupied
 from fleet.store.health import account_state, project_state
@@ -81,6 +80,13 @@ def loop_checks(loop, roadmap_only, now):
                         "Inspect the worker and loop log before retrying the handoff.")
 
 
+def pull_checks(records, repositories):
+    for row in blocked_checkouts(records, repositories):
+        yield check("Checkout pull", f"{row['repository']} {row['branch']} · {row['reason']} · {row['blocked']} checks in a row",
+                    "Check that checkout's tracked edits, base branch and remote access. Fleet never cleans it, and "
+                    "the next successful pull clears this.")
+
+
 def worker_checks(leases, moves, pending, stuck, usage, machine, scheduling, now):
     live = [lease for lease in leases if not lease.exited]
     expired = [lease for lease in live if not lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)]
@@ -138,10 +144,11 @@ def health(tracking, roadmap_only, *, fleet=True):
     try:
         if tracking.accounts is None:
             raise StoreError("No accounts database")
-        loop, usage, stuck, pending = account_state(tracking.accounts.path, now)
+        loop, usage, stuck, pending, pulls = account_state(tracking.accounts.path, now)
         if complete:
             checks.append(check("Databases", f"{len(projects) + 1} passed SQLite quick checks"))
         checks.extend(loop_checks(loop, roadmap_only, now))
+        checks.extend([] if roadmap_only else pull_checks(pulls, tracking.projects))
         scheduling = not roadmap_only and not loop.get("paused") and any(p["mode"] == "running" for p in projects)
         if complete:
             checks.extend(worker_checks(leases, moves, pending, stuck, usage, machine, scheduling, now))

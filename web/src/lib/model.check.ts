@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { custodyLines, HOLD_LIMIT, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { custodyLines, custodyView, HOLD_LIMIT, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 import './worker-settings.check.ts'
@@ -17,6 +17,9 @@ import './explain.check.ts'
 import './updates.check.ts'
 import './layout.check.ts'
 import './action.check.ts'
+import './execution.check.ts'
+import './present.check.ts'
+import './system-health.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({
@@ -104,6 +107,11 @@ assert.equal(lines[1].holder, null)
 assert.equal(custodyLines(held.custody['o/p'], [], 100 + HOLD_LIMIT)[0].holder?.over, false)
 assert.equal(custodyLines(held.custody['o/p'], [], 101 + HOLD_LIMIT)[0].holder?.over, true)
 assert.deepEqual(custodyLines(undefined, [], 0), [])
+assert.deepEqual(custodyView(lines).busy.map((l) => l.resource), ['window'], 'a held or queued resource gets room')
+assert.deepEqual(custodyView(lines).free.map((l) => l.resource), ['copy'], 'a free resource is one name')
+assert.equal(custodyView([lines[1]]).idle, true, 'nothing held or queued is a one-line chip')
+assert.equal(custodyView(custodyLines([{ ...custody.resources[1], queue: [{ issue: 3, since: 150 }] }], [], 160)).idle, false, 'a queue alone is not idle')
+assert.equal(custodyView([]).idle, true)
 
 const operator = { issue: null, owner: 'operator', reason: 'Measure startup', since: 100 } as const
 const [reserved, queued] = custodyLines([

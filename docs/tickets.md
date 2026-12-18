@@ -24,7 +24,7 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 Each open ticket has one Roadmap status. **Blocked** means an open dependency or a recorded block prevents work. **Held** covers other waits, setup checks and work already underway. **Available** means the ticket has no known hold or blocker. Activation, worker capacity and dispatch checks still apply.
 
-A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
+A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Needs you**.
 
 **Tracking only** lists open features, untyped parents and coordination records. These entries have GitHub issue numbers but no separate worker or PR. Selecting a feature activates its current work tickets.
 
@@ -70,8 +70,8 @@ stand alone above their lists.
 | `Checks:` | The commands or CI that prove the outcome | Task, Bug |
 | `Skills:` | Skill names, or `none` | Task, Bug |
 | `Tier:` | A configured tier. `top` only advises, so no coder starts on it | Task, Bug |
-| `Kind:` | `backend` or `ui`. `ui` needs a tier with a Claude route | Task, Bug |
-| `Gate:` | The proof a round must clear, or `none` | Task, Bug |
+| `Kind:` | `backend` or `ui`. `ui` needs a tier with a Claude route, and its reviewer loads `ui-review` ([review](rounds.md#loop-routed-review)) | Task, Bug |
+| `Gate:` | The proof a round must clear, or `none`. A posted `Evidence: <gate>` comment on the landing head clears it unless `fleet.toml` lists it in `[tickets] person_gates` (default `operator preview`, `live dry run`), which needs a `Ruling:` | Task, Bug |
 | `Acceptance:` | One or more completion criteria. Name the seam for work | Feature, Task, Bug |
 | `Parent:` | An open Feature (`owner/name#n` or `#n`) or `none` with standalone approval | Manual Task, Bug. Optional on Feature |
 | `Blocked by:` | Comma-separated open issues (`owner/name#n` or `#n`) or `none` | Manual Task, Bug. Optional on Feature |

@@ -42,7 +42,7 @@ class RecoveryErrorTest(LandingCase):
         orca = self.orcas["mac"]
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
-        orca.terminal_replies.append((0, "progress"))
+        orca.terminal_replies.append((0, '{"progress": "progress", "log": [0, ""], "status": [0, ""]}'))
 
         def plant(request, operation):
             orca.environment = "paired"

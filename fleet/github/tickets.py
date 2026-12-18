@@ -3,6 +3,7 @@ import re
 from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
 from fleet.github.labels import add_labels, ensure_label
+from fleet.post_signature import unsigned
 
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
@@ -256,11 +257,10 @@ def issue_receipt(github, repo, number, marker=None):
     owner, name = repo.split("/")
     before = None
     while True:
-        variables = {"owner": owner, "name": name, "number": number, "before": before}
-        issue = github.graphql(RECEIPT, variables)["repository"]["issue"]
+        issue = github.graphql(RECEIPT, {"owner": owner, "name": name, "number": number, "before": before})["repository"]["issue"]
         comments = issue["comments"]
         posted = marker is not None and any(
-            node["viewerDidAuthor"] and (node["body"] or "").rstrip().endswith(marker) for node in comments["nodes"])
+            node["viewerDidAuthor"] and unsigned(node["body"]).rstrip().endswith(marker) for node in comments["nodes"])
         if marker is None or posted or not comments["pageInfo"]["hasPreviousPage"]:
             return {"open": issue["state"] == "OPEN", "posted": posted,
                     "body": issue["body"] or "", "authored": issue["viewerDidAuthor"],

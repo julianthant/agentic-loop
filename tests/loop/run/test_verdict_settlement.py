@@ -5,8 +5,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from fleet.cli import main
-from fleet.cli import verdict as verdict_cli
+from fleet.cli import main, verdict as verdict_cli
 from fleet.cli.track import TrackingError
 from fleet.github.client import GitHub, GitHubError
 from fleet.store import LeaseSession, open_project
@@ -20,6 +19,7 @@ URL = "https://github.test/c/1"
 POSTED = SimpleNamespace(returncode=0, stdout=json.dumps({"html_url": URL}).encode(), stderr=b"")
 GITHUB_COMMENT = GitHub.comment
 READY = f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\nReady."
+FIX_BODY, REVIEWER = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}", "Posted by Codex (reviewer)"
 
 
 def trusted(body, url="https://github.test/c/legacy"):
@@ -35,8 +35,8 @@ class VerdictCase(ReviewCase):
         self.github = MagicMock()
         self.github.return_value.comment.side_effect = self.post
 
-    def post(self, repo, number, body):
-        self.thread.append(trusted(body, URL))
+    def post(self, repo, number, body, *, by):
+        self.thread.append(trusted(f"{body}\n\n{by}", URL))
         return URL
 
     def cli(self, verdict, session, findings=FINDING):
@@ -100,13 +100,13 @@ class VerdictSettlementTest(VerdictCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(self.bodies(), [])
         self.check()
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, FIX_BODY, by=REVIEWER)
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
 
     def test_lost_post_reply_waits_for_delayed_comment_visibility_without_reposting(self):
         self.green()
         self.assertTrue(self.verdict("FIX")["accepted"])
-        body = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"
+        body = f"{FIX_BODY}\n\n{REVIEWER}"
         with self.transport(GitHubError("comment reply lost")) as command:
             self.check()
             self.clock.now += 600
@@ -194,7 +194,7 @@ class VerdictSettlementTest(VerdictCase):
         code, output = self.cli("PUSH", session, "1. Edited again.")
         self.assertEqual((code, output.splitlines()[-1]), (0, URL), output)
         self.assertEqual((len(self.bodies()), self.ticket().fix_rounds), (0, 1))
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, FIX_BODY, by=REVIEWER)
 
     def test_a_comment_that_landed_before_its_reply_was_lost_is_reused_by_the_loop(self):
         self.green()
@@ -209,7 +209,7 @@ class VerdictSettlementTest(VerdictCase):
         self.assertEqual((len(self.thread), self.ticket().state), (1, "fix"))
 
     def post_then_fail(self, args, payload):
-        self.post(REPO, 1, json.loads(payload)["body"])
+        self.thread.append(trusted(json.loads(payload)["body"], URL))
         raise GitHubError("comment reply lost")
 
     def test_a_dead_cli_leaves_publication_to_the_loop_after_the_reviewer_stops(self):
@@ -286,7 +286,7 @@ class VerdictSettlementTest(VerdictCase):
             self.assertEqual(code, 0, output)
         self.assertEqual(self.bodies(), [])
         self.ticks()
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, FIX_BODY, by=REVIEWER)
         self.settled(state="coding", fix_rounds=1)
         self.assertIn(FINDING, self.coders()[0]["brief"])
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
@@ -307,7 +307,7 @@ class VerdictSettlementTest(VerdictCase):
         self.assertEqual(code, 0, output)
         self.assertIn("already has the recorded verdict FIX", output)
         self.check()
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, FIX_BODY, by=REVIEWER)
         self.assertEqual((self.bodies(), self.ticket().fix_rounds), ([], 1))
 
     def test_a_late_legacy_verdict_waits_for_the_branch_and_holds_a_moved_head(self):

@@ -4,10 +4,13 @@ import tempfile
 import unittest
 from argparse import ArgumentParser
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from fleet import journal
 from fleet.cli import done
+from fleet.cli.track import TrackingError
 from fleet.github.checkout import git
 from tests.config import write_workflows
 
@@ -43,9 +46,14 @@ def run(path, *args):
     return output
 
 
-def comment(body, association="OWNER", number=1):
-    return {"id": number, "body": body, "author_association": association,
-            "html_url": f"https://github.test/team/app/issues/7#issuecomment-{number}"}
+def comment(body, association="OWNER", number=1, created_at=None, updated_at=None):
+    row = {"id": number, "body": body, "author_association": association,
+           "html_url": f"https://github.test/team/app/issues/7#issuecomment-{number}"}
+    if created_at is not None:
+        row["created_at"] = created_at
+    if updated_at is not None:
+        row["updated_at"] = updated_at
+    return row
 
 
 RULINGS = [comment("Ruling: keep the old flag for one release", number=11),
@@ -186,3 +194,134 @@ class DoneRulingsTest(unittest.TestCase):
                 self.api.reset_mock()
                 self.assertEqual(self.hand_back(sha, mapped + f"- Ruling 2: {target}\n"), (0, ""))
                 self.api.assert_called_once()
+
+    def run_done_args(self, *cli_args):
+        parser = ArgumentParser()
+        done.add_parser(parser.add_subparsers())
+        args = parser.parse_args(["done", *cli_args])
+        errors = io.StringIO()
+        with redirect_stderr(errors), redirect_stdout(io.StringIO()):
+            code = args.run_done(args)
+        return code, errors.getvalue()
+
+    def test_successful_pushed_handback_records_journal_marker_and_is_repeatable(self):
+        sha = self.commit({"src/a.py": "b"}, "work")
+        self.issue = {
+            "body": BODY,
+            "comments": [comment("Ruling: keep the old flag", number=11, created_at="2020-01-01T10:00:00Z")],
+        }
+        mapping = "".join(f"- Acceptance {n}: {sha}\n" for n in (1, 2, 3)) + f"- Ruling 1: {sha}\n"
+        self.assertEqual(self.hand_back(sha, mapping), (0, ""))
+        text = (self.ticket / "progress.md").read_text(encoding="utf-8")
+        first = journal.last_handback(text)
+        self.assertIsNotNone(first)
+        self.assertEqual(first[1], sha)
+        self.assertEqual(self.run_done_args("--pushed", sha), (0, ""))
+        self.assertEqual((self.ticket / "progress.md").read_text(encoding="utf-8"), text)
+        self.assertEqual(len(journal.handbacks(text)), 1)
+
+    def test_failed_blocked_and_metadata_done_do_not_advance_the_handback_marker(self):
+        sha = self.commit({"src/a.py": "b"}, "work")
+        self.issue = {
+            "body": BODY,
+            "comments": [comment("Ruling: must stay required", number=11, created_at="2020-01-01T10:00:00Z")],
+        }
+        mapping = "".join(f"- Acceptance {n}: {sha}\n" for n in (1, 2, 3)) + f"- Ruling 1: {sha}\n"
+        (self.ticket / "progress.md").write_text(f"Pushed {sha}.\n## Ruling map\n{mapping}\n", encoding="utf-8")
+        (self.ticket / "pr-body.md").write_text("Title: Fix: body\n\nSummary.\n", encoding="utf-8")
+
+        self.assertEqual(self.run_done_args("--blocked", "Waiting on: issue:9"), (0, ""))
+        self.assertIsNone(journal.last_handback((self.ticket / "progress.md").read_text(encoding="utf-8")))
+
+        self.assertEqual(self.run_done_args("--prepare-metadata"), (0, ""))
+        self.assertIsNone(journal.last_handback((self.ticket / "progress.md").read_text(encoding="utf-8")))
+
+        self.api.side_effect = TrackingError("temporary failure")
+        code, errors = self.run_done_args("--pushed", sha)
+        self.assertEqual(code, 1)
+        self.assertIn("temporary failure", errors)
+        self.assertIsNone(journal.last_handback((self.ticket / "progress.md").read_text(encoding="utf-8")))
+
+        self.api.side_effect = None
+        (self.ticket / "progress.md").write_text(
+            f"Pushed {sha}.\n## Ruling map\n" + "".join(f"- Acceptance {n}: {sha}\n" for n in (1, 2, 3)),
+            encoding="utf-8",
+        )
+        code, errors = self.run_done_args("--pushed", sha)
+        self.assertEqual(code, 1)
+        self.assertIn("Ruling 1 (", errors)
+        self.assertIsNone(journal.last_handback((self.ticket / "progress.md").read_text(encoding="utf-8")))
+
+    def test_after_handback_only_new_or_updated_rulings_and_all_acceptance_items_are_required(self):
+        first_sha = self.commit({"src/a.py": "b"}, "first")
+        second_sha = self.commit({"src/b.py": "c"}, "second")
+        handback_at = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+        self.issue = {
+            "body": BODY,
+            "comments": [
+                comment("Ruling: predates handback", number=11, created_at="2026-12-18T11:59:59Z"),
+                comment("Ruling: edited after handback", number=12, created_at="2026-12-18T11:00:00Z",
+                        updated_at="2026-12-18T12:00:00Z"),
+                comment("Ruling: posted after handback", number=13, created_at="2026-12-18T12:00:01Z"),
+            ],
+        }
+        base_acceptance = "".join(f"- Acceptance {n}: {first_sha}\n" for n in (1, 2, 3))
+        progress = self.ticket / "progress.md"
+        progress.write_text(f"Pushed {second_sha}.\n## Ruling map\n{base_acceptance}\n", encoding="utf-8")
+        journal.record_handback(progress, first_sha, now=handback_at)
+
+        code, errors = self.run_done_args("--pushed", second_sha)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Ruling 1 (", errors)
+        self.assertIn("Ruling 2 (https://github.test/team/app/issues/7#issuecomment-12: edited after handback)", errors)
+        self.assertIn("Ruling 3 (https://github.test/team/app/issues/7#issuecomment-13: posted after handback)", errors)
+        self.api.assert_not_called()
+
+        # Existing prior commit and evidence link remain valid targets for post-handback rulings,
+        # and a failed API call preserves the prior handback marker without advancing it.
+        progress.write_text(
+            f"Pushed {second_sha}.\n## Ruling map\n{base_acceptance}"
+            f"- Ruling 2: {first_sha}\n"
+            f"- Ruling 3: https://github.test/team/app/issues/7#issuecomment-99\n",
+            encoding="utf-8",
+        )
+        journal.record_handback(progress, first_sha, now=handback_at)
+        self.api.side_effect = TrackingError("transient write failure")
+        code, errors = self.run_done_args("--pushed", second_sha)
+        self.assertEqual(code, 1)
+        self.assertIn("transient write failure", errors)
+        self.assertEqual(journal.last_handback(progress.read_text(encoding="utf-8")),
+                         (handback_at.timestamp(), first_sha))
+        self.api.side_effect = None
+        self.api.reset_mock()
+        self.assertEqual(self.run_done_args("--pushed", second_sha), (0, ""))
+        self.api.assert_called_once()
+        self.assertEqual(journal.last_handback(progress.read_text(encoding="utf-8"))[1], second_sha)
+
+        # Existing acceptance coverage is still enforced after a handback marker exists.
+        self.api.reset_mock()
+        progress.write_text(
+            f"Pushed {second_sha}.\n## Ruling map\n- Acceptance 1: {first_sha}\n- Acceptance 3: {first_sha}\n"
+            f"- Ruling 2: {first_sha}\n- Ruling 3: {second_sha}\n",
+            encoding="utf-8",
+        )
+        journal.record_handback(progress, first_sha, now=handback_at)
+        code, errors = self.run_done_args("--pushed", second_sha)
+        self.assertEqual(code, 1)
+        self.assertIn("Acceptance 2 (", errors)
+        self.api.assert_not_called()
+
+    def test_a_ruling_without_a_timestamp_still_requires_a_map_after_handback(self):
+        first_sha = self.commit({"src/a.py": "b"}, "first")
+        second_sha = self.commit({"src/b.py": "c"}, "second")
+        self.issue = {"body": BODY, "comments": [comment("Ruling: no timestamp", number=11)]}
+        progress = self.ticket / "progress.md"
+        progress.write_text(
+            f"Pushed {second_sha}.\n## Ruling map\n" + "".join(f"- Acceptance {n}: {first_sha}\n" for n in (1, 2, 3)),
+            encoding="utf-8",
+        )
+        journal.record_handback(progress, first_sha, now=datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc))
+        code, errors = self.run_done_args("--pushed", second_sha)
+        self.assertEqual(code, 1)
+        self.assertIn("Ruling 1 (", errors)
+        self.api.assert_not_called()

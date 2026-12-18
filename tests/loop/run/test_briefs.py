@@ -54,9 +54,16 @@ class BriefTest(TestCase):
         self.assertLess(brief.index("Ruling: the blocker should merge soon."),
                         brief.index(RESUME))
         self.assertLess(brief.index(RESUME),
+                        brief.index("Standing rulings ("))
+        self.assertLess(brief.index("Standing rulings ("),
                         brief.index("Keep waiting for the blocker to merge."))
+        override = brief[brief.index("A newer ruling overrides progress.md."):brief.index("Standing rulings (")]
         for excluded in ("is still open", "timestamp matches", "abandon the ticket", "I think"):
+            self.assertNotIn(excluded, override)
+        for excluded in ("abandon the ticket", "I think"):
             self.assertNotIn(excluded, brief)
+        for retained in ("is still open", "timestamp matches"):
+            self.assertIn(retained, brief)
 
     def test_a_paired_worker_uses_the_progress_timestamp_from_its_host(self):
         orca = FakeOrca()
@@ -70,6 +77,8 @@ class BriefTest(TestCase):
         brief = worker_brief(project, info, restarted=True, remote_worktree=remote_worktree, orca=orca)
 
         self.assertNotIn(RESUME, brief)
+        self.assertNotIn("A newer ruling overrides progress.md.", brief)
+        self.assertIn("- Ruling 1 [map required]: the blocker merged. Resume now.", brief)
         command, _ = [fields["argv"] for name, fields in orca.calls if name == "terminal_output"]
         self.assertEqual(command[-1], f"{remote_worktree}/roadmap/tickets/1/progress.md")
 

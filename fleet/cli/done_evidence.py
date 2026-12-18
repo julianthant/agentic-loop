@@ -1,7 +1,8 @@
 import re
-from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
+from fleet.journal import (HOST as HOST, LINK, MAP_ENTRY as MAP_ENTRY, MAP_HEADING as MAP_HEADING,
+                           last_handback, ruling_map, ruling_since, ruling_text, summary, trusted_rulings, usable_link)
 from fleet.loop.escalation import timestamp, trusted
 from fleet.loop.proof import COMMIT, posted
 from fleet.loop.run.followups import changed_at
@@ -113,58 +114,33 @@ def tree_of(worktree, commit):
     return None if code else output
 
 
-MAP_HEADING = re.compile(r"#+\s*ruling map\s*", re.IGNORECASE)
-MAP_ENTRY = re.compile(r"\s*[-*]?\s*(Acceptance|Ruling)\s+(\d+)\s*:(.*)", re.IGNORECASE)
-LINK = re.compile(r"https?://\S+")
-HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
-
-
 def rulings(issue):
-    return [row for row in trusted(issue.get("comments") or []) if row["body"].lstrip().startswith("Ruling:")]
-
-
-def ruling_map(progress):
-    entries, inside = {}, False
-    for line in progress.splitlines():
-        if line.startswith("#"):
-            inside = bool(MAP_HEADING.fullmatch(line.strip()))
-        elif inside and (match := MAP_ENTRY.fullmatch(line)):
-            entries[(match[1].capitalize(), int(match[2]))] = match[3]
-    return entries
+    return trusted_rulings(issue.get("comments") or [])
 
 
 def mapping_problem(worktree, issue, sha, progress):
     members = issue.get("ticket_members", [issue])
     acceptance = (text for member in members for text in acceptance_items(member.get("body")))
     items = [("Acceptance", number, text) for number, text in enumerate(acceptance, 1)]
+    handback = last_handback(progress)
+    since = handback[0] if handback is not None else None
     for number, row in enumerate((row for member in members for row in rulings(member)), 1):
-        text = row["body"].lstrip().removeprefix("Ruling:").strip().partition("\n")[0]
+        if not ruling_since(row, since):
+            continue
+        text = ruling_text(row)
         items.append(("Ruling", number, f"{row['html_url']}: {text}" if row.get("html_url") else text))
     entries = ruling_map(progress)
     missing = [f"{kind} {number} ({summary(text)})" for kind, number, text in items
                if not mapped(worktree, entries.get((kind, number), ""), sha)]
     if missing:
-        return ("progress.md must map each trusted Ruling: comment and acceptance item to a commit on the branch "
-                "or an evidence link, one '- Acceptance <n>: <sha or link>' or '- Ruling <n>: <sha or link>' line "
-                f"each under a '## Ruling map' heading; unmapped: {'; '.join(missing)}")
+        scope = "since the last successful handback " if since is not None else ""
+        return (f"progress.md must map each acceptance item and each trusted Ruling: comment {scope}to a commit "
+                "on the branch or an evidence link, one '- Acceptance <n>: <sha or link>' or "
+                f"'- Ruling <n>: <sha or link>' line each under a '## Ruling map' heading; unmapped: {'; '.join(missing)}")
     return None
-
-
-def summary(text, limit=160):
-    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 def mapped(worktree, target, sha):
     if any(usable_link(link) for link in LINK.findall(target)):
         return True
     return any(in_history(worktree, token, sha) for token in COMMIT.findall(target))
-
-
-def usable_link(link):
-    try:
-        parsed = urlsplit(link)
-        host = parsed.hostname
-        _ = parsed.port
-    except ValueError:
-        return False
-    return bool(host and HOST.fullmatch(host))

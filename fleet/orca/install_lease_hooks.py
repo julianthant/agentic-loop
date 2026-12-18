@@ -60,7 +60,7 @@ def install_worker_hooks(fleet, *, remove=False, root=Path("/"), platform=sys.pl
     if platform != "darwin" and not platform.startswith("linux"):
         raise ValueError("Fleet managed worker hooks require macOS or Linux (including WSL)")
     claude = "Library/Application Support/ClaudeCode" if platform == "darwin" else "etc/claude-code"
-    command = None if remove else shlex.join([str(fleet), "lease", "hook"])
+    command = None if remove else '[ -z "$ORCA_TERMINAL_HANDLE" ] || ' + shlex.join([str(fleet), "lease", "hook"])
     paths = {root / "etc/codex/requirements.toml": codex_policy,
              root / claude / "managed-settings.d" / "90-fleet-lease.json": claude_policy}
     updates = []

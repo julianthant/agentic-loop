@@ -234,6 +234,10 @@ class TicketInfo:
     pulls: tuple = ()
     plan: dict | None = None
     selection_key: str | None = None
+    resume_head: str | None = None
+
+    def checkout_base(self, default):
+        return f"origin/{self.branch}" if self.resume_head else default
 
 
 def _line(body, name):
@@ -294,7 +298,8 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     selection_key = digest(identity(proposal)) if not plan and proposal.get("selected") else None
     info = TicketInfo(number, row.get("title") or "", kind, branch,
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
-                      issue_comments(row), row.get("body") or "", linked_pulls(row), plan, selection_key)
+                      issue_comments(row), row.get("body") or "", linked_pulls(row), plan, selection_key,
+                      proposal.get("resume_head") if selection_key else None)
     return ticket, info
 
 
@@ -303,7 +308,8 @@ def issue_comments(row):
     return tuple(comments) if isinstance(comments, list) else ()
 
 
-def verify_selection(tracking, repo, row, key):
+def verify_selection(tracking, project, row, info):
+    repo = project.repository
     rows = [row]
     parent = row.get("parent")
     if parent and local(repo, parent):
@@ -312,8 +318,14 @@ def verify_selection(tracking, repo, row, key):
     if len(tickets) != 1 or tickets[0]["status"] != "ready" or (row.get("type") or {}).get("name") not in TICKET_TYPES:
         raise TrackingError("The selected ticket is no longer ready")
     current = identity(tickets[0]) | {"branch": _branch(row.get("body"))}
-    if digest(current) != key:
+    if digest(current) != info.selection_key or tickets[0].get("resume_head") != info.resume_head:
         raise TrackingError("The selected ticket changed before dispatch")
+    if info.resume_head:
+        pull = row["pull_request"]
+        if (pull["base"]["ref"] != project.base_branch or pull["head"]["ref"] != info.branch
+                or tracking.heads(repo).get(info.branch) != info.resume_head
+                or not any(ref["state"] == "OPEN" and ref["number"] == pull["number"] for ref in info.pulls)):
+            raise TrackingError("The draft pull request no longer matches the selected ticket")
 
 
 def fresh_coder_info(tracking, project, info, *, starting=False):
@@ -325,7 +337,7 @@ def fresh_coder_info(tracking, project, info, *, starting=False):
         if row.get("assignment") or managed(row):
             raise TrackingError("Refresh the ticket plan before starting this issue")
         if info.selection_key:
-            verify_selection(tracking, project.repository, row, info.selection_key)
+            verify_selection(tracking, project, row, info)
     if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
         raise TrackingError("ticket is held")
     if starting:

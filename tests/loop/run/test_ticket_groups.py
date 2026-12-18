@@ -13,7 +13,8 @@ from fleet.loop.run.briefs import progress_path, reviewer_brief, ticket_lines
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info, read_ticket
 from fleet.loop.run.ticket_groups import attach_plans, check_members, verify_group
 from fleet.store import LeaseExists, StoreError, execution, open_project, ticket_groups
-from tests.test_ticket_plan import feature, issue, link
+from fleet.ticket_plan import identity
+from tests.test_ticket_plan import draft, feature, issue, link
 
 from .support import LoopCase, REPO
 
@@ -121,6 +122,45 @@ class TicketDispatchTest(LoopCase):
         for change in ({"parent": link(10)}, {"labels": [{"name": "later"}]}, {"blocked_by": [link(8)]}):
             with self.subTest(change=change), self.assertRaises(TrackingError):
                 verify_group(self.tracking, REPO, row | change, plan, starting=True)
+
+    def selected_draft(self):
+        pull = draft(REPO)
+        row = issue(24, "[Auth] Edit session", parent=None, type={"name": "Task"}, body="Branch: task/auth/token",
+                    pull_requests=[link(56, repository=REPO)], pull_request=pull)
+        attach_plans(REPO, {24: row})
+        with open_project(self.project.database) as store:
+            signature = digest(identity(row["fleet_ticket"]))
+            self.assertTrue(execution.update(store, 0, "running", [(24, signature, True, 0)]))
+            apply_selection([row], execution.snapshot(store))
+        self.assertEqual(row["fleet_ticket"]["rank"], 1)
+        self.tracking.branch_heads[pull["head"]["ref"]] = pull["head"]["sha"]
+        self.tracking.rows = [row]
+        return row
+
+    def test_selected_draft_starts_once_on_the_existing_branch(self):
+        self.selected_draft()
+        self.check()
+        self.check()
+        self.assertEqual([lease.issue for lease in self.leases()], [24])
+        bases = [args["base"] for name, args in self.orcas["mac"].calls if name == "ensure_worktree"]
+        self.assertEqual(bases, ["origin/task/auth/token"])
+
+    def test_selected_draft_rechecks_the_pull_and_checkout_before_launch(self):
+        row = self.selected_draft()
+        pull = row["pull_request"]
+        info = read_ticket(row)[1]
+        for change in ({"draft": False}, {"base": pull["base"] | {"ref": "other"}},
+                       {"head": pull["head"] | {"sha": "2" * 40}}):
+            self.tracking.rows = [row | {"pull_request": pull | change}]
+            with self.subTest(change=change), self.assertRaises(TrackingError):
+                fresh_coder_info(self.tracking, self.project, info, starting=True)
+        self.tracking.rows = [row]
+        with patch.dict(self.tracking.branch_heads, {info.branch: "2" * 40}), self.assertRaises(TrackingError):
+            fresh_coder_info(self.tracking, self.project, info, starting=True)
+        with patch("fleet.loop.run.actions.worktree_head", return_value="2" * 40) as read:
+            self.check()
+        read.assert_called_once()
+        self.assertEqual((self.leases(), self.orcas["mac"].workers), ([], []))
 
     def test_legacy_standalone_keeps_the_declared_branch_and_activation_gate(self):
         row = issue(24, "[Auth] Edit session", parent=None, type={"name": "Task"}, body="Branch: task/session/edit")

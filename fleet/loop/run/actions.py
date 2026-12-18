@@ -258,19 +258,18 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  answers=(), fenced=None, round_state=None, frozen_dispatch=None, resumed=False,
                  before_reserve=None, publish_restart=None, tracking=None):
     from fleet.loop.run import dispatch, worktree_drift
-    ensure = partial(worktree_drift.held_worktree, orca, accounts, project.repository, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
+    ensure = partial(worktree_drift.held_worktree, orca, accounts, project.repository, issue=info.issue,
+                     repo=project.hosts[seat.host], branch=info.branch, base=info.checkout_base(project.base_branch))
     workspace = dispatch.NewWorktree(ensure, project.database, info.issue, seat.host, plan=info.plan) if action.kind == "start" else None
     path = worktree_drift.checked_round(orca, accounts, project.repository, info, round_state) if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart",
-                       answers=answers, orca=orca if remote else None)
+    def describe(worktree):
+        return worker_brief(project, info, restarted=resumed or action.kind == "restart" or bool(info.resume_head),
+                            answers=answers, orca=orca if remote else None, remote_worktree=worktree)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
-    elif remote and workspace:
-        def brief(worktree):
-            return describe(remote_worktree=worktree)
     else:
-        brief = describe(remote_worktree=path if remote else None)
+        brief = describe if remote and workspace else describe(path if remote else None)
 
     def prepare():
         if action.kind == "restart":
@@ -278,7 +277,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         try:
             if action.kind == "restart" and orca.worktree_branch(path) != info.branch:
                 raise OrcaError(f"cannot verify destination HEAD on {info.branch} after stopping the coder")
-            return worktree_head(orca, workspace.path if workspace else path)
+            head = worktree_head(orca, workspace.path if workspace else path)
+            return head if not workspace or not info.resume_head or head == info.resume_head else None
         except (OSError, OrcaError, GitTimeout) as error:
             if action.kind == "restart" and isinstance(error, OrcaError):
                 error.refused = True

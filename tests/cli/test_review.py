@@ -364,17 +364,28 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (0, []))
         self.assertIn("already has a verdict", output)
 
-    def test_a_ui_ticket_has_no_reviewer(self):
+    def test_a_ui_ticket_starts_a_ui_reviewer(self):
         self.tracking.body = "Kind: UI\nTier: normal"
         code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (0, []))
-        self.assertIn("no reviewer", output)
+        self.assertEqual(code, 0, output)
+        [start] = self.orca.starts
+        self.assertEqual(start["agent"], "claude")
+        self.assertIn("ui-review skill", start["brief"])
+        self.assertIn("as rendered", start["brief"])
 
-    def test_a_legacy_ui_tier_line_has_no_reviewer(self):
-        self.tracking.body = "Tier: UI, simple"
+    def test_a_ui_ticket_has_no_reviewer_when_the_project_turns_ui_review_off(self):
+        self.tracking.project["ui_review"] = False
+        for body in ("Kind: UI\nTier: normal", "Tier: UI, simple"):
+            with self.subTest(body=body):
+                self.tracking.body = body
+                code, output = self.invoke("review", SHA)
+                self.assertEqual((code, self.orca.starts), (0, []))
+                self.assertIn("no reviewer", output)
+
+    def test_a_backend_reviewer_brief_does_not_load_ui_review(self):
         code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (0, []))
-        self.assertIn("no reviewer", output)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("ui-review", self.orca.starts[0]["brief"])
 
     def test_three_fixes_without_advice_do_not_interrupt_review(self):
         self.tracking.comments += [verdict("FIX", char * 40) for char in "bcd"]

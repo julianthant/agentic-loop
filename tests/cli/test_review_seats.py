@@ -185,8 +185,9 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(len(self.orca.starts), 1)
         self.assertEqual(self.tracking.lease("reviewer")["session"], reviewer["session"])
 
-    def test_a_green_ui_head_clears_without_authorship_or_a_lease_write(self):
+    def test_a_green_ui_head_clears_without_authorship_or_a_lease_write_when_ui_review_is_off(self):
         self.tracking.body = "Kind: ui\nTier: normal"
+        self.tracking.project["ui_review"] = False
         for legacy in (True, False):
             with self.subTest(legacy=legacy):
                 self.tracking.legacy = legacy

@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import TestCase
 
 from fleet.github.client import GitHub
-from fleet.post_signature import FLEET, lease_signature, posted_by, signed, unsigned
+from fleet.post_signature import FLEET, lease_signature, posted_by, same_post, signed, unsigned
 from tests.github.fake import FakeGh
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,9 +25,11 @@ class PostSignatureTest(TestCase):
     def test_the_signature_is_the_last_line_after_a_blank_line(self):
         self.assertEqual(signed("Escalation 1: stuck\nHead: abc\n", FLEET), "Escalation 1: stuck\nHead: abc\n\nPosted by Fleet")
 
-    def test_signing_twice_keeps_one_signature(self):
-        once = signed("Body", "Posted by Claude (coder)")
-        self.assertEqual(signed(once, "Posted by Claude (coder)"), once)
+    def test_a_body_that_already_ends_like_a_signature_is_still_recognised_on_retry(self):
+        body = "Findings\n\nPosted by Claude (reviewer)"
+        posted = signed(body, "Posted by Claude (reviewer)")
+        self.assertEqual(unsigned(posted), body)
+        self.assertTrue(same_post(posted, body))
 
     def test_unsigned_returns_the_body_that_was_signed(self):
         for body in ("One line", "First\nTier: normal\n\nFindings\nmore", "Ruling: approved abc1234"):

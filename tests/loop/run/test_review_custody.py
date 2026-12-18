@@ -70,8 +70,8 @@ class ReviewCustodyTest(ReviewCase):
             "refusal": patch.object(orca, "start_worker", side_effect=lost),
             "dispatch": patch("fleet.loop.run.reviews.bind_review", side_effect=Crash(step)),
         }[step]
-        with interruption, (nullcontext() if proven else
-                            patch("fleet.loop.run.review_custody.stop_confirmed", return_value=True)):
+        stop = nullcontext() if proven else patch("fleet.loop.run.review_custody.stop_confirmed", return_value=True)
+        with interruption, stop, patch("fleet.loop.run.actions.time", self.clock):
             self.check()
         with open_project(self.project.database) as store:
             attempt = store.review_attempt(1)
@@ -99,8 +99,7 @@ class ReviewCustodyTest(ReviewCase):
                 for proven in (True, False):
                     with self.subTest(step=step, leased=leased, proven=proven):
                         self.setUp()
-                        with patch("fleet.loop.run.actions.time", self.clock):
-                            old, request = self.interrupt_start(step, proven=proven)
+                        old, request = self.interrupt_start(step, proven=proven)
                         if not leased:
                             with open_project(self.project.database) as store:
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))

@@ -6,7 +6,7 @@ from pathlib import Path
 from fleet.loop.escalation import timestamp, trusted
 from fleet.loop.run.followups import follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
-from fleet.loop.run.resume import resume_lines
+from fleet.loop.run.resume import UNREADABLE, read_state, resume_lines
 from fleet.orca import OrcaError
 
 
@@ -77,7 +77,7 @@ def metadata_steps(project, info, body):
 
 
 def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None, orca=None,
-                 worktree=None):
+                 worktree=None, state=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
@@ -99,13 +99,14 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         *ticket_lines(info.plan),
         *session_lines(),
         *ruling_lines(progress, info.comments, orca=orca),
-        *(resume_lines(progress, worktree or remote_worktree, project.base_branch, orca=orca) if restarted else ()),
+        *(resume_lines(progress, worktree or remote_worktree, project.base_branch, orca=orca, state=state)
+          if restarted else ()),
         f"Keep your progress in {progress}.",
     ]
     if restarted:
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
-                     "and continue from the journal's last line.")
+                     "and continue from its next step.")
     lines += limits
     if not read_only:
         lines += handback_lines(project, info, progress, round_head, same_head)
@@ -175,13 +176,22 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     source = "gate" if is_gate_round(state) else "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     if source == "landing" and state.failure and json.loads(state.failure).get("metadata"):
         source = "metadata"
+    progress = progress_path(path if remote else project.root, info.issue)
+    remote_state = None
+    if remote and not resumed:
+        try:
+            remote_state = read_state(progress, path, project.base_branch, orca=orca)
+        except UNREADABLE:
+            remote_state = None
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None, worktree=path,
+                         state=remote_state if remote_state is not None or not remote or resumed else {},
                          round_head=(state.head_sha, source) if state.head_sha else None,
                          orca=orca if remote else None)
     if not state.notes or is_read_only(project, info):
         return brief
-    progress = progress_path(path if remote else project.root, info.issue)
-    if remote:
+    if remote_state is not None:
+        contents = remote_state.get("progress", "")
+    elif remote:
         code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
         if code:
             raise OrcaError("The remote worker's progress.md could not be read")

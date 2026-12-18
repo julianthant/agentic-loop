@@ -25,12 +25,21 @@ print(json.dumps({"progress": text, "log": git("log", "--oneline", "--no-decorat
                   "status": git("status", "--porcelain")}))"""
 
 
-def resume_lines(progress, worktree, base_branch, *, orca=None):
+UNREADABLE = (OrcaError, OSError, GitTimeout, ValueError, TypeError, KeyError)
+
+
+def read_state(progress, worktree, base_branch, *, orca=None):
     base = f"origin/{base_branch}"
-    try:
-        state = _remote(orca, progress, worktree, base) if orca is not None else _local(progress, worktree, base)
-    except (OrcaError, OSError, GitTimeout, ValueError, TypeError, KeyError):
-        state = {"progress": "", "log": [1, ""], "status": [1, ""]}
+    return _remote(orca, progress, worktree, base) if orca is not None else _local(progress, worktree, base)
+
+
+def resume_lines(progress, worktree, base_branch, *, orca=None, state=None):
+    base = f"origin/{base_branch}"
+    if state is None:
+        try:
+            state = read_state(progress, worktree, base_branch, orca=orca)
+        except UNREADABLE:
+            state = {}
     tail = journal.tail(state.get("progress", ""))
     lines = ["Where the last session stopped, from its journal in progress.md:", *tail] if tail else [
         "progress.md has no journal lines yet."]

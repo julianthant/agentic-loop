@@ -165,21 +165,20 @@ class AutoSettleTest(IdleStopCase):
                 self.assertNotIn(UNDELIVERABLE, settled[0])
         before = len(self.sends())
         self.poll(notice("other-dispatch", sender="ctx_other"))
-        self.assertEqual(len(self.sends()), before + 1)
+        self.assertEqual(len(self.sends()), before)
         self.assertTrue(self.stored("other-dispatch"))
         self.assertEqual(self.settled("other-dispatch"), [])
 
-    def test_a_stop_for_a_coding_round_is_forwarded_once(self):
+    def test_a_stop_for_a_coding_round_is_held_as_a_notice(self):
         lease = self.live(32, blocked="Editing the mail filter")
         with open_project(self.project.database) as store:
             self.assertEqual(store.ticket_round(REPO, 32).state, "coding")
             self.assertTrue(any(row.issue == 32 and row.role == "coder" for row in store.list_leases()))
         before = len(self.sends())
         self.poll(notice("coding-stop", lease))
-        self.assertEqual(len(self.sends()), before + 1)
-        self.assertEqual(self.sends()[-1]["body"], "Worker stopped without reporting")
+        self.assertEqual(len(self.sends()), before)
         self.assertTrue(self.stored("coding-stop"))
-        self.assertIsNotNone(self.decision("coding-stop").forward_id)
+        self.assertEqual(self.decision("coding-stop").kind, "idle stop")
         self.assertFalse(any("handed back" in line for line in self.logs))
 
 

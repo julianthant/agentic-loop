@@ -164,3 +164,8 @@ def defer_filing(path, run, reason, day):
         connection.execute(
             "INSERT OR IGNORE INTO full_suite_trips (id, sha, reason, day, active) VALUES (?, ?, ?, ?, ?)",
             (run["id"], run["sha"], reason, day, active))
+
+
+def active_trips(path):
+    with _database(path) as connection:
+        return {row["id"] for row in connection.execute("SELECT id FROM full_suite_trips WHERE active = 1")}

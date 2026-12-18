@@ -7,8 +7,6 @@ from time import time
 from fleet.config.machine import WSL_HOST
 from fleet.execution import apply_selection
 from fleet.github.cards import CARD_FIELDS, CardFieldError
-from fleet.loop.mail import overdue_question
-from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.loop.run._dependency_wait import PROSE_REF, blockers
 from fleet.store import DecisionsStore, StoreError, coder_sessions, execution, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -290,9 +288,6 @@ class Tracking:
             return {"last_checked_at": self.accounts.last_checked_at(), "usage": usage}
         state = (self.accounts.check_state(kind) if self.accounts is not None
                  else {"request_id": 0, "pending": False, "result": None})
-        if kind == "loop":
-            registered = self.accounts is not None and registration(self.accounts).get("terminal")
-            state["orchestrator_status"] = "registered" if registered else NO_ORCHESTRATOR
         return state
 
     def publish_events(self, now=None):
@@ -326,14 +321,7 @@ class Tracking:
     def decision_list(self):
         if self.decisions is None:
             return []
-        now = time()
-        listed = []
-        for decision in self.decisions.list_decisions():
-            item = asdict(decision)
-            if overdue := overdue_question(decision, now):
-                item["subject"] = f"{overdue}. {decision.subject}"
-            listed.append(item)
-        return listed
+        return [asdict(decision) for decision in self.decisions.list_decisions()]
 
     def write_check(self, kind, result=None):
         if self.accounts is None:

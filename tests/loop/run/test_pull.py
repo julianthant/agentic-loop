@@ -339,8 +339,7 @@ class LoopPullTest(LoopCase):
         [decision] = decisions.list_decisions()
         self.assertEqual((decision.kind, decision.sender, decision.body),
                          ("pull", self.project.repository, blocked.state))
-        decisions.mark_forwarded(decision.message_id, "forwarded-pull")
-        self.assertFalse(decisions.record_answer("forwarded-pull", "Investigating"))
+        self.assertEqual(decisions.answer_question(decision.message_id, "Investigating"), "pull")
         loop.check()
         self.jobs.wait(5)
         self.assertEqual([row.message_id for row in decisions.list_decisions()], [decision.message_id])

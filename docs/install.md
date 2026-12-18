@@ -19,16 +19,15 @@ To resume scheduling, reinstall with the same roots and connection settings, omi
 - Every 10 seconds the service reads the loop's last check. When it is over 2 minutes old, or no
   check has run, it opens one Orca tab titled `fleet loop` running `fleet loop` for the served
   roots, and records that outage so it opens no second tab for it. A failed open is retried.
-- The service lists each staging or production branch whose newest finished run failed, and sends
-  the registered orchestrator terminal (or else a tab titled `orchestrator`) one message per red run. A rerun of the
-  same run sends nothing. A green run on the branch takes it off the list. The list and the wakes
-  are kept in the machine's `accounts.sqlite3` with the other checks.
-- When `release_workflow` lists two or more workflows, the service also checks open pull requests into
-  staging or production. It checks the newest finished run of each listed workflow on the current
-  head commit. Closing the pull request removes it from the alert list. The service
-  sends the orchestrator one message per pull request, head commit and run attempt
-  when any of them failed. A second red workflow on the same attempt sends nothing; a rerun or a new
-  push that fails again sends one more. One name, even in a list, adds no pull request reads or alerts.
+- The service lists each staging or production branch whose newest finished run failed. A rerun of the
+  same run adds nothing, and a green run on the branch takes it off the list. The list is kept in the machine's
+  `accounts.sqlite3` with the other checks, and `GET /api/health` shows it as `Release CI`. The service wakes no
+  session.
+- When `release_workflow` lists two or more workflows, the service also lists open pull requests into
+  staging or production whose newest finished run of a listed workflow on the current head commit failed,
+  once per pull request, head commit and run attempt. Closing the pull request removes it from the list.
+  One name, even in a list, adds no pull request reads or alerts.
+- A loop that fails to start on new code shows as `Loop start` in `GET /api/health` and in `/api/status`.
 
 ## Health
 

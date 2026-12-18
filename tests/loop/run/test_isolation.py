@@ -88,25 +88,7 @@ class AskerCustodyTest(AskerCase):
         self.poll()
         drain_relays()
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_a2"])
-        self.assertEqual(len(self.calls("send_mail")), 1)
-
-    def test_a_reply_read_while_its_forward_is_being_recorded_is_relayed_once(self):
-        self.orca.inbox = [question("msg_b", self.second.session.terminal)]
-        parked, release = self.park_on(DecisionsStore, "mark_forwarded", lambda *args, **_: True)
-        self.poll()
-        self.assertTrue(parked.wait(5))
-        [sent] = self.calls("send_mail")
-        self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
-        self.poll()
-        self.forget_process()
-        release.set()
-        drain_relays()
-        self.poll()
-        drain_relays()
-        self.poll()
-        drain_relays()
-        self.assertEqual(self.replied(), ["msg_b"])
-        self.assertEqual(self.decisions.list_decisions(), [])
+        self.assertEqual(self.calls("send_mail"), [])
 
     def test_releasing_one_claim_leaves_another_askers_live_claim(self):
         gate, parked, resume = Event(), Event(), Event()
@@ -159,19 +141,6 @@ class AskerCustodyTest(AskerCase):
         drain_relays()
         self.assertEqual([call["to"] for call in self.calls("send_mail")], ["term_new_1"])
         self.assertEqual(self.questions(), {})
-
-    def test_registering_one_question_keeps_another_questions_pre_send_wait(self):
-        with open_project(self.project.database) as store:
-            store.open_question("ask:q2", self.first.session.dispatch)
-        self.orca.inbox = [question("msg_q1", self.first.session.terminal)]
-        self.poll()
-        drain_relays()
-        [sent] = self.calls("send_mail")
-        self.orca.inbox = [reply("reply_q1", self.orca.sent[sent["request"]], "Yes.")]
-        self.poll()
-        drain_relays()
-        self.assertEqual(self.replied(), ["msg_q1"])
-        self.assertEqual(self.admit(self.leases()[0]), (None, []))
 
     def test_a_late_answer_whose_settlement_was_lost_is_not_sent_again(self):
         self.late()

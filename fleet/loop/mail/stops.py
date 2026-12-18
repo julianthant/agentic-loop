@@ -1,20 +1,12 @@
 import json
 import re
-from threading import Lock
 
-from fleet.loop.mail.registration import log_waiting, registration
-from fleet.orca import OrcaError
-from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import StoreError, open_project
-from fleet.store.accounts import AccountsStore
 
 NOTICE = "worker stopped without reporting"
 HANDED_BACK = "the round was already handed back"
-HOUR = 3600
 HELD = "held"
 _WAIT = re.compile(r"^\s*Waiting on:\s*(issue|ticket|custody|ci|review)\b", re.IGNORECASE)
-_GUARD = Lock()
-_LOCKS = {}
 
 
 class StopView:
@@ -89,78 +81,6 @@ def _returned(state, parked, names, leased_issues):
             and session.dispatch == state.dispatch and bool(names & recorded) and bool(names & parked_as))
 
 
-def _card_step(tracking, repository, issue):
-    if tracking is None:
-        return None
-    try:
-        rows = tracking.issues(repository)
-    except Exception:
-        return None
-    if not isinstance(rows, list):
-        return None
-    for row in rows:
-        if not isinstance(row, dict) or row.get("number") != issue:
-            continue
-        step = (row.get("card") or {}).get("step")
-        return step.get("text") or "" if isinstance(step, dict) else ""
-    return ""
-
-
-def idle(view, sender):
-    matches = _matches(view, sender)
-    if not matches:
-        return False
-    project, lease, blocked = matches[0]
-    if lease.exited:
-        return False
-    try:
-        alive = view.orca.terminal_alive(lease.session.terminal)
-    except Exception:
-        return False
-    if alive is not True:
-        return False
-    if purposeful(blocked):
-        return True
-    card = _card_step(view.tracking, project.repository, lease.issue)
-    return card is not None and purposeful(card)
-
-
-def _rate_key(view, sender):
-    matches = _matches(view, sender)
-    return matches[0][1].session.dispatch if matches else sender.removeprefix("dispatch:")
-
-
-def _marker(key):
-    return f"stop-rate:{key}"
-
-
-def _guard(path):
-    with _GUARD:
-        return _LOCKS.setdefault(str(path), Lock())
-
-
-def forwarded_at(store, key):
-    marker = _marker(key)
-    for decision in store.list_decisions():
-        if decision.message_id == marker:
-            return decision.received_at
-    return None
-
-
-def _recent(store, key, now):
-    last = forwarded_at(store, key)
-    return last is not None and now - last < HOUR
-
-
-def _request(decision, terminal):
-    return f"fleet:mail:forward:{decision.message_id}:{terminal}"
-
-
-def _sent(status):
-    receipt = status.get("receipt") or {}
-    return (receipt.get("message") or {}).get("id") or receipt.get("messageId")
-
-
 def _current(store, message_id):
     return next((row for row in store.list_decisions() if row.message_id == message_id), None)
 
@@ -200,69 +120,11 @@ def unleased_pending(pending, canonical, accepts, view):
     return found
 
 
-def _reconcile(orca, store, clock, view, key):
-    last = forwarded_at(store, key)
-    if last is not None and clock() - last < HOUR:
-        return
-    terminal = registration(AccountsStore(store.path)).get("terminal")
-    if not terminal:
-        return
-    marker = _marker(key)
-    for decision in store.list_decisions():
-        if decision.kind != "stop" or decision.forward_id is not None or _rate_key(view, decision.sender) != key:
-            continue
-        status = orca.mail_receipt(_request(decision, terminal))
-        sent = _sent(status) if status.get("state") == "completed" else None
-        if sent:
-            store.commit_stop_send(decision.message_id, sent, marker, decision.sender, clock())
-            return
-
-
-def _send(orca, store, log, decision, clock, key):
-    registered = registration(AccountsStore(store.path)).get("terminal")
-    terminal = store.forward_target(decision.message_id, registered)
-    if registered and terminal and terminal != registered:
-        status = orca.mail_receipt(_request(decision, terminal))
-        sent = _sent(status) if status.get("state") == "completed" else None
-        if sent:
-            store.commit_stop_send(decision.message_id, sent, _marker(key), decision.sender, clock())
-            return
-        if status.get("state") != "absent":
-            raise OrcaError(f"waiting for the forward receipt from {terminal}")
-        store.release_forward(decision.message_id, terminal)
-        terminal = store.forward_target(decision.message_id, registered)
-    if terminal:
-        status = orca.mail_receipt(_request(decision, terminal))
-        sent = _sent(status) if status.get("state") == "completed" else None
-        if sent:
-            store.commit_stop_send(decision.message_id, sent, _marker(key), decision.sender, clock())
-            return
-        try:
-            forward_id = orca.send_mail(
-                to=terminal, kind="question", subject=f"Question from {decision.sender}: {decision.subject}",
-                body=decision.body, request=_request(decision, terminal))
-        except OrcaError as error:
-            if error.code in TERMINAL_GONE:
-                store.release_forward(decision.message_id, terminal)
-            raise
-        store.commit_stop_send(decision.message_id, forward_id, _marker(key), decision.sender, clock())
-        return
-    log_waiting(store, decision, log)
-
-
-def deliver_stop(orca, store, log, decision, clock, view, asked, closed=None):
-    key = _rate_key(view, decision.sender)
-    with _guard(store.path):
-        _reconcile(orca, store, clock, view, key)
-        current = _current(store, decision.message_id)
-        if current is None or current.kind != "stop" or current.forward_id is not None or current.answer is not None:
-            return True
-        if idle(view, current.sender) or _recent(store, key, clock()):
-            if closed is not None and not closed(current.message_id, current.sender):
-                return False
-            store.hold_notice(current.message_id)
-            return True
-        if asked and not asked(current.message_id, current.sender):
-            return False
-        _send(orca, store, log, current, clock, key)
+def deliver_stop(store, decision, closed=None):
+    current = _current(store, decision.message_id)
+    if current is None or current.kind != "stop" or current.answer is not None:
         return True
+    if closed is not None and not closed(current.message_id, current.sender):
+        return False
+    store.hold_notice(current.message_id)
+    return True

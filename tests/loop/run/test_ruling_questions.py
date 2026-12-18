@@ -280,15 +280,15 @@ class RulingQuestionsTest(RulingCase):
         decisions = DecisionsStore(self.accounts.path)
         self.ask("msg_1", reply=False)
         decisions.add(Decision("msg_1", "question", SEAT["dispatch"], "#1: Merge?", "Merge?", self.clock.now, "msg_fwd"))
-        with self.assertRaisesRegex(ValueError, "mail session"):
+        with self.assertRaisesRegex(ValueError, "fleet decisions answer"):
             settle_by_hand(decisions, "msg_1", "deferred", self.logs.append)
-        self.assertTrue(decisions.record_answer("msg_fwd", "The operator will rule on the issue."))
+        self.assertTrue(decisions.answer_question("msg_1", "The operator will rule on the issue.") == "answered")
         orca = self.orcas["mac"]
         orca.fail_next("reply")
         self.check()
         with self.store() as store:
             self.assertEqual(store.question_ids(self.leases()[0]), (set(), {"msg_1"}))
-        with self.assertRaisesRegex(ValueError, "mail session"):
+        with self.assertRaisesRegex(ValueError, "fleet decisions answer"):
             settle_by_hand(decisions, "msg_1", "retry", self.logs.append)
         self.restart_loop()
         self.check()

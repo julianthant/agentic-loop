@@ -5,7 +5,6 @@ from uuid import uuid4
 
 from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail,
                             sender_of)
-from fleet.loop.mail.registration import verify_registration
 from fleet.loop.mail.settle import auto_settle
 from fleet.loop.mail.stops import StopView
 from fleet.loop.run import custody_wake
@@ -225,7 +224,6 @@ def mail_job(orca, path, log, projects, tracking=None, now=time):
     def check():
         auto_settle(DecisionsStore(path), log, projects, tracking)
         polled = poll_mail(orca, path, log, projects, tracking=tracking, now=now)
-        verify_registration(orca, path, log)
         auto_settle(DecisionsStore(path), log, projects, tracking, late=True)
         return polled
 

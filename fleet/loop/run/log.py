@@ -121,7 +121,6 @@ SAFE_SUITE_REASONS = tuple(re.compile(pattern) for pattern in (
     r"the runner did not stop after its time limit",
     r"the reservation expired before the runner started",
     r"hosts\.wsl\.environment must name a paired Orca environment",
-    r"no orchestrator registered; [0-9]+ wakes? pending",
     r"tracking did not record the full-suite run",
 ))
 RUNNER_REASONS = frozenset({DIRTY_CHECKOUT, *(GIT_FAILED.format(step) for step in GIT_STEPS)})

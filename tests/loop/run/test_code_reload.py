@@ -4,7 +4,6 @@ from threading import Event, Thread
 from time import monotonic
 
 from fleet.github.checkout import git
-from fleet.loop.mail.registration import register
 from fleet.loop.run import INTERVAL
 from fleet.loop.run.questions import mail_job
 from fleet.store import DecisionsStore, open_project
@@ -180,13 +179,8 @@ class CodeChangeRestartTest(CodeReloadTest):
             store.open_question("msg_q", lease.session.dispatch)
         mail_job(orca, self.accounts.path, self.logs.append, [self.project])()
         drain_relays()
-        orca.titles["term_operator"] = "Current turn"
-        register(self.accounts, "term_operator")
-        mail_job(orca, self.accounts.path, self.logs.append, [self.project])()
-        drain_relays()
-        [forwarded] = DecisionsStore(self.accounts.path).list_decisions()
-        self.assertIsNotNone(forwarded.forward_id)
-        orca.inbox = [{"id": "msg_answer", "type": "status", "thread_id": forwarded.forward_id, "body": "use main"}]
+        [listed] = DecisionsStore(self.accounts.path).list_decisions()
+        self.assertEqual(DecisionsStore(self.accounts.path).answer_question(listed.message_id, "use main"), "answered")
 
         clock = Clock(exit_record["exited_at"])
         command = "fleet loop /checkouts/app"

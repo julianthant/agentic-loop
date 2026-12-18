@@ -9,11 +9,11 @@ from fleet.config.machine import WSL_HOST, paired_wsl
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
+from fleet.loop.run.runner_alerts import publish_trips
 from fleet.loop.run.runner_host import HOST_SCRIPT
 from fleet.orca import Orca, OrcaError
 from fleet.store import Decision, DecisionsStore
 from fleet.store.run_breaker import awaiting_admission, record_not_runs
-from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
 CALL_TIMEOUT = 120
@@ -107,11 +107,10 @@ class FullSuite:
             self.loop.jobs.submit((project.repository, "not-run alert"),
                                   partial(self._alert, project, config["full_suite"]),
                                   report=report | {"kind": "not-run alert"}, retry=True)
-            if orca := self.loop.orcas.get(self.loop.local_host):
-                self.loop.jobs.submit((project.repository, "runner wake"),
-                                      partial(wake_runner_trips, orca, project.repository, project.database,
-                                              self.loop.accounts),
-                                      report=report | {"kind": "runner wake"}, retry=True)
+            self.loop.jobs.submit((project.repository, "breaker trips"),
+                                  partial(publish_trips, DecisionsStore(self.loop.accounts.path), project.repository,
+                                          project.database, self.loop.clock()),
+                                  report=report | {"kind": "breaker trips"}, retry=True)
         return []
 
     def _alert(self, project, suite):

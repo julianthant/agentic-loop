@@ -47,6 +47,7 @@ assert.match(details, /Worker question: /, 'a worker question reads as one in it
 assert.doesNotMatch(details, /Worker asks/, 'a worker question has one label per surface, not Worker question and Worker asks')
 assert.match(details, /asks \? '' : note/, 'a row with a worker question does not repeat the label beside the title')
 assert.match(details, /Fleet warning: /, 'a Fleet warning reads apart from the worker question')
+assert.match(details, /fleet decisions answer \{id\}/, 'a worker question names the command that answers it')
 assert.match(details, /more in status/, 'rows show one warning and leave the rest to the status evidence')
 assert.match(active, /label === 'Needs you' \? ''/, 'Needs attention rows do not repeat the Needs you label')
 assert.match(board, /flex flex-wrap items-baseline/, 'milestone titles and counts wrap on a phone')

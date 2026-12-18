@@ -3,8 +3,8 @@ from time import monotonic, sleep, time
 from unittest.mock import patch
 
 from fleet.loop.run.full_suite import FullSuite
-from fleet.loop.run.jobs import Jobs
-from fleet.orca import OrcaError
+from fleet.loop.run.runner_alerts import BREAKER_KIND
+from fleet.store import DecisionsStore
 from fleet.store.run_breaker import pending_wakes
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
@@ -38,43 +38,6 @@ sys.exit(int(any(row["status"] == "fail" for row in files)))
 """
 
 
-class WakeOrca(TerminalOrca):
-    def __init__(self, *, lose_reply=False, refuse=False):
-        super().__init__()
-        self.lose_reply = lose_reply
-        self.refuse = refuse
-        self.deliveries = []
-        self.requests = {}
-
-    def call(self, *args, timeout=None):
-        if args[:2] == ("orchestration", "request-show"):
-            if args[3] in self.requests:
-                return {"state": "completed", "method": "terminal.send", "receipt": self.accepted()}
-            return {"state": "absent"}
-        if args[:2] != ("terminal", "send"):
-            return super().call(*args, timeout=timeout)
-        self.record("call", args=args)
-        terminal, text = args[3], args[5]
-        request = args[args.index("--retry-request") + 1]
-        if request in self.requests:
-            if self.requests[request] != (terminal, text):
-                raise OrcaError("request payload changed", code="request_mismatch")
-            return self.accepted()
-        if self.refuse:
-            self.refuse = False
-            raise OrcaError("wake send failed", code="terminal_not_writable")
-        self.requests[request] = terminal, text
-        self.deliveries.append((terminal, text))
-        if self.lose_reply:
-            self.lose_reply = False
-            raise OrcaError("wake was delivered but its reply was lost")
-        return self.accepted()
-
-    @staticmethod
-    def accepted():
-        return {"send": {"accepted": True}}
-
-
 class FullSuiteComparisonTest(RunnerFixture):
     def setUp(self):
         super().setUp()
@@ -85,10 +48,11 @@ class FullSuiteComparisonTest(RunnerFixture):
         mode = {"initial": initial, "targets": targets} | options
         return self.commit(json.dumps(mode))[0]
 
-    def test_unreachable_host_wakes_the_orchestrator_once_and_then_clears(self):
-        terminal = WakeOrca()
-        terminal.titles["other-tab"] = "fleet loop"
+    def test_unreachable_host_lists_one_breaker_item_and_wakes_no_session(self):
+        terminal = TerminalOrca()
+        terminal.titles["coordinator"] = "orchestrator"
         self.loop.orcas["local"] = terminal
+        self.loop.accounts.record_check("orchestrator", {"terminal": "coordinator", "checked_at": time()})
         self.host.down = True
         run = self.run_until(1)
         self.assertEqual(run["outcome"], "not run")
@@ -97,96 +61,23 @@ class FullSuiteComparisonTest(RunnerFixture):
         state = {"repo": REPO, "state": "1"}
         reason = "the full suite could not run because the runner host is unreachable"
         self.assertEqual(self.loop.tracking._send("GET", "runner", state)["breaker"], {"reason": reason})
-        self.assertFalse(any(fields["args"][:2] == ("terminal", "send") for method, fields in terminal.calls
-                             if method == "call"))
-
-        terminal.titles["coordinator"] = "orchestrator"
-        self.fresh_jobs()
-        self.assertIn("failed: RunnerWakeError: no orchestrator registered; 1 wake pending", self.check())
-        self.assertEqual(len(pending_wakes(self.project.database)), 1)
-
-        terminal.titles["coordinator"] = "app dev-auto orchestrator handoff"
-        self.register("coordinator")
-        self.fresh_jobs()
-        self.check()
-        self.check()
-        send, = [fields["args"] for method, fields in terminal.calls
-                 if method == "call" and fields["args"][:2] == ("terminal", "send")]
-        self.assertEqual(send[:7], ("terminal", "send", "--terminal", "coordinator", "--text",
-                                    f"Full-suite circuit breaker in {REPO}: {reason}. Run {run['id']} at {run['sha']}.",
-                                    "--enter"))
-        self.assertEqual(send[7], "--retry-request")
+        [item] = self.breaker_items()
+        self.assertEqual(item.subject, f"Full-suite circuit breaker: {reason}")
+        self.assertIn(f"Run {run['id']} at {run['sha']}.", item.body)
+        self.assertEqual(pending_wakes(self.project.database), [])
+        self.assertEqual([fields for method, fields in terminal.calls
+                          if method in ("send_text", "send_mail") or method == "call" and "send" in fields["args"]], [])
 
         self.host.down = False
         self.report({"tests/b": None})
         self.assertEqual(self.run_until(2)["outcome"], "pass")
         self.check()
+        self.check()
         self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
+        self.assertEqual(self.breaker_items(), [])
 
-    def test_a_delivered_wake_with_a_lost_reply_is_not_delivered_to_the_replacement(self):
-        self.assert_lost_reply_settles("replacement")
-
-    def test_a_delivered_wake_with_a_lost_reply_is_not_resent_to_the_same_tab(self):
-        self.assert_lost_reply_settles("coordinator")
-
-    def test_a_delivered_wake_with_a_lost_reply_settles_even_without_a_tab(self):
-        self.assert_lost_reply_settles(None)
-
-    def register(self, terminal):
-        self.loop.accounts.record_check("orchestrator", {"terminal": terminal, "checked_at": time()})
-
-    def fresh_jobs(self):
-        self.jobs = self.loop.jobs = Jobs()
-        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
-
-    def assert_lost_reply_settles(self, next_terminal):
-        terminal = WakeOrca(lose_reply=True)
-        self.loop.orcas["local"] = terminal
-        self.host.down = True
-        run = self.run_until(1)
-        self.check()
-        self.register("coordinator")
-        self.fresh_jobs()
-        self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
-        self.assertEqual(len(terminal.deliveries), 1)
-
-        self.register(next_terminal)
-        self.fresh_jobs()
-        self.assertEqual(self.check(), [])
-        self.assertEqual(self.check(), [])
-        self.assertEqual(len(terminal.deliveries), 1)
-        self.assertEqual(sum(fields["args"][:2] == ("terminal", "send") for method, fields in terminal.calls
-                             if method == "call"), 1)
-        self.assertIn(run["id"], terminal.deliveries[0][1])
-        self.assertEqual(pending_wakes(self.project.database), [])
-
-    def test_a_failed_backlog_wake_moves_to_the_replacement_tab(self):
-        terminal = WakeOrca(refuse=True)
-        self.loop.orcas["local"] = terminal
-        self.host.down = True
-        first = self.run_until(1)
-        self.commit("another head")
-        second = self.run_until(2)
-        self.check()
-        self.register("coordinator")
-        self.fresh_jobs()
-        self.assertTrue(any("wake send failed" in state for state in self.check()))
-        self.assertEqual(self.breaker_wakes(terminal), [])
-        self.assertEqual([row["id"] for row in pending_wakes(self.project.database)], [first["id"], second["id"]])
-
-        self.register("replacement")
-        self.fresh_jobs()
-        self.assertEqual(self.check(), [])
-        self.assertEqual(self.check(), [])
-        (target, text), = self.breaker_wakes(terminal)
-        self.assertEqual(target, "replacement")
-        self.assertIn(second["id"], text)
-        self.assertIn("1 older trip.", text)
-        self.assertEqual(pending_wakes(self.project.database), [])
-
-    @staticmethod
-    def breaker_wakes(terminal):
-        return [(target, text) for target, text in terminal.deliveries if "circuit breaker" in text]
+    def breaker_items(self):
+        return [row for row in DecisionsStore(self.loop.accounts.path).list_decisions() if row.kind == BREAKER_KIND]
 
     def test_a_completed_report_waits_for_the_previous_reports_admission(self):
         with patch("fleet.loop.run.full_suite.file_bugs"):

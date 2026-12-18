@@ -29,7 +29,7 @@ class DecisionsSettleTest(ControlsCase):
     def refuse(self, message):
         code, out, error = self.fleet("decisions", "settle", message, "--reason", "ruled on the issue")
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("mail session", error)
+        self.assertIn("fleet decisions answer", error)
         self.assertIn(message, error)
 
     def test_refusal_keeps_the_linked_question_actionable_and_its_reply_intact(self):
@@ -54,7 +54,7 @@ class DecisionsSettleTest(ControlsCase):
                 mail.add(Decision(name, "question", sender, "Question", name + "?", 1, "forward-" + name))
             store.settle_hold(7, store.begin_link(7, "first"), True)
             before = attention()
-            self.assertEqual(before["decisions"], [{"id": "first", "text": "first?"}])
+            self.assertEqual(before["decisions"], [{"id": "first", "text": "first?"}, {"id": "second", "text": "second?"}])
             reply = {"id": "reply", "thread_id": "forward-first", "body": "Defer"}
             mail.journal(mail.read_request("read"), [reply])
             self.refuse("first")

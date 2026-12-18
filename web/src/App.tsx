@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CustodyPanel } from './components/custody.tsx'
+import { CustodyChip, CustodyPanel } from './components/custody.tsx'
 import { SystemHealthButton } from './components/system-health.tsx'
 import { HealthChip } from './components/health.tsx'
 import { OutcomesPanel } from './components/outcomes.tsx'
@@ -14,11 +14,11 @@ import { openingProject } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { clock, custodyLines, staleSources, withSignals } from './lib/panels.ts'
+import { clock, custodyLines, custodyView, staleSources, withSignals } from './lib/panels.ts'
 import { updateNotice } from './lib/updates.ts'
 import { CiPanel, LoopButton, UpdateStatus } from './panels.tsx'
 import { WorkerSettings } from './worker-settings.tsx'
-import { ExecutionControls } from './components/execution.tsx'
+import { ExecutionBar, ExecutionControls } from './components/execution.tsx'
 import { UsageButton } from './usage.tsx'
 
 const PICK = 'roadmap.project'
@@ -54,7 +54,8 @@ export default function App() {
 
   const view = useMemo(() => (m && repo ? activeView([...m.by.values()], repo) : null), [m, repo])
   const lines = repo ? custodyLines(store.custody[repo], rows ?? [], now) : []
-  const custodyShown = lines.length > 0 || !!errors.custody
+  const custodyIdle = custodyView(lines).idle
+  const custodyShown = !custodyIdle || !!errors.custody
   const needsShown = !!m && !!view?.needsYou.length
   return (
     <StaleSince value={staleSince}>
@@ -86,13 +87,16 @@ export default function App() {
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
-          <nav aria-label="Sections" className="sticky top-0 z-20 -mx-4 flex flex-wrap gap-x-1 border-b bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
+          <ExecutionControls key={repo} repo={repo} live={store.issues[repo]}>
+          <nav aria-label="Sections" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-start gap-x-1 gap-y-1 border-b bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
             {JUMPS.map((jump) => (
               <a key={jump.href} href={jump.href} className="rounded-md px-2.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground">{jump.label}</a>
             ))}
+            <ExecutionBar />
           </nav>
-          <ExecutionControls key={repo} repo={repo}><div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
-            <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order">
+          <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-10">
+            <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order"
+              right={custodyShown ? undefined : <CustodyChip lines={lines} />}>
               {(custodyShown || needsShown) && (
                 <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
                   {custodyShown && <CustodyPanel m={m} repo={repo} lines={lines} error={errors.custody} />}
@@ -110,7 +114,8 @@ export default function App() {
               </>
             )}
             <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
-          </div></ExecutionControls>
+          </div>
+          </ExecutionControls>
         </>
       )}
       <Toast toast={toast} onDismiss={dismissToast} />

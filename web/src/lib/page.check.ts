@@ -85,7 +85,7 @@ assert.match(ui, /<h3 id=\{id\} className="text-\[15px\] font-bold">/, 'a panel 
 assert.doesNotMatch(page, /\btext-base\b/, 'the page uses the four type steps, 20, 18, 15 and 14 px')
 assert.doesNotMatch(page, /Dialog\.Title className="text-lg/, 'dialog titles use the 15px title step')
 assert.match(board, /percentClosed\(/, 'a milestone floors its percentage')
-assert.match(board, /auto-fill/, 'a lone milestone card does not sit in a third of the row')
+assert.match(board, /auto-fit/, 'a lone milestone card does not sit in a third of the row')
 assert.match(board, /s=\{m\.featureState\(f\)\}/, 'a Feature shows the same progress in its milestone as on the waves')
 assert.match(board, /plural\(held, 'held Feature'\)/, 'the held Features control counts in words that agree with its number')
 assert.match(plan, /Fleet tickets · \{total\}/, 'the Fleet tickets button counts work tickets, as its dialog does')

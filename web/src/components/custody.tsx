@@ -36,7 +36,7 @@ export function CustodyPanel({ m, repo, lines, error }: { m: Model | null; repo:
   const { busy, free } = custodyView(lines)
   return (
     <Panel id="h-custody" title="Custody" meta={lines.length ? `${lines.filter((l) => l.holder).length} / ${lines.length} held` : undefined}>
-      {error && <p role="alert" className="mb-2 text-sm text-you">Could not load custody. {error}</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-blk">Could not load custody. {error}</p>}
       <ul className="grid gap-3 text-sm">
         {busy.map((line) => (
           <li key={line.resource} className="min-w-0 break-words">
@@ -46,7 +46,7 @@ export function CustodyPanel({ m, repo, lines, error }: { m: Model | null; repo:
               {line.retired && <span className="text-xs text-muted-foreground">retired</span>}
             </p>
             {line.holder ? (
-              <p className={cn(line.holder.over && 'text-you')}>
+              <p className={cn(line.holder.over && 'text-blk')}>
                 Held by <Holder m={m} repo={repo} entry={line.holder}> · <span className="tabular-nums">{line.holder.held}</span>{line.holder.over && ' · past its limit'}</Holder>
               </p>
             ) : <p className="text-muted-foreground">Free, with a queue</p>}

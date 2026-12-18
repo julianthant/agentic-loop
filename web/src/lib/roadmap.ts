@@ -6,7 +6,7 @@ import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
-export const KIND_LABEL = { you: 'Needs action', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' } as const satisfies Record<Kind, string>
+export const KIND_LABEL = { you: 'Needs you', run: 'In progress', blk: 'Blocked', wait: 'Waiting', held: 'Held', ready: 'Available' } as const satisfies Record<Kind, string>
 const RANK: Record<Kind, number> = { you: 0, run: 1, ready: 2, blk: 3, wait: 4, held: 5 }
 export const STAGES = ['Code', 'Task CI', 'Review', 'Merge'] as const
 export type Checkpoint = 'pending' | 'active' | 'done' | 'failed' | 'waiting'
@@ -134,7 +134,8 @@ function waitingReason(row: Row) {
 export function kindOf(row: Row): Kind {
   if (isMerged(row) && (row.round || hasWork(row) || row.card?.stage?.name === 'Needs you')) return 'run'
   if (awaitsOperator(row)) return 'you'
-  if (fleetWait(row) || row.parked) return 'wait'
+  const fleet = fleetWait(row)
+  if (fleet || row.parked) return fleet === 'Worker question' ? 'you' : 'wait'
   const planned = plannedKind(row)
   if (planned) return planned
   if ((!row.round && stageOf(settled(row)) === 'Held') || inBatch(row)) return 'held'
@@ -144,7 +145,6 @@ export function kindOf(row: Row): Kind {
 }
 
 export const stepOf = (stage: string) => (/merg/i.test(stage) ? 3 : /review/i.test(stage) ? 2 : /\bci\b/i.test(stage) ? 1 : 0)
-
 const ROUND_LIMIT = 3
 const BLOCKS_SHOWN = 3
 const ROUND_STAGES: Record<string, [number, string]> = {
@@ -281,11 +281,11 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const deps = (unblocks.get(row.number) ?? []).map((d) => d.number).sort((a, b) => a - b)
     if (!deps.length) return null
     const shown = deps.slice(0, BLOCKS_SHOWN).map((n) => `#${n}`).join(', ')
-    return `blocks ${deps.length}: ${shown}${deps.length > BLOCKS_SHOWN ? ` and ${deps.length - BLOCKS_SHOWN} more` : ''}`
+    return `Blocks ${deps.length}: ${shown}${deps.length > BLOCKS_SHOWN ? ` and ${deps.length - BLOCKS_SHOWN} more` : ''}`
   }
   const waitsText = (row: Row) => {
     const open = blockers(row).filter(isOpen)
-    return open.length ? `waits on ${open.map((b) => `#${b.number} (${KIND_LABEL[ticketKind(b)]})`).join(', ')}` : null
+    return open.length ? `Waits on ${open.map((b) => `#${b.number} (${KIND_LABEL[ticketKind(b)]})`).join(', ')}` : null
   }
 
   const memo = new Map<number, number>()

@@ -5,7 +5,7 @@ import { chipOf, type ChipState } from '../lib/health.ts'
 
 type Chip = NonNullable<ReturnType<typeof chipOf>>
 
-const TONE: Record<ChipState, string> = { pass: 'text-done', red: 'text-you', running: 'text-run', breaker: 'text-you', unavailable: 'text-muted-foreground' }
+const TONE: Record<ChipState, string> = { pass: 'text-done', red: 'text-blk', running: 'text-run', breaker: 'text-blk', unavailable: 'text-muted-foreground' }
 const MARK: Record<ChipState, ReactNode> = {
   pass: <Mark kind="done" />, red: <OctagonX aria-hidden className="size-3.5" />, running: <Mark kind="run" />,
   breaker: <OctagonX aria-hidden className="size-3.5" />, unavailable: <Mark kind="held" />,

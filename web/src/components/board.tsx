@@ -4,6 +4,7 @@ import { featureReadiness, ticketStatus } from '../lib/active.ts'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
 import { KIND_LABEL, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { percentClosed, plural } from '../lib/present.ts'
 import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, WaitsOn, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
@@ -11,10 +12,11 @@ import { Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from 
 
 function Status({ m, row }: { m: Model; row: Row }) {
   const head = headlineOf(row, m.haltOf(row))
-  const { kind, label } = ticketStatus(row, head)
+  const { kind, label, detail } = ticketStatus(row, head)
   return (
     <div className="grid min-w-0 gap-2">
       <Evidence m={m} row={row} label={label} className="justify-self-start font-medium"><Mark kind={kind} className="size-3.5" />{label}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
+      {detail && <p className="text-muted-foreground">{detail}</p>}
       <Notes notes={head.notes} compact />
       <Chain m={m} row={row} />
       {head.counters && <p className="text-muted-foreground">{head.counters}</p>}
@@ -194,7 +196,7 @@ function Waves({ m }: { m: Model }) {
                 <tr key={r.group?.key ?? r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
                   <th scope="row" className="max-md:static sticky left-0 z-10 bg-card px-3 py-2 text-left align-top leading-5 font-normal">
                     {r.feature ? <Pop label={`Feature #${r.number}`} trigger={
-                      <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{r.feature.title}</button>
+                      <button type="button" className="block w-full truncate py-1 text-left font-semibold hover:underline">{readableTitle(r.feature.title)}</button>
                     }><Details m={m} row={r.feature} /></Pop> : r.group && <>
                       <span className="block py-1 font-semibold [overflow-wrap:anywhere]">{r.group.url ? <a href={r.group.url} target="_blank" rel="noopener noreferrer" className="scroll-my-24 underline decoration-faint hover:decoration-foreground sm:scroll-my-14">{r.group.title}</a> : r.group.title}</span>
                       {r.group.reason && <span className="block pb-1 text-xs text-muted-foreground">{r.group.reason}</span>}
@@ -220,7 +222,7 @@ function Waves({ m }: { m: Model }) {
       {held > 0 && (
         <button type="button" aria-expanded={showHeld} onClick={() => setShowHeld(!showHeld)}
           className="justify-self-start rounded-md border px-3 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-          {showHeld ? `Hide ${held} held Features` : `Show ${held} held Features`}
+          {showHeld ? `Hide ${plural(held, 'held Feature')}` : `Show ${plural(held, 'held Feature')}`}
         </button>
       )}
     </div>
@@ -259,7 +261,7 @@ function TicketsView({ m, v }: { m: Model; v: View }) {
         <section key={g.kind} aria-label={KIND_LABEL[g.kind]} className="grid gap-0.5">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold"><Mark kind={g.kind} className="size-3.5" />{KIND_LABEL[g.kind]} · {g.rows.length}</h4>
           <ShowAll total={g.rows.length} label="tickets">
-            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} />)}</ul>}
+            {(limit) => <ul className="-mx-1.5 grid">{g.rows.slice(0, limit).map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} compact />)}</ul>}
           </ShowAll>
         </section>
       ))}
@@ -273,9 +275,9 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
   const label = kind === 'done' ? 'Done' : KIND_LABEL[kind]
   return (
     <Pop label={`Feature #${f.number}`} trigger={
-      <button type="button" aria-label={`${f.title}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
+      <button type="button" aria-label={`${readableTitle(f.title)}, ${label}, ${total ? `${s.done} of ${total} tickets closed` : 'not split into tickets yet'}`} className={rowButton}>
         <Mark kind={kind} />
-        <span className="text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{f.title}</span>
+        <span className="text-[13px] font-semibold [overflow-wrap:anywhere] sm:truncate">{readableTitle(f.title)}</span>
         {total > 0 ? (
           <span className="flex items-center gap-2">
             <span aria-hidden className="h-1.5 w-10 overflow-hidden rounded-full bg-border"><span className="block h-full bg-done" style={{ width: `${(100 * s.done) / total}%` }} /></span>
@@ -290,7 +292,7 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
 function FeaturesView({ m, v }: { m: Model; v: View }) {
   if (!v.features.length && !v.loose.length) return <Empty>No open Features.</Empty>
   const kids = (rows: Row[]) => (
-    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} />)}</ul>
+    <ul className="ml-[11px] grid border-l pl-2">{rows.map((row) => <TicketButton key={row.number} m={m} row={row} status={note(m, row)} compact />)}</ul>
   )
   return (
     <div className="grid gap-1">
@@ -298,7 +300,7 @@ function FeaturesView({ m, v }: { m: Model; v: View }) {
         {(limit) => (
           <ul className="-mx-1.5 grid gap-1.5">
             {v.features.slice(0, limit).map(({ f, s }) => (
-              <li key={f.number}><FeatureRow m={m} f={f} s={s} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
+              <li key={f.number}><FeatureRow m={m} f={f} s={m.featureState(f)} />{kids(s.tickets.filter(isOpen).sort((a, b) => a.number - b.number))}</li>
             ))}
             {v.groups.map(({ placement, rows }) => (
               <li key={placement.key}>
@@ -327,13 +329,13 @@ function Gates({ m, v }: { m: Model; v: View }) {
 export function Milestones({ m }: { m: Model }) {
   if (!m.milestones.length) return <Empty>No open milestones have open issues.</Empty>
   return (
-    <ol className="grid grid-cols-3 gap-4 max-xl:grid-cols-2 max-md:grid-cols-1">
+    <ol className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,24rem),1fr))] gap-4">
       {m.milestones.map((v) => (
         <li key={v.milestone.number} aria-label={v.milestone.title} className="grid min-w-0 content-start gap-4 rounded-xl border bg-card p-5">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <h3 className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{v.milestone.title}</h3>
             <span className="ml-auto text-right text-[13px] whitespace-nowrap text-muted-foreground">
-              <b className="text-xl font-bold text-foreground">{v.total ? Math.round((100 * v.closed) / v.total) : 0}%</b> · {v.closed}/{v.total} closed
+              <b className="font-semibold text-foreground">{percentClosed(v.closed, v.total)}%</b> · {v.closed}/{v.total} closed
             </span>
           </div>
           <StatusBar t={v.open} closed={v.closed} />

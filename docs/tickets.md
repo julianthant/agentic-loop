@@ -69,7 +69,7 @@ stand alone above their lists.
 | `Skills:` | Skill names, or `none` | Task, Bug |
 | `Tier:` | A configured tier. `top` only advises, so no coder starts on it | Task, Bug |
 | `Kind:` | `backend` or `ui` | Task, Bug |
-| `Gate:` | The proof a round must clear, or `none` | Task, Bug |
+| `Gate:` | The proof a round must clear, or `none`. A posted `Evidence: <gate>` comment on the landing head clears it unless `fleet.toml` lists it in `[tickets] person_gates` (default `operator preview`, `live dry run`), which needs a `Ruling:` | Task, Bug |
 | `Acceptance:` | One or more completion criteria. Name the seam for work | Feature, Task, Bug |
 | `Parent:` | An open Feature (`owner/name#n` or `#n`) or `none` with standalone approval | Manual Task, Bug. Optional on Feature |
 | `Blocked by:` | Comma-separated open issues (`owner/name#n` or `#n`) or `none` | Manual Task, Bug. Optional on Feature |

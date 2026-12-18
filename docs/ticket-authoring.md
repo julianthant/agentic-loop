@@ -7,7 +7,7 @@ open work in the target project. Use `owner/repo#12` for a link in another repos
 
 Write each field once at the start of a line. Give one to three summary bullets.
 Use `Acceptance:` for completion criteria. For work, name the interface each item checks.
-Use `Gate: none` or describe the proof needed before landing.
+Use `Gate: none` or name the proof needed before landing. The coder clears it with a trusted comment whose first line is `Evidence: <gate>` and that names the landing head. Name a gate from `[tickets] person_gates` (default `operator preview`, `live dry run`) only when a person must clear it with a `Ruling:`.
 
 ## Feature
 

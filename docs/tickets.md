@@ -32,7 +32,9 @@ Fleet clears a dependency wait locally when fresh GitHub links confirm every blo
 
 ### Running a project
 
-A new project starts paused with no tickets selected. In **Fleet tickets**, choose **Activate** for a ticket, feature or milestone. A feature or milestone selects its current tickets. New children and changed groups need a fresh selection. **Hold** removes a selection. These controls save locally and leave GitHub unchanged.
+A new project starts paused with no tickets selected. In **Fleet tickets**, choose **Activate** for a ticket, feature or milestone. A feature or milestone selects its current tickets. **Hold** removes a selection. These controls save locally and leave GitHub unchanged.
+
+While a project is running, the loop selects each Task or Bug it sees for the first time once that ticket's contract audit is clear and its plan is ready or blocked, at priority 0, so it queues after every prioritized ticket. A new child of a selected group joins that group's selection and keeps its priority. A ticket labelled `later` or `held`, or whose plan or contract needs checking, is not seen until it qualifies. Paused and stopped projects and Roadmap-only mode select nothing automatically; a ticket created while a project is paused is selected once it runs. A ticket already seen keeps the operator's choice, including a group that changed for another reason. The loop's first check after this release records the open tickets without selecting them. Set `auto_select = false` under `[tickets]` in `fleet.toml` to turn this off; the loop then records tickets without selecting them, so turning it back on selects only tickets created later.
 
 **Start** admits selected, ready tickets while the global loop is running. Higher priority goes first, from 9 down to 0. Ties favor the ticket with more downstream dependents, then the lower issue number. A queue position does not override dependencies, project limits or account capacity.
 
@@ -68,7 +70,7 @@ stand alone above their lists.
 | `Checks:` | The commands or CI that prove the outcome | Task, Bug |
 | `Skills:` | Skill names, or `none` | Task, Bug |
 | `Tier:` | A configured tier. `top` only advises, so no coder starts on it | Task, Bug |
-| `Kind:` | `backend` or `ui` | Task, Bug |
+| `Kind:` | `backend` or `ui`. `ui` needs a tier with a Claude route | Task, Bug |
 | `Gate:` | The proof a round must clear, or `none` | Task, Bug |
 | `Acceptance:` | One or more completion criteria. Name the seam for work | Feature, Task, Bug |
 | `Parent:` | An open Feature (`owner/name#n` or `#n`) or `none` with standalone approval | Manual Task, Bug. Optional on Feature |

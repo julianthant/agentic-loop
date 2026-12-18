@@ -40,12 +40,9 @@ def pick_seat(
     tier, kind, role, tiers, accounts, leases, *, now, limits=None,
     host=None, coder_route=None, override=None, excluded_models=(), author_models=(), split=None,
 ):
-    """Return a seat, a wait with reasons, or an empty result for UI review."""
     if role not in {"coder", "reviewer", "advisor"}:
         raise ValueError("Seat role must be coder, reviewer or advisor")
     ui = kind.casefold() == "ui"
-    if ui and role == "reviewer":
-        return SeatPick()
     blocked_models = set(excluded_models)
     author_models = set(author_models)
     if role in {"reviewer", "advisor"}:

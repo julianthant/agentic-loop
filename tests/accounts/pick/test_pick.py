@@ -36,7 +36,7 @@ class PickSeatTests(unittest.TestCase):
                 ("coder", "backend", None, routes[0]),
                 ("reviewer", "backend", routes[0], routes[1]),
                 ("coder", "UI", None, claude),
-                ("reviewer", "UI", claude, None),
+                ("reviewer", "UI", claude, claude),
             )
             for role, kind, coder_route, expected in cases:
                 if tier == "top" and role == "coder":

@@ -19,7 +19,7 @@ from fleet.cli.track import TrackingError
 from fleet.orca.processes import counts
 from fleet.store import open_project
 from fleet.tracking.api import Project, Tracking, make_server
-from fleet.tracking.api.health import health, loop_checks, worker_checks
+from fleet.tracking.api.health import health, loop_checks, pull_checks, worker_checks
 
 from .fakes import FakePoller
 from .test_worker_settings import CONFIG, REPO
@@ -151,3 +151,12 @@ class HealthTest(TestCase):
         self.assertNotIn("Checkout pull", str(health(self.tracking, True)))
         self.tracking.accounts.record_check(f"pull:{REPO}", blocked | {"checked_at": 10, "state": "fast-forwarded", "blocked": 0})
         self.assertNotIn("Checkout pull", str(health(self.tracking, False)))
+
+    def test_checkout_recovery_fits_every_blocker(self):
+        for state in ("skipped: local changes", "skipped: on task/x, not main", "failed: fetch: offline"):
+            with self.subTest(state=state):
+                record = {"repository": REPO, "branch": "main", "state": state, "changed": 0, "blocked": 2}
+                [row] = pull_checks({f"pull:{REPO}": record}, [REPO])
+                self.assertNotIn("discard", row["recovery"].lower())
+                self.assertIn("base branch", row["recovery"])
+                self.assertIn("remote access", row["recovery"])

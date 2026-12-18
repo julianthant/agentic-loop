@@ -1,5 +1,5 @@
 import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, personWait, settled, type Ref, type Row } from './model.ts'
-import { decisionNotes, excerptOf, type DecisionNote } from './attention.ts'
+import { decisionNotes, excerptOf, type DecisionNote, type Headline } from './attention.ts'
 import { plannedKind, readiness } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { KIND_LABEL, statusOf } from './roadmap.ts'
@@ -25,6 +25,17 @@ export function boardStatus(row: Row): BoardStatus {
   if (name === 'In Progress') return 'Active'
   if (name === 'Todo' && holdLabel(row)) return 'Held'
   return STATUSES.find((status) => status === name) ?? 'Todo'
+}
+
+export function ticketStatus(row: Row, head: Headline): Pick<Headline, 'kind' | 'label'> {
+  if (boardStatus(row) !== 'Active') {
+    const kind = isOpen(row) ? readiness(row) : 'done'
+    return { kind, label: kind === 'done' ? 'Done' : KIND_LABEL[kind] }
+  }
+  if (head.kind === 'you') return { kind: 'you', label: 'Waiting on operator' }
+  if (head.kind === 'ready') return { kind: 'run', label: 'In progress' }
+  if (head.kind === 'run' && row.round?.state === 'ci_failed') return { kind: 'blk', label: head.label }
+  return { kind: head.kind, label: head.label }
 }
 
 const refName = (ref: Ref, repo: string) => {

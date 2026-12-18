@@ -1,5 +1,6 @@
 import { isOpen, type Row } from '../lib/model.ts'
 import { useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
+import { ticketStatus } from '../lib/active.ts'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
 import { featureReadiness, readiness } from '../lib/ticket-plan.ts'
@@ -11,10 +12,10 @@ import { Empty, Legend, Mark, Pop, StatusBar, Views, card, cn, rowButton } from 
 
 function Status({ m, row }: { m: Model; row: Row }) {
   const head = headlineOf(row, m.haltOf(row))
-  const kind = readiness(row)
+  const { kind, label } = ticketStatus(row, head)
   return (
     <div className="grid min-w-0 gap-2">
-      <Evidence m={m} row={row} label={KIND_LABEL[kind]} className="justify-self-start font-medium"><Mark kind={kind} className="size-3.5" />{KIND_LABEL[kind]}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
+      <Evidence m={m} row={row} label={label} className="justify-self-start font-medium"><Mark kind={kind} className="size-3.5" />{label}<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /></Evidence>
       <Notes notes={head.notes} compact />
       <Chain m={m} row={row} />
       {head.counters && <p className="text-muted-foreground">{head.counters}</p>}

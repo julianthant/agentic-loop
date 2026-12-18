@@ -164,14 +164,15 @@ assert.deepEqual(display(R(34, { card: { status: { name: 'Todo' } } })), { kind:
 const forwarding = R(35, { ...attention('unknown'), ...operatorStep, leases: [lease({ harness: idle, updated_at: NOW })],
   waiting: { questions: [{ id: 'q', text: null }], question_hold: false }, signals: ['Worker replacement failed'] })
 const first = apply(emptyStore, 'issues', REPO, [forwarding], undefined, NOW)
-const refresh = apply(first, 'issues', REPO, [forwarding], undefined, NOW + 50)
+const refreshed = { ...forwarding, leases: [lease({ harness: idle, updated_at: NOW + 50 })] }
+const refresh = apply(first, 'issues', REPO, [refreshed], undefined, NOW + 50)
 const pending = headlineOf(refresh.issues[REPO][0], null, NOW + 55)
 assert.equal(pending.label, 'Syncing status')
 assert.deepEqual(pending.warnings, ['Worker replacement failed'], 'only the temporary ownership warning waits')
 assert.match(headlineOf(refresh.issues[REPO][0], null, NOW + 91).warnings[0], /cannot confirm/, 'refresh cannot extend the grace period')
 const resolved = apply(refresh, 'issues', REPO, [{ ...forwarding, ...decides('Approve the window?') }], undefined, NOW + 56)
 assert.equal(display(resolved.issues[REPO][0]).label, 'Waiting on operator')
-const resuming = { ...forwarding, waiting: null, labels: [{ name: 'wait:operator' }], card: { status: { name: 'Waiting' }, step: { text: 'Preparing the copy' } } }
+const resuming = { ...forwarding, leases: [lease({ harness: idle, updated_at: NOW + 120 })], waiting: null, labels: [{ name: 'wait:operator' }], card: { status: { name: 'Waiting' }, step: { text: 'Preparing the copy' } } }
 const resumed = apply(resolved, 'issues', REPO, [resuming], undefined, NOW + 120)
 assert.equal(headlineOf(resumed.issues[REPO][0], null, NOW + 121).label, 'Syncing status')
 assert.match(headlineOf({ ...resumed.issues[REPO][0], leases: [] }, null, NOW + 121).warnings[0], /cannot confirm/)

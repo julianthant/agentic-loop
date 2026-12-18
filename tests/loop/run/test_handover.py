@@ -10,7 +10,7 @@ from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
 from fleet.store import Decision, DecisionsStore, LeaseSession, StoreError, open_project
-from tests.loop.run.support import MACHINE, ROUTE, AskerCase, drain_relays
+from tests.loop.run.support import MACHINE, ROUTE, STALLED, AskerCase, drain_relays
 from tests.loop.run.test_isolation import question, reply, until
 
 OTHER = "example-org/other-app"
@@ -229,7 +229,7 @@ class HandoverTest(AskerCase):
             if not snapshots:
                 snapshots.append(rows)
                 taken.set()
-                resume.wait(10)
+                resume.wait(STALLED)
             return rows
 
         self.enterContext(patch.object(DecisionsStore, "journaled", snapshot))
@@ -237,11 +237,11 @@ class HandoverTest(AskerCase):
             stale = executor.submit(self.poll)
             self.assertTrue(taken.wait(5))
             self.poll()
-            drain_relays()
+            drain_relays(held=1)
             [sent] = self.calls("send_mail")
             self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
             self.poll()
-            drain_relays()
+            drain_relays(held=1)
             self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
             resume.set()
             stale.result(timeout=5)

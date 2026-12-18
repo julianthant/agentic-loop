@@ -18,10 +18,10 @@ from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
 from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.binding import require_run
-from fleet.loop.run.briefs import session_lines
+from fleet.loop.run.briefs import ruling_lines, session_lines
 from fleet.loop.run.followups import carries_authority, follow_up_brief
 from fleet.loop.run.inputs import read_ticket, ticket_kind
-from fleet.loop.run.resume import resume_lines
+from fleet.loop.run.resume import UNREADABLE, read_state, resume_lines, status_lines
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca
 from fleet.orca.worker_environment import lease_environment
@@ -33,12 +33,23 @@ TRANSITION = "Transition: hard"
 def promotion_brief(project, info, *, progress=None, base_branch=None):
     target = f"{project.repository}#{info.issue}"
     goal, limits = follow_up_brief(project, info, target)
+    worktree = project.root if base_branch else None
+    override_rulings = ruling_lines(progress, info.comments) if progress else []
+    if progress is not None:
+        try:
+            state = read_state(progress, worktree, base_branch)
+        except UNREADABLE:
+            state = {}
+    else:
+        state = {}
     return "\n".join([
         goal or f"Implement {target} and hand off the pushed head with fleet done.",
         "Role: load the worker skill.",
         "Follow this repository's coder controls in README.md.",
         f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
-        *(resume_lines(progress, project.root if base_branch else None, base_branch) if progress else ()),
+        *override_rulings,
+        *status_lines(info, state=state, worktree=worktree),
+        *(resume_lines(progress, worktree, base_branch, state=state) if progress else ()),
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
         *limits,

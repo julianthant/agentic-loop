@@ -3,11 +3,11 @@ import re
 import shlex
 from pathlib import Path
 
-from fleet.loop.escalation import timestamp, trusted
-from fleet.loop.run.followups import follow_up_brief, is_read_only
+from fleet import journal
+from fleet.loop.run.followups import changed_at, follow_up_brief, is_read_only
 from fleet.loop.run.gates import is_gate_round
 from fleet.loop.run.parked_wait import clocked
-from fleet.loop.run.resume import UNREADABLE, read_state, resume_lines
+from fleet.loop.run.resume import UNREADABLE, read_state, resume_lines, status_lines
 from fleet.orca import OrcaError
 
 
@@ -38,8 +38,7 @@ def progress_path(root, issue):
 
 
 def ruling_lines(progress, comments, *, orca=None):
-    rulings = [(timestamp(row.get("created_at")), row["body"]) for row in trusted(comments)
-               if row["body"].startswith("Ruling:")]
+    rulings = [(changed_at(row), row["body"]) for row in journal.trusted_rulings(comments)]
     if not rulings:
         return []
     since = progress_mtime(progress, orca)
@@ -91,6 +90,16 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
         goal = (f"{work} {target} on its pushed head and hand back with fleet done." if same_head
                 else f"{work} {target} and hand off the pushed fix with fleet done.")
+    override_rulings = ruling_lines(progress, info.comments, orca=orca)
+    local_worktree = worktree or remote_worktree
+    brief_state = state
+    if restarted and brief_state is None:
+        try:
+            brief_state = read_state(progress, local_worktree, project.base_branch, orca=orca)
+        except UNREADABLE:
+            brief_state = {}
+    elif not restarted and brief_state is None and orca is not None:
+        brief_state = {}
     lines = [
         goal,
         "Role: load the worker skill.",
@@ -99,8 +108,10 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         f"Work on branch {info.branch} in this worktree.",
         *ticket_lines(info.plan),
         *session_lines(),
-        *ruling_lines(progress, info.comments, orca=orca),
-        *(resume_lines(progress, worktree or remote_worktree, project.base_branch, orca=orca, state=state)
+        *override_rulings,
+        *status_lines(info, state=brief_state, progress=None if orca is not None else progress,
+                      worktree=None if orca is not None else local_worktree),
+        *(resume_lines(progress, local_worktree, project.base_branch, orca=orca, state=brief_state)
           if restarted else ()),
         f"Keep your progress in {progress}.",
     ]
@@ -200,8 +211,8 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
                          orca=orca if remote else None)
     if not state.notes or is_read_only(project, info):
         return brief
-    if remote_state is not None:
-        contents = remote_state.get("progress", "")
+    if remote_state is not None and remote_state.get("progress") is not None:
+        contents = remote_state["progress"]
     elif remote:
         code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
         if code:

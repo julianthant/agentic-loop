@@ -1,17 +1,29 @@
 import assert from 'node:assert/strict'
-import { healthView, type SystemHealth } from './system-health.ts'
+import { healthView, parseHealth, type SystemHealth } from './system-health.ts'
 
-const row = (name: string, status: SystemHealth['status'] = 'healthy', recovery: string | null = null) => ({ name, status, detail: `${name} detail`, recovery })
-const report = (checks: SystemHealth['checks']): SystemHealth => ({ scope: 'fleet', status: 'healthy', roadmap_only: false, checks, projects: [] })
+type Row = SystemHealth['checks'][number]
+const row = (name: string, group: string, status: SystemHealth['status'] = 'healthy', recovery: string | null = null): Row =>
+  ({ name, group, status, detail: `${name} detail`, recovery })
+const report = (checks: Row[], alerts: Row[] = []): SystemHealth =>
+  ({ scope: 'fleet', status: 'healthy', roadmap_only: false, checks, alerts, projects: [] })
 
-const calm = healthView(report([row('Roadmap'), row('GitHub'), row('Code')]))
-assert.deepEqual(calm.attention, [], 'a healthy fleet has nothing to call out')
-assert.deepEqual(calm.healthy, ['Roadmap', 'GitHub', 'Code'], 'healthy checks collapse to their names')
-assert.equal(calm.summary, 'All 3 checks healthy')
+const all = [row('Roadmap', 'Service'), row('Databases', 'Service'), row('Fleet loop', 'Loop'), row('Workers', 'Loop'),
+  row('GitHub REST', 'GitHub'), row('Accounts', 'Accounts')]
+const calm = healthView(report(all, [row('Stuck tickets', 'Tickets', 'degraded', 'Review them')]))
+assert.equal(calm.summary, '4 of 4 healthy', 'the popover leads with healthy groups, not checks')
+assert.deepEqual(calm.groups.map((g) => [g.name, g.status, g.failing.length]),
+  [['Service', 'healthy', 0], ['Loop', 'healthy', 0], ['GitHub', 'healthy', 0], ['Accounts', 'healthy', 0]], 'groups keep a fixed order')
+assert.ok(!JSON.stringify(calm).includes('Stuck tickets'), 'ticket alerts are not part of Fleet health')
 
-const mixed = healthView(report([row('Roadmap'), row('Lease expired', 'degraded', 'Restart it'), row('GitHub'), row('Databases', 'critical'), row('Workers', 'degraded')]))
-assert.deepEqual(mixed.attention.map((r) => r.name), ['Databases', 'Lease expired', 'Workers'], 'critical first, then degraded, in report order')
-assert.equal(mixed.attention[1].recovery, 'Restart it', 'a problem keeps its detail and recovery')
-assert.deepEqual(mixed.healthy, ['Roadmap', 'GitHub'])
-assert.equal(mixed.summary, '2 of 5 checks healthy')
+const down = healthView(report([...all.slice(0, 4), row('GitHub REST', 'GitHub', 'degraded', 'Wait for the reset'), row('GitHub', 'GitHub'),
+  row('Accounts', 'Accounts'), row('Roadmap servers', 'Service', 'critical', 'Inspect ps')]))
+assert.equal(down.summary, '2 of 4 healthy')
+assert.deepEqual(down.groups.map((g) => g.status), ['critical', 'healthy', 'degraded', 'healthy'], 'a group is as bad as its worst check')
+assert.deepEqual(down.groups[2].failing.map((c) => [c.name, c.recovery]), [['GitHub REST', 'Wait for the reset']], 'an unhealthy group names the failing check and what to do')
+assert.equal(down.groups[0].count, 3)
+
+const legacy = healthView({ ...report([]), checks: [{ name: 'Roadmap', status: 'healthy', detail: 'Running', recovery: null }] })
+assert.deepEqual(legacy.groups.map((g) => g.name), ['Service'], 'a check with no group counts as Service')
+
+assert.equal(parseHealth({ ...report(all), alerts: [row('Lease expired', 'Tickets', 'degraded', 'Verify')] }).status, 'healthy', 'alerts do not raise the status')
 console.log('system health ok')

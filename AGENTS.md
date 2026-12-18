@@ -21,4 +21,6 @@ version=$(bin/fleet --version) && test "$version" = "$status"
 git ls-files -z | python3 -m tests.test_architecture
 ```
 
+The suite gives itself a temporary home and a resolved temporary directory in `tests/__init__.py`, so it shares no host locks with a running Fleet or another test run. A test waits on an event, not for an interval, and a wait that never ends fails by name.
+
 The architecture check inspects tracked filenames and contents, Python imports and process APIs, and file lengths. Review enforces the remaining rules.

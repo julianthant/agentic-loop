@@ -136,6 +136,9 @@ export function withSignals(rows: Row[], result: LoopResult | null | undefined, 
   }
   mark(result?.decisions, (flag) => `Loop decision: ${flag.reason}`)
   mark(result?.uncertain_replacements, (flag) => `Uncertain replacement (${flag.role}): ${flag.reason}`)
+  mark(result?.actions.filter(({ kind, state }) => (kind === 'handoff' || kind === 'move') && state.startsWith('failed'))
+    .map(({ repository, issue, role }) => ({ repository, issue, role, reason: 'check the worker and the loop log before retrying' })),
+    (flag) => `Handoff failed (${flag.role}): ${flag.reason}`)
   return signals.size ? rows.map((row) => (signals.has(row.number) ? { ...row, signals: signals.get(row.number) } : row)) : rows
 }
 

@@ -75,7 +75,7 @@ class WatchdogTest(TestCase):
         self.assertEqual(exits, [1])
         self.assertIn("did not answer", log)
         self.assertIn("tracking is hung", log)
-        self.assertIn("Thread 0x", log)
+        self.assertRegex(log, r"(?m)^(Current thread|Thread) 0x")
 
     def test_a_hung_status_handler_dumps_stacks_and_exits(self):
         port = self.serve(SlowTracking(None))

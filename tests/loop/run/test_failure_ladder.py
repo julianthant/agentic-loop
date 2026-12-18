@@ -235,3 +235,17 @@ class LoopLadderTest(base.RoundCase):
         self.assertEqual(len(self.starts()), 3)
         self.assertIn("fleet escalate 1 --reason", self.starts()[-1]["brief"])
         self.assertIn(base.FAILURE, self.starts()[-1]["brief"])
+
+
+class PromotedParkTest(base.RoundCase):
+    def test_a_promoted_round_closes_the_parked_lower_tier_coder_instead_of_waking_it(self):
+        original = self.make_parkable()
+        self.push()
+        with open_project(self.project.database) as store, store._connection:
+            store._connection.execute("UPDATE tickets SET tier = 'hard' WHERE issue = 1")
+        self.runs(base.run())
+        for _ in range(4):
+            self.check()
+        calls = self.orcas["mac"].calls
+        self.assertEqual([fields for verb, fields in calls if verb == "send_mail"], [])
+        self.assertIn(("close_terminal", {"terminal": original.terminal}), calls)

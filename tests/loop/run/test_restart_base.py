@@ -56,9 +56,12 @@ class RestartBaseTest(LoopCase):
         remote.environment, remote.timeout = "paired", 30
 
         def destination(argv, timeout):
-            self.assertEqual(argv, ["git", "-C", remote.worktrees["task/a"], "rev-parse", "--verify", "HEAD^{commit}"])
             self.assertIn("stop_worker", [name for name, _ in self.orcas["mac"].calls])
+            if argv[0] == "python3":
+                self.assertIn(remote.worktrees["task/a"], argv)
+                return 0, '{"progress": "", "log": [0, ""], "status": [0, ""]}'
             self.assertEqual(remote.workers, [])
+            self.assertEqual(argv, ["git", "-C", remote.worktrees["task/a"], "rev-parse", "--verify", "HEAD^{commit}"])
             return 0, "2" * 40
 
         with patch.object(remote, "terminal_output", side_effect=destination) as read:
@@ -67,7 +70,7 @@ class RestartBaseTest(LoopCase):
                     self.replace_coder("pc")
             self.assertEqual(len(self.sessions()), 1)
             session = self.replace_coder("pc")
-        read.assert_called_once()
+        self.assertEqual([call.args[0][0] for call in read.call_args_list].count("git"), 1)
         self.assertEqual(len(remote.workers), 1)
         self.assert_review(session)
 

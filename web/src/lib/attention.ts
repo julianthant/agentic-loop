@@ -80,13 +80,23 @@ function trustWarning(row: Row) {
   return row.attention?.state === 'unknown' || (!row.attention && unsure) ? ['Tracking cannot confirm who has to act on this ticket'] : []
 }
 
-export function headlineOf(row: Row, halt?: string | null): Headline {
+const SYNC_SECONDS = 90
+
+function syncingWait(row: Row, now: number) {
+  if (row.attention?.state !== 'unknown' || row.unknownSince == null || now - row.unknownSince >= SYNC_SECONDS ||
+      row.round?.hold || row.round?.blocked || row.waiting?.question_hold || awaitsOperator(row)) return false
+  const fresh = row.leases.some(lease => lease.harness?.liveness === 'live' && now - lease.updated_at < SYNC_SECONDS)
+  return fresh && (row.waiting?.questions.some(q => !q.text) || row.labels?.some(label => label.name === 'wait:operator'))
+}
+
+export function headlineOf(row: Row, halt?: string | null, now = Date.now() / 1000): Headline {
   const kind = isOpen(row) ? kindOf(row) : 'done'
   const status = statusOf(row)
   const signals = row.signals ?? []
   const halted = halt ? [halt] : []
   if (!isOpen(row) && !isMerged(row)) return { label: 'Closed', kind, notes: [], counters: null, warnings: [...signals, ...halted], question: false, fleet: null }
 
+  const syncing = syncingWait(row, now)
   const notes: Note[] = []
   const decisions = decisionNotes(row)
   const asked = isMerged(row) ? [] : questionsOf(row)
@@ -96,7 +106,7 @@ export function headlineOf(row: Row, halt?: string | null): Headline {
   }
   for (const { lead, full } of asked) notes.push({ lead, full, label: decisions.length ? 'Worker question' : notes.length ? 'Another question' : null, tone: decisions.length ? 'muted' : 'you' })
   if (!notes.length && status.step) notes.push({ ...excerptOf(status.step), label: null, tone: 'muted' })
-  if (!notes.length && status.label === 'Worker question') notes.push({ lead: NO_TEXT, full: null, label: null, tone: 'you' })
+  if (!syncing && !notes.length && status.label === 'Worker question') notes.push({ lead: NO_TEXT, full: null, label: null, tone: 'you' })
   const block = isMerged(row) ? null : liveBlock(row)?.trim()
   if (block && block !== status.step?.trim() && !personWait(block) && !decisionsOf(row).some(({ text }) => text?.trim() === block))
     notes.push({ ...excerptOf(block), label: notes.length ? 'Recorded block' : null, tone: 'blk' })
@@ -106,8 +116,8 @@ export function headlineOf(row: Row, halt?: string | null): Headline {
 
   const shown = [status.step, block, row.round?.blocked, row.card?.step?.text].filter((text): text is string => !!text?.trim())
   return {
-    label: status.label, kind, notes, counters: status.counters, question: asked.length > 0 && !decisions.length, fleet,
-    warnings: [...[...decisions, ...asked].flatMap((q) => q.warning ?? []), ...trustWarning(row),
+    label: syncing ? 'Syncing status' : status.label, kind: syncing ? 'wait' : kind, notes, counters: status.counters, question: asked.length > 0 && !decisions.length, fleet,
+    warnings: [...[...decisions, ...asked].flatMap((q) => q.warning ?? []), ...(syncing ? [] : trustWarning(row)),
       ...signals.filter((signal) => !shown.some((text) => signal.endsWith(`: ${text.trim()}`))), ...halted],
   }
 }

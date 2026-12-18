@@ -1,5 +1,6 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import { Fragment, createContext, useContext, type ReactNode } from 'react'
+import { ticketStatus } from '../lib/active.ts'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
 import { isFeature, isOpen, type Row } from '../lib/model.ts'
@@ -180,7 +181,8 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge kind={fs ? featureReadiness(row, fs.tickets) : isOpen(row) ? readiness(row) : 'done'} />
+        {fs && <StatusBadge kind={featureReadiness(row, fs.tickets)} />}
+        {head && <StatusBadge {...ticketStatus(row, head)} />}
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
       </div>

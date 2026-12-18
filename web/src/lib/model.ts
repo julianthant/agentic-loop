@@ -25,6 +25,7 @@ export type Contract = {
   findings: { field: string; code: string; message: string; conclusive: boolean }[]
 }
 export type Row = {
+  unknownSince?: number
   fleet_ticket?: FleetTicket
   tracking_ticket?: 'feature' | 'parent' | 'coordination'
   resolved_wait?: { closed: string; remaining: string }
@@ -46,8 +47,14 @@ export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, custody
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
-export function apply(store: Store, name: string, repo: string | null, data: unknown, number?: number): Store {
-  if (name === 'issues' && repo && Array.isArray(data)) return { ...store, issues: { ...store.issues, [repo]: data as Row[] } }
+export function apply(store: Store, name: string, repo: string | null, data: unknown, number?: number, now = Date.now() / 1000): Store {
+  if (name === 'issues' && repo && Array.isArray(data)) {
+    const previous = new Map(store.issues[repo]?.map(row => [row.number, row.unknownSince]))
+    const rows = (data as Row[]).map(row => row.attention?.state === 'unknown'
+      ? { ...row, unknownSince: previous.get(row.number) ?? now }
+      : row)
+    return { ...store, issues: { ...store.issues, [repo]: rows } }
+  }
   if (name === 'milestones' && repo && data) return { ...store, milestones: { ...store.milestones, [repo]: toList(data) } }
   if ((name === 'loop' || name === 'loop_check') && data) return { ...store, loop: data as LoopState }
   if (name === 'accounts' && data) return { ...store, accounts: data as AccountsState }

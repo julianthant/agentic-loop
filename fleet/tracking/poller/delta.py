@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from .quota import BudgetReached, PollUnavailable
 
 RECONCILE = 3600
+OVERLAP = 60
 
 
 class Feed:
@@ -31,9 +32,14 @@ class Feed:
             data = merge(self.data, changes(self.since))
             if data == self.data:
                 return self.data
-        self.since = datetime.fromtimestamp(int(start) - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.since = datetime.fromtimestamp(int(start) - OVERLAP, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.data = data
         return data
+
+    def add(self, rows):
+        if rows:
+            self.data = self.data | rows
+        return self.data
 
 
 def discussions(before, rows, repository):

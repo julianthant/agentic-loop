@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fleet.github.client import GitHubError
 from fleet.loop.decide import Ticket
 from fleet.loop.run import ladder
+from fleet.post_signature import FLEET, signed
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.rounds import ROUND_LIMIT, plan
 from fleet.store import LeaseSession, open_project
@@ -102,7 +103,7 @@ class ClimbCase(unittest.TestCase):
         self.loop = SimpleNamespace(machine={"failure_ladder": True}, tracking=self.tracking, log=print)
         self.posted = []
         self.enterContext(patch("fleet.loop.run.ladder.GitHub", return_value=SimpleNamespace(
-            comment=lambda repo, number, body: self.posted.append((number, body)) or "https://c/1")))
+            comment=lambda repo, number, body, *, by: self.posted.append((number, signed(body, by))) or "https://c/1")))
         self.resets = []
 
     def seed(self, state):
@@ -161,6 +162,7 @@ class ClimbTest(ClimbCase):
         self.assertEqual(state.ci_rounds, ROUND_LIMIT)
         [(number, body)] = self.posted
         self.assertEqual(number, 1)
+        self.assertTrue(body.endswith(f"\n\n{FLEET}"))
         self.assertIn("https://d/2", body)
         self.assertIn(f"{REPO}#2", body)
         self.assertIn(f"https://github.com/{REPO}/actions/runs/101", body)

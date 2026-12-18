@@ -7,6 +7,7 @@ from fleet.loop.escalation import NEXT_TIER, RED, trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import rounds
 from fleet.loop.run.gates import is_gate_round
+from fleet.post_signature import FLEET
 from fleet.store import open_project
 from fleet.store.ladder import advise_round, clear_ladder, fail_round, ladder_steps, promote_round
 
@@ -149,7 +150,7 @@ def end_ticket(loop, project, issue, tier, mark, cause=None):
         with open_project(project.database) as store:
             steps = ladder_steps(store, issue)
         GitHub().comment(repo, issue, report(issue, tier, mark, steps, diagnoses,
-                                             blocked_behind(loop, repo, issue), cause=cause))
+                                             blocked_behind(loop, repo, issue), cause=cause), by=FLEET)
     loop.tracking.write_labels(repo, issue, {FAILED_LABEL}, set())
 
 

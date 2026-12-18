@@ -246,7 +246,7 @@ class ClimbTest(ClimbCase):
         spent = self.seed(replace(advised, ci_rounds=ROUND_LIMIT))
         expected = ROUND_LIMIT + ladder.ADVISED_ROUNDS
 
-        def fail_comment(*args):
+        def fail_comment(*args, by):
             raise GitHubError("temporary GitHub failure")
 
         with patch("fleet.loop.run.ladder.GitHub", return_value=SimpleNamespace(comment=fail_comment)):

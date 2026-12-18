@@ -27,7 +27,7 @@ export function boardStatus(row: Row): BoardStatus {
 }
 
 export function ticketStatus(row: Row, head = headlineOf(row)): Pick<Headline, 'kind' | 'label'> {
-  if (!isOpen(row)) return { kind: 'done', label: 'Done' }
+  if (!isOpen(row) || head.kind === 'done') return { kind: 'done', label: 'Done' }
   const kind = displayKind(row, head.kind)
   if (!activeTicket(row)) return { kind, label: KIND_LABEL[kind] }
   if (kind === 'you') return { kind, label: 'Waiting on operator' }

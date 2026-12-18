@@ -158,6 +158,7 @@ Bugs add `Observed:`, `Expected:` and `Reproduction:`. See [authoring examples](
 Fleet reads the project and open milestone from tracking (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set).
 It validates the brief and references before writing, then uses `gh` to publish the issue and verify its links, labels and milestone before adding the card.
 Fleet initializes missing work status to Todo and prints `{"number", "url"}`. After a partial write, use the reported `--issue <n>` command to resume.
+In a running project the loop then selects the new Task or Bug by itself ([selection](docs/tickets.md#running-a-project)); `tickets.auto_select = false` in `fleet.toml` turns that off.
 See [ticket briefs and the audit](docs/tickets.md) for exact fields and the read-only `fleet ticket --audit` report.
 
 ## Orchestrator controls
@@ -184,7 +185,8 @@ environment, so set those in the shell profile.
   or `ui`. A missing `Tier:` line is `normal`. With no `Kind:` line, a Tier line that opens with `UI` makes the ticket
   Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other value (`research`, `backend, hard`), a
   Kind other than `backend` or `ui`, or a variant, indented or duplicate line starts nowhere: the loop and `fleet start`
-  report `waiting: unknown tier '<value or line>'; the tiers are ...`.
+  report `waiting: unknown tier '<value or line>'; the tiers are ...`. `fleet ticket` refuses such a body before any
+  write, and also `Kind: ui` on a tier with no Claude route, so only an issue written by hand can reach that wait.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file and transfers the lease. The replaced coder's terminal is closed and its process confirmed gone before the new coder starts; an unconfirmed stop starts nothing and holds the ticket as an uncertain replacement until `fleet release`. Loop account switches and `fleet reroute` follow the same rule. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet decisions settle <message-id> --reason <text>` dismisses an obsolete notice such as a stuck alert and logs the reason. Fleet refuses manual settlement of worker questions and stop requests, even before forwarding or when it cannot find the project. Answer in the mail session that received the request. If a ruling is already on the issue, point the worker to it in that reply. If you already replied, let Fleet finish delivery. A settled stuck item whose round or card Step records a wait (`Waiting on: issue:<n>`, `ticket:<n>`, `operator`, `ci`, ...) stays off the list while that wait holds; it returns when the round's recorded `Waiting on:` text or card Step changes, the wait is removed, the round moves, or seven days after the settlement. The wait is read from the round, never from the item's text, and a check that cannot see the round or shows no flag for it keeps the settlement. A stuck round with no recorded wait returns at the next check. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
@@ -217,7 +219,9 @@ The `held`, `later` and `failed` labels and the `Needs you` Agent state hold a t
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
-The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open.
+The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open, for at most `[loop] wait_minutes` (default 30; 0 turns the clock off).
+When a live coder's oldest unanswered question, or its recorded `Waiting on: operator` step, is older than that, the loop mails the coder once to proceed on its own recommendation, settles the question with a logged reason and applies the liveness rules again.
+A question or wait that names `operator sign-in`, `operator live run`, `operator production release` or `operator preview` has no clock, and neither has a wait on a ticket, CI, review, the base or a custody queue ([coding rounds](docs/rounds.md)).
 An ended coder restarts with its saved answer. Every restart keeps the coder tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
@@ -247,8 +251,8 @@ An off-base branch or tracked edits skip the merge. Git refuses updates that wou
 Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
 one decision for the orchestrator, which clears when the pull succeeds.
 
-Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts
-and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
+Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts,
+wait-clock mails and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
 to resume, or run `fleet start <n>` for a manual start. `failure_ladder = false` turns off the [failure ladder](docs/failure-ladder.md) (default `true`). A project in a [landing transition](docs/landing-batches.md) keeps finishing that landing work while paused. The CLI flag `--paused` lasts until restart.
 On reload failure, the loop keeps the last good config and reports `result.config_error` on
 `/api/loop`. Changing the local host or a bound Orca target requires a restart.

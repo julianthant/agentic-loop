@@ -176,6 +176,13 @@ class FieldsTest(TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(found(audit(ticket(**changes))), expected)
 
+    def test_a_ui_ticket_on_a_tier_without_a_claude_route_is_flagged(self):
+        row = ticket(body=BODY.replace("Kind: backend", "Kind: ui"), labels=[{"name": "tier:normal"}, {"name": "kind:ui"}])
+        result = audit(row)
+        self.assertEqual(found(result), {("Kind", "invalid")})
+        self.assertIn("tier 'normal' has none; tiers with one: none", result["findings"][0]["message"])
+        self.assertEqual(found(audit(row, tiers=TIERS | {"normal": ["claude/a/low"]})), set())
+
     def test_unreadable_tiers_leave_the_route_inconclusive(self):
         result = audit(tiers=None)
         self.assertEqual((result["status"], result["stale"], result["findings"]), ("inconclusive", ["tiers"], []))

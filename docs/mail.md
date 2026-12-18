@@ -13,6 +13,12 @@ batch and sorts each message by type:
 The list lives in the `decisions` table of the accounts database and is served at
 `GET /api/decisions` and as the `decisions` event on the tracking stream. An item leaves when its
 answer has been relayed, or when the sender's Dispatch has ended and Orca refuses the reply.
+A live coder's question also leaves when its [wait clock](rounds.md) runs out: after `[loop] wait_minutes`
+(default 30; 0 turns it off) without an answer, the loop mails the coder to proceed on its own recommendation
+and settles the question with the log line `settled: no answer in N minutes; the coder proceeds on its own
+recommendation`. A reply that arrives after that is dropped with a log line. A question that names
+`operator sign-in`, `operator live run`, `operator production release` or `operator preview`
+waits for a person and has no clock.
 The same endpoint includes stuck tickets from the loop's latest check. Red CI and FIX round limits
 do not appear there while the [failure ladder](failure-ladder.md) is on, and neither does a
 hard-tier after-advice flag; the ladder asks for advice, promotes or ends the ticket itself. With

@@ -2,13 +2,14 @@ import unittest
 from dataclasses import replace
 from time import time
 
+from fleet.github.client import GitHubError
 from fleet.loop.decide.ui_review import skips_review
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.store.accounts import AccountKey, UsageReading
 
 from .support import MACHINE, REPO, ROUTE
 from .test_review_rounds import ReviewCase
-from .test_rounds import SHA
+from .test_rounds import SHA, run
 
 CLAUDE = "claude/opus/medium"
 UI_BODY = "Tier: normal\nKind: ui\nBranch: `task/a`"
@@ -68,3 +69,27 @@ class UiReviewLoopTest(ReviewCase):
         self.green()
         self.check()
         self.assertEqual((self.reviewers(), self.ticket().state), ([], "push"))
+
+
+class UiClearanceTest(ReviewCase):
+    def setUp(self):
+        super().setUp()
+        self.loop.projects = [replace(self.project, ui_review=False)]
+        self.tracking.rows[0]["body"] = UI_BODY
+
+    def test_a_moved_branch_holds_ui_clearance_with_one_decision(self):
+        self.push()
+        self.remote_head.return_value = "8" * 40
+        self.runs(run(conclusion="success"))
+        for _ in range(3):
+            result = self.check()
+        self.assertEqual(self.ticket().state, "ci_green")
+        self.assertEqual([entry["reason"][:30] for entry in result["decisions"]], ["task/a moved from the handed-o"])
+
+    def test_an_unavailable_head_defers_ui_clearance(self):
+        self.push()
+        self.remote_head.side_effect = GitHubError("GitHub is down")
+        self.runs(run(conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.ticket().state, self.ticket().blocked, self.leases()), ("ci_green", None, []))

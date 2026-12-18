@@ -14,6 +14,7 @@ class UiReviewSettingTest(unittest.TestCase):
     def project_root(self, extra):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / "fleet.toml").write_text(EXAMPLE + extra)
+        (root / ".gitignore").write_text("roadmap/\n")
         write_workflows(root, "checks.yml", "release.yml")
         return root
 

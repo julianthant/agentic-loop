@@ -40,7 +40,8 @@ class UiBriefTest(unittest.TestCase):
 class UiReviewLoopTest(ReviewCase):
     def setUp(self):
         super().setUp()
-        self.loop.machine = {**MACHINE, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, CLAUDE]}}
+        self.loop.machine = {**MACHINE, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, CLAUDE]},
+                             "accounts": {**MACHINE["accounts"], "acct-claude": {"agent": "claude", "hosts": ["mac"]}}}
         self.accounts.record_pass({AccountKey("mac", "claude", "acct-claude"): UsageReading(time(), ())}, now=time())
         self.tracking.rows[0]["body"] = UI_BODY
 

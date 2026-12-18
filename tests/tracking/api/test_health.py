@@ -6,6 +6,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -18,7 +19,7 @@ from fleet.cli.track import TrackingError
 from fleet.orca.processes import counts
 from fleet.store import open_project
 from fleet.tracking.api import Project, Tracking, make_server
-from fleet.tracking.api.health import health, loop_checks, worker_checks
+from fleet.tracking.api.health import GROUPS, check, health, loop_checks, report, worker_checks
 
 from .fakes import FakePoller
 from .test_worker_settings import CONFIG, REPO
@@ -132,6 +133,42 @@ class HealthTest(TestCase):
                          ["Handoff overdue", "Possible orphaned workers", "Stuck tickets"])
         self.assertIn("1 old dispatch", str(checks))
         self.assertNotIn("two", str(checks))
+
+    def test_checks_fall_into_infrastructure_groups(self):
+        self.tracking.accounts.record_check("loop", {"checked_at": time()})
+        groups = {row["name"]: row["group"] for row in health(self.tracking, False)["checks"]}
+        self.assertEqual({name: groups.get(name) for name in (
+            "Roadmap", "Roadmap servers", "Configuration", "Databases", "Fleet loops", "Fleet loop", "Workers",
+            "GitHub", "GitHub REST", "GitHub GraphQL", "Accounts")}, {
+            "Roadmap": "Service", "Roadmap servers": "Service", "Configuration": "Service", "Databases": "Service",
+            "Fleet loops": "Loop", "Fleet loop": "Loop", "Workers": "Loop",
+            "GitHub": "GitHub", "GitHub REST": "GitHub", "GitHub GraphQL": "GitHub", "Accounts": "Accounts"})
+        self.assertTrue(set(groups.values()) <= set(GROUPS))
+
+    def test_ticket_alerts_leave_the_overall_status(self):
+        row = SimpleNamespace(exited=False, session=SimpleNamespace(dispatch="one"), harness=None,
+                              updated_at=10, repository=REPO, issue=4, role="coder")
+        rows = [*worker_checks([row], set(), set(), 2, [], None, False, 1000),
+                *loop_checks({"checked_at": 100, "uncertain_replacements": [{}],
+                              "actions": [{"kind": "handoff", "repository": REPO, "issue": 4, "state": "failed"}]}, False, 101)]
+        body = report("fleet", False, rows, [])
+        self.assertEqual(body["status"], "healthy", body)
+        self.assertEqual([a["name"] for a in body["alerts"]], ["Lease expired", "Stuck tickets", "Worker ownership", "Handoff"])
+        self.assertEqual({c["group"] for c in body["checks"]}, {"Loop"})
+        self.assertEqual({a["group"] for a in body["alerts"]}, {"Tickets"})
+        self.assertEqual(report("fleet", False, [check("Roadmap", "Down", "Restart it", critical=True, group="Service")], [])["status"], "critical")
+
+    def test_cli_prints_groups_and_counts_ticket_alerts_apart(self):
+        body = report("fleet", False, [check("Roadmap", "Running", group="Service"),
+                                       check("GitHub REST", "0 points available", "Wait for the reset.", group="GitHub"),
+                                       check("Stuck tickets", "2 unresolved alerts", "Review them.", group="Tickets")], [])
+        with patch("fleet.cli.health.api", return_value=body), redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(["health"]), 1)
+        text = out.getvalue()
+        self.assertIn("1 of 2 groups healthy", text)
+        self.assertIn("GitHub REST", text)
+        self.assertIn("Ticket alerts · 1", text)
+        self.assertNotIn("Review them.", text)
 
     def test_process_listing_excludes_shell_commands_and_other_verbs(self):
         output = "Python /opt/bin/fleet serve a\npython3 /opt/bin/fleet loop a\nfleet loop b\nzsh -c fleet loop\nfleet health"

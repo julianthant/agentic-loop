@@ -111,7 +111,7 @@ def wake_or_close(loop, project, state, request, current_head, *, managed):
             return "ticket changed"
         if parked.closed:
             return None
-        reason = ineligible(loop, parked)
+        reason = "tier changed" if parked.session.tier != state.tier else ineligible(loop, parked)
         if reason is None:
             reason = admit(loop, project, store, state, parked, request, managed=managed)
         if reason is not None:

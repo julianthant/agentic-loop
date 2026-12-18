@@ -1,18 +1,18 @@
 from functools import partial
-from pathlib import Path
 
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import batch_prepare, conflicts, gate_proof, landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.briefs import progress_path
-from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
-from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import exited, stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_record, gate_round_notes, handed_back_at,
                                   landing_ci_allowed, update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.landing_checks import (METADATA_TIMEOUT, LandingWait as LandingWait, landing_metadata,
+                                           metadata_pending, missing_metadata, retry_landing, retry_required_checks)
+from fleet.loop.run.landing_git import prepare_push, remove_finder_files
+from fleet.loop.run.landing_receipt import finish_merged as finish_merged
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
 from fleet.orca.prune import checkout_path
@@ -20,11 +20,8 @@ from fleet.store import open_project
 from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
-METADATA_TIMEOUT = 600
 NO_BASE = "no fresh base branch head for landing"
 
-class LandingWait(TrackingError):
-    pass
 
 def job_key(state):
     return (state.repository, "round " + state.state, state.issue, state.head_sha, state.dispatch)
@@ -144,41 +141,6 @@ def advance_landing(loop, project, state):
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
-
-
-def remove_finder_files(git):
-    if git.ticket_checkout():
-        git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
-
-
-def prepare_push(git, reviewed, base):
-    if not git.checked("status", "--porcelain", "--ignore-submodules=none"):
-        return git.prepare(reviewed, base)
-    if not git.ticket_checkout():
-        raise LandingWait("landing worktree does not match the ticket branch")
-    if git.checked("rev-parse", "HEAD") == reviewed:
-        git.fetch_base(base)
-        _, paths = git.merge_tree(reviewed, base)
-        if paths:
-            return None, paths
-    remove_finder_files(git)
-    if git.checked("status", "--porcelain", "--ignore-submodules=none"):
-        raise LandingWait("landing worktree has local changes")
-    return git.prepare(reviewed, base)
-
-
-def finish_merged(loop, project, state, store, row):
-    repo, issue = state.key
-    numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
-    pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
-    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True, root=project.root)
-    if action in ("none", "open"):
-        return False
-    if action == "mismatch":
-        store.hold_round(state, MISMATCH, replace=state.blocked)
-    elif settle_merged(store, state, pull):
-        clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
-    return True
 
 
 def base_head(project):
@@ -319,82 +281,3 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             store.hold_round(state, approval.WAIT)
     elif not update_gate(store, state, gate_proof.pending(project, git, info.gate, fresh, state.head_sha)).blocked and store.serial_landing(repo):
         pulls.enable(current, state.head_sha)
-
-
-def missing_metadata(loop, state, checks):
-    if loop.clock() - state.updated_at >= METADATA_TIMEOUT and not any(row["name"] == rounds.METADATA_CHECK for row in checks):
-        raise LandingWait("no required PR metadata check appeared on the landing head within 10 minutes")
-
-
-def metadata_pending(loop, store, state, pulls, pull, runs, checks, sample, metadata_only):
-    name = rounds.METADATA_CHECK
-    rows = [row for row in checks if row["name"] == name]
-    if not rows:
-        if not (metadata_only or metadata.correction(state) or pulls.requires_check(name, pull)):
-            return False
-        pulls.draft(pull)
-        missing_metadata(loop, state, checks)
-        return True
-    if metadata.pending(state.head_sha, runs, rows) or any(row["bucket"] in ("pending", "cancel") for row in rows):
-        pulls.draft(pull)
-        return True
-    failed = next((row for row in rows if row["bucket"] == "fail"), None)
-    if not failed:
-        return False
-    pulls.draft(pull)
-    if any(row["bucket"] == "pending" for row in checks):
-        return True
-    errors = metadata.failure_details(loop.tracking, state, failed, runs)
-    fresh = loop.tracking.commit_runs(state.repository, state.head_sha).values()
-    pending, checks = pulls.required_checks(pull)
-    current = pulls.find()
-    if (pending or failed not in checks or metadata.pending(state.head_sha, fresh, rows)
-            or any(row["bucket"] == "cancel" or row["bucket"] == "fail" and row["name"] != name for row in checks)
-            or rounds.latest_run(fresh, state, loop.tracking.task_workflow(state.repository)) != sample
-            or not current or current["autoMergeRequest"]
-            or (current["number"], current["headRefOid"]) != (pull["number"], state.head_sha)):
-        return True
-    failure = rounds.failure_record(state, pulls.base, [pull["number"]], green_ci=not metadata_only,
-                                    metadata=True, failed_title=pull["title"], failed_body=pull["body"])
-    notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "
-             f"roadmap/tickets/{state.issue}/pr-body.md before preparing the empty commit.\n{errors}")
-    store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
-    return True
-
-
-def retry_required_checks(loop, project, store, state, number, failed):
-    notes = "\n".join((f"Required checks failed on {state.head_sha}.",
-                       *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
-    evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
-    retry_landing(loop, project, store, state, number, notes, {"rows": failed}, checks=evidence)
-
-
-def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
-    blocked, parked = landing_tracking.park(loop.tracking, state, project, **compared)
-    failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
-    store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
-
-
-def landing_metadata(loop, project, state, pull, plan=None):
-    if pull and rounds.admitted_failure(state):
-        return metadata.with_closing(state.issue, pull["title"], pull["body"].strip(), plan)
-    path = progress_path(project.root, state.issue).with_name("pr-body.md")
-    parsed = metadata.parse_body(state.issue, pull_body(loop, project, state, path), plan)
-    if not parsed:
-        raise LandingWait("the landing pr-body.md has no Title: first line")
-    return parsed
-
-
-def pull_body(loop, project, state, path):
-    if state.host == loop.local_host:
-        try:
-            return path.read_text(encoding="utf-8")
-        except FileNotFoundError as error:
-            raise LandingWait("the landing pr-body.md is missing") from error
-        except (OSError, UnicodeError) as error:
-            raise LandingWait("the landing pr-body.md could not be read") from error
-    remote = Path(state.worktree) / path.relative_to(project.root)
-    code, body = loop.orcas[state.host].terminal_output(["cat", "--", str(remote)], timeout=15)
-    if code:
-        raise LandingWait("the remote landing pr-body.md could not be read")
-    return body

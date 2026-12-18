@@ -55,7 +55,7 @@ function HealthBody({ health }: { health: SystemHealth }) {
               {group.status === 'healthy' ? `${group.count} ${group.count === 1 ? 'check' : 'checks'} healthy` : `${group.failing.length} of ${group.count} ${group.status}`}
             </span>
           </p>
-          {group.failing.map((row) => <div key={row.name} className="col-start-2 mt-1 grid gap-0.5 text-[13px]">
+          {group.failing.map((row) => <div key={`${row.name} ${row.detail}`} className="col-start-2 mt-1 grid gap-0.5 text-[13px]">
             <p><span className="font-medium">{row.name}</span> <span className="text-muted-foreground">· {row.detail}</span></p>
             {row.recovery && <p>{row.recovery}</p>}
           </div>)}

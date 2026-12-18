@@ -39,6 +39,12 @@ assert.equal(statusOf(marked[2]).signal, 'Uncertain replacement (coder): replace
 assert.equal(statusOf(marked[1]).signal, undefined)
 assert.deepEqual(withSignals([R(1)], null, 'o/p').map((r) => r.signals), [undefined])
 
+const action = { repository: 'O/P', issue: 1, role: 'coder', kind: 'handoff', state: 'failed: private detail' }
+const handed = withSignals([R(1), R(2), R(3), R(4)], result({ actions: [action, { ...action, issue: 2, kind: 'move' },
+  { ...action, issue: 3, state: 'waiting: open question' }, { ...action, issue: 4, kind: 'start' }] }), 'o/p')
+const failedHandoff = ['Handoff failed (coder): check the worker and the loop log before retrying']
+assert.deepEqual(handed.map((r) => r.signals), [failedHandoff, failedHandoff, undefined, undefined], 'a failed handoff or move shows on its ticket, without the private detail')
+
 const decisions = [{ id: 'msg_1', text: null }, { id: 'msg_2', text: 'May #546 edit model.ts?' }]
 const asking = R(5, {
   attention: { state: 'operator', decisions, blockers: [], delivery: null },

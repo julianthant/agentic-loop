@@ -112,7 +112,7 @@ const on2 = { blockers: [{ repository: REPO, number: 2 }] }
 for (const extra of [{}, parkedRound, { leases: [lease({ harness: idle })], round: round() }]) {
   const m = build([R(1, { ...operatorStep, ...extra, ...attention('waiting', on2) }), R(2, { html_url: 'https://github.com/o/p/issues/2' })], [], REPO)
   const row = m.by.get(1)!
-  assert.deepEqual(says(row), ['Waiting', 'wait', ['Waiting for o/p#2']], 'an answered dependent waits on the issue that blocks it')
+  assert.deepEqual(says(row), ['Waiting', 'wait', ['Waits on o/p#2']], 'an answered dependent waits on the issue that blocks it')
   assert.deepEqual(m.blockers(row).map((b) => b.html_url), ['https://github.com/o/p/issues/2'], 'the blocker has a link')
   assert.deepEqual([m.you, m.waiting.map((t) => t.number)], [0, [1]], 'the counts agree that nobody is asked')
 }

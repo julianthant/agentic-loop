@@ -22,7 +22,7 @@ for (const card of [{ status: { name: 'In Progress' } }, { status: { name: 'In P
 }
 for (const name of ['later', 'held']) assert.equal(kindOf(T(1, { labels: [{ name }], blocked_by: [ref(2)] })), 'held')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2)] })), 'wait')
-assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waiting for other/repo#2')
+assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waits on other/repo#2')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')
 
 assert.equal(trackOf(T(1)), null)

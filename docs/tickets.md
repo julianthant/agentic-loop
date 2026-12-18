@@ -24,7 +24,7 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 Each open ticket has one Roadmap status. **Blocked** means an open dependency or a recorded block prevents work. **Held** covers other waits, setup checks and work already underway. **Available** means the ticket has no known hold or blocker. Activation, worker capacity and dispatch checks still apply.
 
-A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
+A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Needs you**.
 
 **Tracking only** lists open features, untyped parents and coordination records. These entries have GitHub issue numbers but no separate worker or PR. Selecting a feature activates its current work tickets.
 

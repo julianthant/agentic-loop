@@ -2,7 +2,7 @@ import { fleetWait, holdLabel, isFeature, isOpen, isTicket, personWait, settled,
 import { decisionNotes, excerptOf, headlineOf, questionsOf, type DecisionNote, type Headline } from './attention.ts'
 import { activeTicket, displayKind, plannedKind } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
-import { KINDS, KIND_LABEL, statusOf, ticketKind, type Kind } from './roadmap.ts'
+import { KIND_LABEL, statusOf, ticketKind, type Kind } from './roadmap.ts'
 
 export type BoardStatus = 'Todo' | 'Blocked' | 'Active' | 'Waiting' | 'Held' | 'Done'
 export type Entry = { row: Row; reason: string; decisions?: DecisionNote[] }
@@ -84,7 +84,7 @@ export function activeView(rows: Row[], repo: string): ActiveView {
     if (group) group.rows.push(row)
     else groups.push({ name: row.milestone?.title ?? 'No milestone', number, rows: [row] })
   }
-  const counts = Object.fromEntries(KINDS.map((kind) => [kind, []])) as unknown as ActiveView['counts']
+  const counts: ActiveView['counts'] = { you: [], run: [], blk: [], wait: [], held: [], ready: [] }
   for (const row of tickets) {
     const { kind } = ticketStatus(row)
     if (kind !== 'done') counts[kind].push({ row, reason: reasonOf(row, kind, repo, queue) })

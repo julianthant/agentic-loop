@@ -34,7 +34,7 @@ function Ticket({ ticket, m }: { ticket: FleetTicket; m: Model }) {
       {leader?.resolved_wait && <p className="text-[13px] text-muted-foreground">
         Dependency closed · {leader.resolved_wait.closed}{leader.resolved_wait.remaining && ` · ${leader.resolved_wait.remaining}`}
       </p>}
-      {ticket.blockers.length > 0 && <p className="text-[13px] text-blk">Blocked by {ticket.blockers.join(', ')}</p>}
+      {ticket.blockers.length > 0 && <p className="text-[13px] text-blk">Waits on {ticket.blockers.join(', ')}</p>}
       {ticket.reasons.map((reason) => <p key={reason} className="text-[13px] text-muted-foreground">{reason}</p>)}
       {ticket.pulls.length > 0 && <p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
         <GitPullRequest className="size-4" aria-hidden />Open PR {ticket.pulls.join(', ')}

@@ -335,7 +335,7 @@ export function Milestones({ m }: { m: Model }) {
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <h3 className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{v.milestone.title}</h3>
             <span className="ml-auto text-right text-[13px] whitespace-nowrap text-muted-foreground">
-              <b className="font-semibold text-foreground">{percentClosed(v.closed, v.total)}%</b> · {v.closed}/{v.total} closed
+              <b className="font-semibold text-foreground">{percentClosed(v.closed, v.total, v.open.remaining)}%</b> · {v.closed}/{v.total} closed
             </span>
           </div>
           <StatusBar t={v.open} closed={v.closed} />

@@ -3,6 +3,7 @@ import { Fragment, createContext, useContext, type ReactNode } from 'react'
 import { featureReadiness, ticketStatus } from '../lib/active.ts'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
+import { unlisted } from '../lib/present.ts'
 import { isFeature, isOpen, type Row } from '../lib/model.ts'
 import { STAGES, kindOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, ticketTone } from './ui.tsx'
@@ -125,7 +126,7 @@ export function WaitsOn({ m, row }: { m: Model; row: Row }) {
   const open = m.blockers(row).filter(isOpen)
   if (!open.length) return null
   return (
-    <p className="text-muted-foreground [overflow-wrap:anywhere]">waits on {open.map((blocker, i) => (
+    <p className="text-muted-foreground [overflow-wrap:anywhere]">Waits on {open.map((blocker, i) => (
       <Fragment key={blocker.html_url ?? blocker.number}>{i > 0 && ', '}<IssueLink row={blocker} className="underline decoration-faint hover:text-foreground hover:decoration-foreground">{blockerName(blocker, row)}</IssueLink> ({ticketStatus(blocker).label})</Fragment>
     ))}</p>
   )
@@ -147,9 +148,13 @@ function Decisions({ decisions }: { decisions: DecisionNote[] }) {
 function GitHubStatus({ m, row }: { m: Model; row: Row }) {
   const stale = useContext(StaleSince)
   const numbers = row.fleet_ticket?.issues ?? [row.number]
+  const blockers = unlisted(row.fleet_ticket?.blockers, m.blockers(row).map((blocker) => blockerName(blocker, row)))
+  const pulls = unlisted(row.fleet_ticket?.pulls, row.pull_request && pullUrl(row) ? [`#${row.pull_request.number}`] : [])
   return (
     <Section title="GitHub">
       {stale && <p className="text-xs text-muted-foreground">Last synced {stale}</p>}
+      {blockers.length > 0 && <p className="text-[13px] text-blk">Waits on {blockers.join(', ')}</p>}
+      {pulls.length > 0 && <p className="text-[13px] text-muted-foreground">Open PR {pulls.join(', ')}</p>}
       {numbers.map(n => {
         const issue = m.sourceBy.get(n)
         if (!issue) return <p key={n}>#{n} · Issue unavailable</p>

@@ -1,4 +1,10 @@
-export const percentClosed = (closed: number, total: number) => (total > 0 ? Math.floor((100 * closed) / total) : 0)
+export const percentClosed = (closed: number, total: number, open = 0) =>
+  total > 0 ? Math.min(open > 0 ? 99 : 100, Math.floor((100 * closed) / total)) : 0
+
+export function unlisted(names: string[] | undefined, listed: string[]) {
+  const known = new Set(listed.map((name) => name.toLowerCase()))
+  return (names ?? []).filter((name) => !known.has(name.toLowerCase()))
+}
 
 export const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
 

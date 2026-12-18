@@ -18,7 +18,7 @@ class HealthAlertsTest(TestCase):
             {"repository": "example-org/example-app", "branch": "staging", "run": 9, "conclusion": "failure",
              "url": "https://ci/9"}]})
         [check] = self.named("Release CI")
-        self.assertEqual(check["status"], "degraded")
+        self.assertEqual((check["status"], check["group"]), ("degraded", "GitHub"))
         self.assertIn("staging", check["detail"])
         self.assertIn("https://ci/9", check["detail"])
 
@@ -30,5 +30,5 @@ class HealthAlertsTest(TestCase):
         self.tracking.accounts.record_check(f"loop_start:{head}", {
             "checked_at": time(), "target": head, "outcome": "failed", "error": "ImportError: boom"})
         [check] = self.named("Loop start")
-        self.assertEqual(check["status"], "critical")
+        self.assertEqual((check["status"], check["group"]), ("critical", "Loop"))
         self.assertIn("ImportError: boom", check["detail"])

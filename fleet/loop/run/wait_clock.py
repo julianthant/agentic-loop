@@ -20,7 +20,9 @@ def check(loop, project, rows, tickets, states, leases, now):
     cards = {row["number"]: row for row in rows}
     try:
         mail = DecisionsStore(loop.accounts.path)
-        listed, replied = mail.list_decisions(), {message.get("thread_id") for message in mail.journaled()}
+        listed = mail.list_decisions()
+        replied = {thread for message in mail.journaled()
+                   if (thread := message.get("thread_id")) and thread != message.get("id")}
         with open_project(project.database, clock=loop.clock) as store:
             asked = wait_clock.open_questions(store)
             saved = {lease.issue: store.backstop(lease.issue, lease.session.tier).get("wait") or {} for lease in coders}
@@ -31,7 +33,8 @@ def check(loop, project, rows, tickets, states, leases, now):
     for lease in coders:
         issue = lease.issue
         mine = _listed(listed, lease)
-        if any(decision.answer is not None or decision.forward_id in replied for decision in mine):
+        if any(decision.answer is not None or decision.forward_id and decision.forward_id in replied
+               for decision in mine):
             continue
         waiting = _waiting(lease, _waits(cards.get(issue) or {}, states.get(issue)), mine, asked.get(issue, {}),
                            saved[issue], issue in queued)

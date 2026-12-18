@@ -26,7 +26,7 @@ WAKE_POLL = 0.1
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("ask", help="ask the orchestrator; Orca wakes this session with the answer")
+    parser = verbs.add_parser("ask", help="ask the operator; Orca wakes this session with the answer")
     parser.add_argument("question", nargs="+")
     parser.add_argument("--from", dest="sender", default=os.environ.get("ORCA_TERMINAL_HANDLE"),
                         help="asking terminal (default: this session's)")

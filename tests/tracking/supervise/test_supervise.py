@@ -303,33 +303,30 @@ class ReleaseWakeTest(SupervisorCase):
     def setUp(self):
         super().setUp()
         self.loop_checked(10**9)
-        self.orca.titles["term_orch"] = "orchestrator"
 
-    def wakes(self):
-        return [fields["text"] for fields in self.calls("send_text") if fields["terminal"] == "term_orch"]
+    def listed(self):
+        record = self.accounts.check_state("release_ci")["result"] or {}
+        return [f"{row['repository']} pull request #{row['pull']} into {row['branch']} {row['url']}" if "pull" in row
+                else f"{row['repository']} {row['branch']} {row['url']}"
+                for row in [*record.get("red", []), *record.get("pulls", [])]]
 
-    def test_one_wake_per_red_run_and_none_for_its_rerun(self):
+    def test_a_red_run_and_its_rerun_are_listed_once(self):
         self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
         self.tick()
         self.tick()
         self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z", run_attempt=2)}
         self.tick()
-        self.assertEqual(len(self.wakes()), 1)
-        self.assertIn("https://ci/1", self.wakes()[0])
-        listed = self.accounts.check_state("release_ci")["result"]["red"]
-        self.assertEqual([(row["run"], row["branch"]) for row in listed], [(1, "staging")])
+        self.assertEqual(self.listed(), [f"{REPO} staging https://ci/1"])
 
-    def test_green_run_clears_the_list_and_a_new_red_run_wakes_again(self):
+    def test_a_green_run_clears_the_list_and_a_new_red_run_lists_again(self):
         self.poller.runs = {1: run(1, "main", "failure", "2026-01-01T00:00:00Z")}
         self.tick()
         self.poller.runs[2] = run(2, "main", "success", "2026-01-02T00:00:00Z")
         self.tick()
-        self.assertEqual(self.accounts.check_state("release_ci")["result"]["red"], [])
-        self.poller.runs[1] = run(1, "main", "failure", "2026-01-01T00:00:00Z", run_attempt=3)
-        self.tick()
+        self.assertEqual(self.listed(), [])
         self.poller.runs[3] = run(3, "main", "timed_out", "2026-01-03T00:00:00Z")
         self.tick()
-        self.assertEqual(len(self.wakes()), 2)
+        self.assertEqual(self.listed(), [f"{REPO} main https://ci/3"])
 
     def test_ignores_pull_requests_cancelled_runs_and_other_branches(self):
         self.poller.runs = {
@@ -339,41 +336,26 @@ class ReleaseWakeTest(SupervisorCase):
             4: run(4, "main", None, "2026-01-04T00:00:00Z", status="in_progress"),
         }
         self.tick()
-        self.assertEqual(self.wakes(), [])
+        self.assertEqual(self.listed(), [])
 
-    def test_waits_for_the_orchestrator_tab_and_a_fresh_sample(self):
-        del self.orca.titles["term_orch"]
+    def test_a_stale_sample_keeps_the_previous_list(self):
         self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
-        self.tick()
-        self.orca.fail_next("call")
-        self.orca.titles["term_orch"] = "orchestrator"
         self.tick()
         self.poller.stale = True
+        self.poller.runs = {}
         self.tick()
-        self.assertEqual(self.wakes(), [])
-        self.assertEqual([row["woken"] for row in self.accounts.check_state("release_ci")["result"]["red"]],
-                         [False])
-        self.poller.stale = False
-        self.tick()
-        self.assertEqual(len(self.wakes()), 1)
-
-    def test_a_failed_send_is_retried_once(self):
-        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
-        self.orca.fail_next("send_text")
-        self.tick()
-        self.tick()
-        self.tick()
-        self.assertEqual(len(self.wakes()), 2)
+        self.assertEqual(self.listed(), [f"{REPO} staging https://ci/1"])
+        self.assertEqual(self.calls("send_text"), [])
 
 
 class IsolationTest(SupervisorCase):
-    def test_a_failed_reopen_does_not_stop_the_wake(self):
-        self.orca.titles["term_orch"] = "orchestrator"
+    def test_a_failed_reopen_does_not_stop_the_release_list(self):
         self.orca.fail_next("open_terminal")
         self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
         self.tick()
         self.assertEqual(len(self.calls("open_terminal")), 1)
-        self.assertEqual(len([f for f in self.calls("send_text") if f["terminal"] == "term_orch"]), 1)
+        self.assertEqual(len(self.accounts.check_state("release_ci")["result"]["red"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

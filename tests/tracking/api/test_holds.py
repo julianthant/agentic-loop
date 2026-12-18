@@ -148,11 +148,11 @@ class QuestionHoldTest(TestCase):
         self.deliver()
         self.assertEqual(self.track(), (409, None))
 
-    def test_the_forwarded_message_id_links_the_original_question(self):
+    def test_a_legacy_forwarded_message_id_links_the_original_question(self):
         self.open_lease()
         self.ask("msg_original")
-        self.tracking.decisions.add(Decision("msg_original", "question", "sample-terminal", "Question", "Merge?", 1.0))
-        self.tracking.decisions.mark_forwarded("msg_original", "msg_forward")
+        self.tracking.decisions.add(Decision("msg_original", "question", "sample-terminal", "Question", "Merge?", 1.0,
+                                             "msg_forward"))
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_forward"})[0], 200)
         self.assertEqual(self.holds(), {7: "msg_original"})
 

@@ -220,7 +220,7 @@ class RoundPayloadTest(TestCase):
             store.settle_hold(7, store.begin_link(7, "msg"), True)
         self.assertEqual(waiting(), {"questions": [{"id": "msg", "text": "Which table?"}], "question_hold": True})
 
-        tracking.decisions.record_answer("forward", "The first")
+        tracking.decisions.answer_question("msg", "The first")
         self.assertEqual(waiting(), {"questions": [], "question_hold": True})
         with open_project(tracking.project("team/project").database) as store:
             store.question_delivered("msg", "dispatch")

@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from functools import cache
 
 from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, approval
-from fleet.loop.mail import overdue_question
 from fleet.loop.run._dependency_wait import PERSON_STEP, dependency_refs, ref_names
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS, round_waits, settle_key
 from fleet.loop.run.gates import GATE_PENDING, handed_back_at
@@ -57,10 +56,7 @@ def question_sample(store, leases, decisions, now):
                 item.answered.add(key)
                 item.delivery = "relay"
                 continue
-            text = message.body if message else None
-            if message and (overdue := overdue_question(message, now)):
-                text = f"{overdue}. {text}"
-            item.open[key] = text
+            item.open[key] = message.body if message else None
         if lease.wake:
             item.delivery = item.delivery or lease.wake["state"]
     for item in by_issue.values():

@@ -29,7 +29,7 @@ class DecisionsSettleTest(ControlsCase):
     def refuse(self, message):
         code, out, error = self.fleet("decisions", "settle", message, "--reason", "ruled on the issue")
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("mail session", error)
+        self.assertIn("fleet decisions answer", error)
         self.assertIn(message, error)
 
     def test_refusal_keeps_the_linked_question_actionable_and_its_reply_intact(self):

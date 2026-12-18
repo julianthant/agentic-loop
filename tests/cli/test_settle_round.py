@@ -117,4 +117,4 @@ class SettleRoundTest(ControlsCase):
     def test_a_worker_cannot_settle_a_round(self):
         for role in ("coder", "reviewer"):
             with self.subTest(role=role), patch.dict("os.environ", {"FLEET_ROLE": role}):
-                self.assert_refused("this control is for the orchestrator")
+                self.assert_refused("this control is for the operator")

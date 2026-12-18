@@ -10,6 +10,7 @@ from fleet.store import StoreError, lease_occupied
 from fleet.store.health import account_state, project_state
 from fleet.tracking.supervise import LOOP_DOWN_AFTER
 
+from .alerts import alert_checks
 from .checks import timestamp
 from .state import Tracking
 
@@ -142,6 +143,7 @@ def health(tracking, roadmap_only, *, fleet=True):
         if complete:
             checks.append(check("Databases", f"{len(projects) + 1} passed SQLite quick checks"))
         checks.extend(loop_checks(loop, roadmap_only, now))
+        checks.extend(alert_checks(check, tracking.accounts))
         scheduling = not roadmap_only and not loop.get("paused") and any(p["mode"] == "running" for p in projects)
         if complete:
             checks.extend(worker_checks(leases, moves, pending, stuck, usage, machine, scheduling, now))

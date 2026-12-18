@@ -74,7 +74,8 @@ class AttentionTest(TestCase):
         self.store.question_delivered("first", "worker")
         self.ask("second")
         self.ask("third")
-        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.assertEqual((self.attention()["state"], self.attention()["decisions"]),
+                         ("operator", [{"id": "second", "text": "second?"}, {"id": "third", "text": "third?"}]))
         self.store.settle_hold(7, self.store.begin_link(7, "third"), True)
         self.assertEqual(self.attention()["decisions"], [{"id": "third", "text": "third?"}])
         self.store.hold_answer("third", "worker", "Saved reply")
@@ -286,17 +287,30 @@ class AttentionTest(TestCase):
         self.card["step"]["text"] = "waiting: operator approval"
         self.assertEqual(self.attention()["state"], "operator")
 
-    def test_worker_stop_keeps_its_text_however_long_it_is_listed(self):
+    def test_an_open_worker_question_is_an_operator_decision_with_its_text(self):
+        self.row["labels"] = []
+        self.card.clear()
+        self.card["id"] = "card"
+        self.ask("first")
+        self.assertEqual(self.attention(), {"state": "operator", "decisions": [{"id": "first", "text": "first?"}],
+                                            "blockers": [], "delivery": None})
+        self.tracking.decisions.answer_question("first", "Proceed")
+        self.assertEqual((self.attention()["state"], self.attention()["decisions"]), ("answered", []))
+
+    def test_a_recorded_orchestrator_wait_goes_to_the_operator(self):
+        self.row["labels"] = []
+        self.card["stage"]["name"] = "Waiting"
+        self.card["step"]["text"] = "Waiting on: orchestrator (merge slot)"
+        self.assertEqual(self.attention()["state"], "operator")
+
+    def test_a_worker_stop_is_a_notice_and_asks_nothing(self):
         self.row["labels"] = []
         self.card.clear()
         self.card["id"] = "card"
         self.store.open_question("stop", "worker")
-        mail = self.tracking.decisions
-        mail.add(Decision("stop", "stop", "dispatch:worker", "Stopped", "Worker stopped", 100))
-        with patch("fleet.tracking.api.state.time", return_value=5000):
-            waiting = self.tracking.read("issues", REPO, None)["data"][0]["waiting"]
-            self.assertEqual(waiting["questions"], [{"id": "stop", "text": "Worker stopped"}])
-        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.tracking.decisions.add(Decision("stop", "stop", "dispatch:worker", "Stopped", "Worker stopped", 100))
+        self.assertIsNone(self.tracking.read("issues", REPO, 7)["data"]["waiting"])
+        self.assertEqual((self.attention()["state"], self.attention()["decisions"]), ("none", []))
 
     def test_mid_turn_delivery_records_the_answer_without_scheduling_a_wake(self):
         self.card["stage"]["name"] = "Waiting"

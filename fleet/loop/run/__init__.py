@@ -12,7 +12,7 @@ from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, worktree_drift
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -35,8 +35,7 @@ from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
 
 INTERVAL = 60
-POLL = 1
-MAIL_JOIN = 5
+POLL, MAIL_JOIN = 1, 5
 __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
@@ -275,6 +274,7 @@ class Loop:
             board.reconcile(self, project, rows, tickets, states, leases, set())
             return [], flags
         parking.maintain(self, project, parked, states, now)
+        wait_clock.check(self, project, rows, tickets, states, active, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         idle = idle_card_jobs(self, project, rows, tickets, states, parked, switching | {lease.issue for lease in leases})
         delegated = {record["issue"] for record in idle} | set(a.issue for a in planned if a.kind == "release" and HOLD_LABELS.isdisjoint(tickets[a.issue].labels))

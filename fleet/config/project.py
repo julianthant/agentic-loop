@@ -43,6 +43,10 @@ def auto_select(config):
     return config.get("tickets", {}).get("auto_select", True)
 
 
+def ui_review(config):
+    return config.get("tickets", {}).get("ui_review", True)
+
+
 def load_project(root, *, known_hosts=None, saved_batch=None):
     path = root / "fleet.toml"
     if not path.is_file():
@@ -81,8 +85,9 @@ def load_project(root, *, known_hosts=None, saved_batch=None):
         entries = tickets.get(key, []) if isinstance(tickets, dict) else None
         if not isinstance(entries, list) or not all(isinstance(entry, str) and is_pathspec(entry) for entry in entries):
             raise ConfigError(f"{path}: 'tickets.{key}' must list repository-relative pathspecs")
-    if not isinstance(auto_select(config), bool):
-        raise ConfigError(f"{path}: 'tickets.auto_select' must be true or false")
+    for key, value in (("auto_select", auto_select(config)), ("ui_review", ui_review(config))):
+        if not isinstance(value, bool):
+            raise ConfigError(f"{path}: 'tickets.{key}' must be true or false")
     custody = config.get("custody", {})
     if not isinstance(custody, dict):
         raise ConfigError(f"{path}: 'custody' must be a table")

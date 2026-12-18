@@ -5,6 +5,7 @@ from pathlib import Path
 from time import time
 
 from fleet.loop.decide import Action
+from fleet.loop.decide.ui_review import skips_review
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
 from fleet.loop.run.custody import note_worker_refusal, quiet_hosts
 from fleet.loop.run.execution import resume_allowed
@@ -181,7 +182,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             loop.tracking, project, current,
             lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
         return "queued" if loop.jobs.submit(key, work, report=record) else loop.jobs.state(key)
-    if action.kind == "review" and info.kind.casefold() == "ui":
+    if action.kind == "review" and skips_review(info.kind, project.ui_review):
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None

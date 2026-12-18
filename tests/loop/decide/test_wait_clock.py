@@ -65,9 +65,9 @@ class WaitClockTest(unittest.TestCase):
         wake = self.wake(questions=(asked("msg_q", 31),), operator_wait=OPERATOR, since=NOW - 31 * MINUTE)
         self.assertEqual(wake, Wake(1, "question:msg_q", ("msg_q",), OPERATOR))
 
-    def test_the_three_person_only_cases_are_exempt(self):
+    def test_the_four_person_only_cases_are_exempt(self):
         for text in ("operator sign-in: approve the Duo push", "Operator live run on the real data set",
-                     "needs an operator production release"):
+                     "needs an operator production release", "operator preview of the new dashboard"):
             with self.subTest(text=text):
                 self.assertIsNone(self.wake(questions=(asked("msg_q", 90, f"#1: {text}"),)))
                 wait = f"Waiting on: {text}"
@@ -76,7 +76,8 @@ class WaitClockTest(unittest.TestCase):
                                             since=NOW - 90 * MINUTE))
 
     def test_ordinary_operator_wording_is_not_exempt(self):
-        for text in ("operator to pick the sign-in copy", "operator: is the release note right?", "approval"):
+        for text in ("operator to pick the sign-in copy", "operator: is the release note right?", "approval",
+                     "operator to choose the preview host"):
             with self.subTest(text=text):
                 self.assertIsNotNone(self.wake(operator_wait=f"Waiting on: {text}", since=NOW - 90 * MINUTE))
 
@@ -88,7 +89,8 @@ class WaitClockTest(unittest.TestCase):
         self.assertEqual(wake_text(30), (
             "No answer arrived in 30 minutes. Proceed on your own recommendation and record the decision and its "
             "reason in progress.md. Run fleet track to set your card's step to the work you resume. Ask again only "
-            "for a sign-in, a live run on real data or a production release, and name it in the question or the "
-            "wait as operator sign-in, operator live run or operator production release."))
+            "for a sign-in, a live run on real data, a production release or a preview a person must look at, and "
+            "name it in the question or the wait as operator sign-in, operator live run, operator production release "
+            "or operator preview."))
         self.assertTrue(wake_text(1).startswith("No answer arrived in 1 minute. "))
         self.assertEqual(settle_reason(30), "no answer in 30 minutes; the coder proceeds on its own recommendation")

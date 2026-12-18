@@ -126,6 +126,10 @@ class WaitClockTest(RulingCase):
         self.park_idle("Waiting on: operator sign-in for the staging VPN")
         self.assertEqual((self.later(120), self.mails()), (set(), []))
 
+    def test_an_operator_preview_wait_is_left_alone(self):
+        self.park_idle("Waiting on: operator preview of the new dashboard")
+        self.assertEqual((self.later(120), self.mails()), (set(), []))
+
     def test_a_question_keeps_waiting_behind_ci_and_custody_waits(self):
         self.tracking.rows.append(row(2, status="In Progress"))
         self.open_lease(age=60, issue=2)

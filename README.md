@@ -213,7 +213,7 @@ planner start for the same issue, or audit, ticket check or findings session on 
 
 ## Loop decisions
 
-`fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
+`fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them. For each project a check runs the steps in `fleet.loop.run.project_check.STEPS` in order, each reading and filling one shared `ProjectCheck`; a new step is one entry there and one module.
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types and recheck blocked-by links through tracking before claiming a new start.
 The `held`, `later` and `failed` labels and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via

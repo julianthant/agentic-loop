@@ -32,34 +32,36 @@ export function SystemHealthButton({ children }: { children: ReactNode }) {
         <Activity aria-hidden className="size-4" />Health · <span className="capitalize">{label}</span>
       </button>
     }>
-      <h2 className="font-semibold">Fleet health{health && <span className={cn('capitalize', tone[health.status])}> · {health.status}</span>}</h2>
+      <h2 className="font-semibold">Fleet health{health && <span className={tone[health.status]}> · {healthView(health).summary}</span>}</h2>
       {!health ? <p role="status">{health === null ? 'Report unavailable. Check the service with roadmap health.' : 'Checking…'}</p> : <HealthBody health={health} />}
     </Pop>
     {health?.roadmap_only ? <span>Roadmap only</span> : health && children}
   </>
 }
 
+const icon = { healthy: CircleCheck, degraded: CircleAlert, critical: OctagonAlert }
+
 function HealthBody({ health }: { health: SystemHealth }) {
-  const { attention, healthy, summary } = healthView(health)
+  const { groups } = healthView(health)
   return <>
-    {attention.length > 0 && <ul aria-label="Needs attention" className="grid gap-2.5">
-      {attention.map((row, index) => {
-        const Icon = row.status === 'critical' ? OctagonAlert : CircleAlert
-        return <li key={index} className="grid grid-cols-[16px_minmax(0,1fr)] gap-x-2 break-words">
-          <Icon aria-hidden className={cn('mt-0.5 size-4', tone[row.status])} />
-          <p><strong className="font-medium">{row.name}</strong> <span className={cn('text-xs capitalize', tone[row.status])}>{row.status}</span></p>
-          <div className="col-start-2 grid gap-0.5 text-[13px]">
-            <p className="text-muted-foreground">{row.detail}</p>
+    <ul aria-label="Health groups" className="grid gap-2">
+      {groups.map((group) => {
+        const Icon = icon[group.status]
+        return <li key={group.name} className="grid grid-cols-[16px_minmax(0,1fr)] gap-x-2 break-words">
+          <Icon aria-hidden className={cn('mt-0.5 size-4', tone[group.status])} />
+          <p className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <strong className="font-medium">{group.name}</strong>
+            <span className={cn('text-xs', group.status === 'healthy' ? 'text-muted-foreground' : tone[group.status])}>
+              {group.status === 'healthy' ? `${group.count} ${group.count === 1 ? 'check' : 'checks'} healthy` : `${group.failing.length} of ${group.count} ${group.status}`}
+            </span>
+          </p>
+          {group.failing.map((row) => <div key={row.name} className="col-start-2 mt-1 grid gap-0.5 text-[13px]">
+            <p><span className="font-medium">{row.name}</span> <span className="text-muted-foreground">· {row.detail}</span></p>
             {row.recovery && <p>{row.recovery}</p>}
-          </div>
+          </div>)}
         </li>
       })}
-    </ul>}
-    <div className={cn('grid grid-cols-[16px_minmax(0,1fr)] gap-x-2', attention.length > 0 && 'border-t pt-3')}>
-      <CircleCheck aria-hidden className="mt-0.5 size-4 text-done" />
-      <p className="font-medium">{summary}</p>
-      {healthy.length > 0 && <p className="col-start-2 text-[13px] text-muted-foreground">{healthy.join(' · ')}</p>}
-    </div>
+    </ul>
     {health.projects.length > 0 && <ul aria-label="Projects" className="grid gap-1 border-t pt-3 text-[13px]">
       {health.projects.map((p) => <li key={p.repository} className="flex flex-wrap justify-between gap-x-3 break-words">
         <span className="min-w-0">{p.repository}</span>

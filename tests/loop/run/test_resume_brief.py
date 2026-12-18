@@ -19,7 +19,7 @@ INFO = TicketInfo(1, "Keep a journal", "backend", "task/journal")
 
 def commit(worktree, name, message):
     (worktree / name).write_text(message, encoding="utf-8")
-    for args in (("add", name), ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", message)):
+    for args in (("add", name), ("-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", message)):
         code, output = git(worktree, *args)
         assert not code, output
 

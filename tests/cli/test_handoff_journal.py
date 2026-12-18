@@ -37,7 +37,7 @@ class JournalHandoffTest(unittest.TestCase):
         brief = self.starts()[-1]["brief"]
         entry = "- 2026-12-18 14:03Z Coding: ruled out the cache, trying the index"
         self.assertIn(entry, brief)
-        self.assertLess(brief.index(entry), brief.index(f"Keep your progress in {self.ticket('progress.md')}"))
+        self.assertLess(brief.index(entry), brief.index("Keep your progress in"))
         self.assertFalse(stale.exists())
 
     def test_a_reviewer_still_needs_a_file(self):

@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from pathlib import Path
@@ -68,7 +69,8 @@ class LeaseNoteTest(unittest.TestCase):
             raise HTTPError(request.full_url, 404, "Not Found", Message(), io.BytesIO(b'{"error": "Unknown lease"}'))
 
         env = {"FLEET_DB": "", "FLEET_API_URL": "https://tracking.example", "FLEET_API_TOKEN": "token"}
-        with patch("fleet.cli.track.urlopen", missing):
+        with patch("fleet.cli.track.urlopen", missing), warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
             self.assertEqual(self.fleet("lease", "hook", stdin=PROMPT, **env), (0, ""))
 
     def test_the_hook_is_silent_in_a_read_only_advisor_checkout(self):

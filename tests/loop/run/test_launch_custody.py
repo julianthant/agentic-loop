@@ -123,12 +123,12 @@ class RecoveredLaunchTest(LandingCase):
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
-        self.orcas["mac"].terminal_replies.append((0, "progress at launch"))
+        self.orcas["mac"].terminal_replies += [(0, '{"progress": ""}'), (0, "progress at launch")]
         seen = self.lose(plant)
         self.assertIn("Progress from the previous round:\nprogress at launch", seen["brief"])
         self.assertFalse(any(name == "bind_worker_environment" for name, _ in self.orcas["mac"].calls))
         before = len(self.orcas["mac"].calls)
-        self.orcas["mac"].terminal_replies[:] = [(0, ""), (0, "progress at recovery")]
+        self.orcas["mac"].terminal_replies[:] = [(0, ""), (0, '{"progress": ""}'), (0, "progress at recovery")]
         self.pr["baseRefName"] = "wrong-base"
         self.check()
         self.check()
@@ -370,7 +370,7 @@ class RecoveredLaunchTest(LandingCase):
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
-        self.orcas["mac"].terminal_replies.append((0, "progress at launch"))
+        self.orcas["mac"].terminal_replies += [(0, '{"progress": ""}'), (0, "progress at launch")]
         self.lose(plant)
         self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
         self.pr = None

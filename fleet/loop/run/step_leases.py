@@ -1,7 +1,7 @@
 from functools import partial
 
 from fleet.loop.decide import HOLD_LABELS, held_or_nonwork
-from fleet.loop.run import board, parking, rounds, tells, wait_clock
+from fleet.loop.run import board, moves, parking, rounds, tells, wait_clock
 from fleet.loop.run.closed import needs_finish
 from fleet.loop.run.dispatch import conflict_dispatches
 from fleet.loop.run.release import idle_card_jobs
@@ -53,7 +53,7 @@ def tend_leases(check):
                             "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
                             "state": loop._submit(key, work)})
         if info and lease.role != "advisor" and (reason := check.moves.get((lease.repository, lease.issue, lease.role))):
-            records.append(loop._move(project, lease, info, reason, check.seats, check.accounts, check.now))
+            records.append(moves.move(loop, project, lease, info, reason, check.seats, check.accounts, check.now))
         if info and (reason := check.last_calls.get(lease.session.dispatch)) and (
                 lease.repository, lease.issue, lease.role) not in check.moves:
             records.append(tells.last_call(loop, project, lease, reason))

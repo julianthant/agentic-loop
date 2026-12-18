@@ -25,7 +25,7 @@ class BlockedCloseTest(RoundCase):
             return stop_confirmed(*args, **kwargs)
 
         with (patch("fleet.loop.run.reconcile", return_value=[]),
-              patch("fleet.loop.run.rounds.stop_confirmed", side_effect=check_stop)):
+              patch("fleet.loop.run.round_start.stop_confirmed", side_effect=check_stop)):
             self.check()
         self.assertEqual(remaining, [prior])
         self.assertEqual(len(self.leases()), 1)
@@ -53,7 +53,7 @@ class BlockedCloseTest(RoundCase):
             attempted.wait(5)
             close(terminal)
 
-        with (patch("fleet.loop.run.rounds.replacement_lock", side_effect=resume_lock),
+        with (patch("fleet.loop.run.round_start.replacement_lock", side_effect=resume_lock),
               patch.object(orca, "close_terminal", side_effect=during_close)):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
             self.jobs.wait(5)
@@ -112,7 +112,7 @@ class BlockedCloseTest(RoundCase):
             self.open_lease(age=0)
             return stop_confirmed(*args, **kwargs)
 
-        with (patch("fleet.loop.run.rounds.stop_confirmed", side_effect=reclaim) as check,
+        with (patch("fleet.loop.run.round_start.stop_confirmed", side_effect=reclaim) as check,
               patch.object(orca, "stop_worker") as stop):
             self.check()
         check.assert_called_once()

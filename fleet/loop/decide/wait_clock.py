@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 
-PERSON_ONLY = re.compile(r"\boperator\s+(?:sign-in|live\s+run|production\s+release)\b", re.IGNORECASE)
+PERSON_ONLY = re.compile(r"\boperator\s+(?:sign-in|live\s+run|production\s+release|preview)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -35,8 +35,9 @@ def _span(minutes):
 def wake_text(minutes):
     return (f"No answer arrived in {_span(minutes)}. Proceed on your own recommendation and record the decision and "
             "its reason in progress.md. Run fleet track to set your card's step to the work you resume. Ask again "
-            "only for a sign-in, a live run on real data or a production release, and name it in the question or "
-            "the wait as operator sign-in, operator live run or operator production release.")
+            "only for a sign-in, a live run on real data, a production release or a preview a person must look at, "
+            "and name it in the question or the wait as operator sign-in, operator live run, operator production "
+            "release or operator preview.")
 
 
 def settle_reason(minutes):

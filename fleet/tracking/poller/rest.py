@@ -10,6 +10,7 @@ from fleet.tracking.release import matching_pulls, release_heads
 from .deadline import UNBOUNDED, DeadlineReached
 from .delta import Feed, discussions
 from .quota import BudgetReached, PollUnavailable
+from .unlisted import Unlisted, referenced
 
 
 def reusable_runs(sample, sha, recent, now, interval):
@@ -32,7 +33,7 @@ class RestError(PollUnavailable):
 
 
 class RepositoryReads:
-    def __init__(self, project, transport, quota):
+    def __init__(self, project, transport, quota, *, links=dict, found=None):
         self._root = "/repos/" + "/".join(quote(part, safe="") for part in project["repository"].split("/"))
         self._repository = project["repository"]
         self._transport = transport
@@ -44,6 +45,9 @@ class RepositoryReads:
         self._comments = Feed()
         self._issues = Feed()
         self._recover_issues = False
+        self._links = links
+        self._found = found
+        self.unlisted = Unlisted()
         self._release_heads = {}
         workflows = project.get("release_workflow") or []
         self._release_workflows = [workflows] if isinstance(workflows, str) else workflows
@@ -99,6 +103,9 @@ class RepositoryReads:
                 lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
                 recovering=self._recover_issues,
             )
+            data = self._issues.add(self.unlisted.rows(
+                data, referenced(data, self._links(), self._repository),
+                lambda number: self.issue(number, caller="unlisted"), start))
         except BudgetReached:
             self._recover_issues = True
             raise
@@ -120,7 +127,11 @@ class RepositoryReads:
             return None
         if not isinstance(row, dict) or row.get("number") != number or not row.get("node_id"):
             raise PollUnavailable("GitHub REST returned an invalid issue")
-        return None if "pull_request" in row else row
+        if "pull_request" in row:
+            return None
+        if self._found is not None:
+            self._found(row)
+        return row
 
     def repository_comments(self, start):
         def merge(before, rows):

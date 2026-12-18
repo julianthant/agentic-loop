@@ -44,8 +44,8 @@ def with_oldest(sample, other):
 
 class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
-        self.reads = RepositoryReads(project, transport, quota)
-        self.demand = RepositoryReads(project, transport, quota)
+        self.reads = RepositoryReads(project, transport, quota, links=self.linked)
+        self.demand = RepositoryReads(project, transport, quota, found=self.reads.unlisted.found)
         self.ci = RepositoryReads(project, transport, quota)
         self.ci_lock = Lock()
         self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
@@ -88,6 +88,10 @@ class ProjectPoll:
         for name, sample in samples.items():
             if sample.last_good_at is not None:
                 self.answers.pop(name, None)
+
+    def linked(self):
+        with self.state_lock:
+            return self.samples["issue_details"].data or {}
 
     def discussion(self):
         with self.state_lock:

@@ -54,6 +54,7 @@ def run(args):
         title, body, fields, labels = manual_brief(text, role, load_machine()["tiers"])
         repo, board = project(args.project)
         result = publish_manual(GitHub(), repo, board, milestones(repo), title, body, fields, role, labels, args.issue)
+        announce(repo, result["number"])
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:
@@ -79,6 +80,14 @@ def audit(args):
     if any("contract" not in row for row in sample["data"]):
         raise TicketRefused("the tracking service returns no ticket contract; restart fleet serve on this version")
     return audit_report(repo, sample)
+
+
+def announce(repo, number):
+    try:
+        tracking("issues", repo=repo, number=number)
+    except TicketRefused as error:
+        print(f"fleet ticket: tracking has not read {repo}#{number} yet: {error}",
+              file=sys.stderr)
 
 
 def project(name):

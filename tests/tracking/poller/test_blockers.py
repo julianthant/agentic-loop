@@ -133,7 +133,7 @@ class BlockerRefreshTest(unittest.TestCase):
         self.poller.poll()
         self.assertEqual(shown(2)[0]["state"], "OPEN")
 
-        for state, since in (("closed", "02%3A46%3A39Z"), ("open", "02%3A46%3A42Z")):
+        for state, since in (("closed", "02%3A45%3A40Z"), ("open", "02%3A45%3A43Z")):
             with self.subTest(state=state):
                 delta = f"/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T{since}"
                 self.github.serve(delta, [blocker | {"state": state, "updated_at": state}], f'"{state}"')
@@ -168,7 +168,7 @@ class BlockerRefreshTest(unittest.TestCase):
 
         self.poller.poll()
         self.assertEqual(shown(2)[0]["state"], "CLOSED")
-        delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
+        delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A45%3A40Z"
         reopened = {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "reopened",
                     "issue_dependencies_summary": {"total_blocked_by": 0}}
         self.github.serve(delta, [reopened], '"reopened"')

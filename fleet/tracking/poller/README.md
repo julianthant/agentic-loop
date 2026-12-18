@@ -59,8 +59,15 @@ retry instructions and reports a shared cooldown in `status()`.
 Numbered issue reads use the same REST and GraphQL budgets if the issue falls outside the current
 list. After the initial open and recent issue lists and repository comment history, each
 poll reads changes from the two repository feeds. Each feed keeps its own since URL and ETag
-while idle and advances only after all pages succeed. Hourly full reads repair missed updates
-and deletions. After a budget refusal, the issue feed replays its missed window before
+while idle and advances only after all pages succeed. Each window starts `OVERLAP` (60) seconds
+before the poll that last changed the feed, because GitHub's lists can show a write tens of seconds
+late; rows merge by number or comment id, so a repeated row changes nothing. Hourly full reads
+repair missed updates and deletions. Tracking does not wait for them to show an open issue the
+list lacks: an open parent, blocker or sub-issue in the same repository that the list does not
+hold is read directly, at most `CHASE_LIMIT` (10) a poll, under the `unlisted` caller and the same
+REST budget; a budget refusal stops the reads until the next poll, and a number that is missing,
+closed or a pull request is not read again for an hour, and a failed read waits a minute. An open issue read on demand, such as
+the read `fleet ticket` asks for after publishing, joins the list at the next poll. After a budget refusal, the issue feed replays its missed window before
 card scans and reconciles against the open and recent lists. If the recovered budget
 only covers the delta, tracking publishes it and retries reconciliation on the next poll.
 Ordinary numbered reads include up to the latest 1,000 cached comments. Forced

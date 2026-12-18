@@ -9,6 +9,10 @@ Write each field once at the start of a line. Give one to three summary bullets.
 Use `Acceptance:` for completion criteria. For work, name the interface each item checks.
 Use `Gate: none` or describe the proof needed before landing.
 
+`fleet ticket` refuses, before any write, a `Tier:` that is not a configured tier, the `top` tier, a `Kind:` other
+than `backend` or `ui`, and `Kind: ui` on a tier with no Claude route; each refusal names the values it accepts.
+A Task or Bug it publishes into a running project is selected and started by the loop without a further step.
+
 ## Feature
 
 A Feature groups work. Fleet gives it a milestone and card without assigning a worker or setting Todo.

@@ -1,7 +1,7 @@
 import json
 import logging
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from math import inf, nextafter
 from pathlib import Path
@@ -23,6 +23,7 @@ from fleet.loop.run.followups import carries_authority
 from fleet.loop.run.execution import check_start
 from fleet.loop.run.inputs import TrackingError, fresh_coder_info
 from fleet.loop.run.log import MISSING_BASE, UNVERIFIED_HEAD
+from fleet.loop.run.project import Project as Project
 from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.loop.run.seating import (Seat as Seat, claim_text, claimed_seat as claimed_seat, fleet_leases,
                                     off_loop_host, read_claim as read_claim, request_key, saved_seat as saved_seat)
@@ -50,18 +51,6 @@ def admit_coder_start(loop, host):
 
 class SignInRefused(AccountHeld):
     pass
-
-
-@dataclass(frozen=True)
-class Project:
-    repository: str
-    root: Path
-    database: Path
-    base_branch: str
-    hosts: dict
-    work_dir: str | None = None
-    landing: dict | None = None
-    landing_revision: int | None = None
 
 
 def launch_worker(orca, accounts, machine, seat, **launch):

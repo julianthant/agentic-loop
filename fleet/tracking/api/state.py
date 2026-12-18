@@ -56,6 +56,7 @@ class Project:
     production_branch: str | None = None
     pr_ci_workflow: str | None = None
     allow_ci_rerun: bool = True
+    ui_review: bool = True
     hosts: tuple[str, ...] = ()
 
     def describe(self):

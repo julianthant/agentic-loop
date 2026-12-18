@@ -15,10 +15,11 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.branches import worker_branch_problem
 from fleet.loop.escalation import trusted
+from fleet.loop.decide.ui_review import skips_review
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, saved_seat, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
-from fleet.loop.run.briefs import session_lines, ticket_lines
+from fleet.loop.run.briefs import session_lines, ticket_lines, ui_review_lines
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import _branch, ticket_kind
 from fleet.loop.run.reviews import START_IN_PROGRESS, WAIT_FOR_LEASE, publish_reviewer
@@ -89,8 +90,8 @@ def review(args, owner):
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
     kind = ticket_kind(issue.get("body"))
-    if kind.casefold() == "ui":
-        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
+    if skips_review(kind, project.get("ui_review", True)):
+        print(f"#{number} is a UI ticket and this project turns ui_review off: it has no reviewer; green task CI clears it")
         return 0
     if Path(args.db).is_file():
         with open_project(args.db) as project_store:
@@ -157,7 +158,7 @@ def review(args, owner):
     run_id = require_run(store)
     started = start_reviewer(
         orca, store, machine, seat, run=run_id, worktree=str(worktree()), excluded_models=excluded_models,
-        brief=brief(repo, number, commit, args.db, issue.get("assignment")), title=f"#{number} reviewer",
+        brief=brief(repo, number, commit, args.db, issue.get("assignment"), kind), title=f"#{number} reviewer",
         occupant=(args.db, number, "reviewer"), replacement_locked=True, request=request,
     )
     session = asdict(started)
@@ -245,10 +246,11 @@ def worktree():
     return next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
 
 
-def brief(repo, number, commit, db, plan=None):
+def brief(repo, number, commit, db, plan=None, kind="backend"):
     return "\n".join([
         f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
+        *ui_review_lines(kind),
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
         *ticket_lines(plan),

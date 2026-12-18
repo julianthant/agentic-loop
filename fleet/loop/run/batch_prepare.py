@@ -1,7 +1,7 @@
 from fleet.github.landing import LandingPulls
 from fleet.loop.decide import approval
-from fleet.loop.run import batch_admission, landing, landing_tracking, metadata, rounds
-from fleet.loop.run.gates import gate_pending, gate_record, gate_round_notes, handed_back_at
+from fleet.loop.run import batch_admission, gate_proof, landing, landing_tracking, metadata, rounds
+from fleet.loop.run.gates import gate_record, gate_round_notes, handed_back_at
 
 INELIGIBLE = ("the ticket does not qualify for a batch. Check its Gate, Kind and Owned paths lines, task CI, "
               "PR metadata and PUSH verdict on the current head")
@@ -26,7 +26,7 @@ def prepare(loop, project, state, store, row, info, git):
     if store.landing_batch():
         return
     comments = row.get("comments") or []
-    if reason := gate_pending(info.gate, comments, state.head_sha):
+    if reason := gate_proof.pending(project, git, info.gate, row, state.head_sha):
         if handed_back_at(state) is not None:
             raise landing.LandingWait(reason)
         store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),

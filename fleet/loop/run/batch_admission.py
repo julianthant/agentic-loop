@@ -13,8 +13,7 @@ from fleet.github.tickets import owned_pathspecs, task_branch_problem
 from fleet.loop.decide import HOLD_LABELS, approval
 from fleet.loop.decide.batch_admission import eligible_ticket, matches_pull, ready, reviewed
 from fleet.loop.escalation import TRUSTED, trusted
-from fleet.loop.run import landing, landing_tracking, metadata, rounds
-from fleet.loop.run.gates import gate_pending
+from fleet.loop.run import gate_proof, landing, landing_tracking, metadata, rounds
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca import OrcaError
@@ -133,7 +132,7 @@ def inspect(loop, project, store, base, state):
         return
     row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(row, loop.machine["tiers"])
-    if not eligible_ticket(state, row, ticket, info) or gate_pending(info.gate, info.comments, state.head_sha):
+    if not eligible_ticket(state, row, ticket, info):
         return
     pulls = LandingPulls(repo, state.branch, project.base_branch)
     pull = pulls.find()
@@ -151,7 +150,8 @@ def inspect(loop, project, store, base, state):
         return
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
     git.fetch_base(base)
-    if (not scope_ok(git, base, state.head_sha, owned, config, body)
+    if (gate_proof.pending(project, git, info.gate, row, state.head_sha)
+            or not scope_ok(git, base, state.head_sha, owned, config, body)
             or not review_ok(store, state, info, git, base, config)
             or not git.approved(git.checked("merge-base", base, state.head_sha), state.head_sha,
                                 config.get("operator_approval_paths", []), approval.approvals(info.comments))):

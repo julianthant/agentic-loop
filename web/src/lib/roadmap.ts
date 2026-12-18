@@ -1,6 +1,6 @@
 import { ago, parkedReason, span, refState, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { groupRows, placementOf as place, type Placement } from './explain.ts'
-import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
+import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFailed, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 import { displayKind, plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 
@@ -73,7 +73,7 @@ export const whoOf = (row: Row, now: number) => {
 }
 
 const inBatch = (row: Row) => !row.leases.length && !!holdLabel(row)
-const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
+const heldLabel = (row: Row) => (isFailed(row) ? 'Failed' : row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
 const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
 const SEAT_WAIT = /^(?:base conflict:\s*)?(?:waiting (?:on|for)\s*:?\s*(?:an? |the )?(?:free )?(?:coder|reviewer|advisor|seat)\b|(?:waiting:\s*)?no free (?:(?:coder|reviewer|advisor) )?(?:seats?|sessions?)\b)/i
@@ -138,7 +138,7 @@ export function kindOf(row: Row): Kind {
   if (fleet || row.parked) return fleet === 'Worker question' ? 'you' : 'wait'
   const planned = plannedKind(row)
   if (planned) return planned
-  if ((!row.round && stageOf(settled(row)) === 'Held') || inBatch(row)) return 'held'
+  if ((!row.round && stageOf(settled(row)) === 'Held') || inBatch(row) || (isOpen(row) && isFailed(row))) return 'held'
   if (waitingReason(row)) return 'wait'
   if (row.round) return liveBlock(row) ? 'blk' : 'run'
   return row.leases.length ? 'run' : row.attention?.state === 'answered' ? 'wait' : 'ready'

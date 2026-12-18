@@ -9,7 +9,7 @@ export type LoopResult = {
   over_threshold?: OverThreshold[]; decisions?: LoopFlag[]; uncertain_replacements?: LoopFlag[]
 }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
-export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null; orchestrator_status?: string }
+export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
 export type Window = { name: string; used_percent: number; resets_at: number | null }
 export type Usage = {
   key: { host: string; agent: string; account: string }; available: boolean; reason: string | null
@@ -90,7 +90,6 @@ export function loopTrouble(loop: LoopState | null, error: string | undefined, n
   const health = loopHealth(loop, now)
   if (!health.up) notes.push(`Loop down · ${health.why}`)
   if (loop.result) notes.push(...loopNotes(loop.result))
-  if (loop.orchestrator_status && loop.orchestrator_status !== 'registered') notes.push('No orchestrator registered')
   return notes
 }
 

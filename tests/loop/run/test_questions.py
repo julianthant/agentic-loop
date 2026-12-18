@@ -217,6 +217,8 @@ class QuestionTest(LoopCase):
         self.ask()
         self.assertEqual(self.admit(queued), (None, []))
         self.decisions.resolve("msg_q")
+        with open_project(self.project.database) as store:
+            store.drop_question("msg_q")
         self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
 
     def test_a_local_ask_waits_for_an_already_admitted_wake_to_finish(self):
@@ -304,11 +306,8 @@ class QuestionTest(LoopCase):
         self.assertEqual(self.answers(), {"msg_e": None})
         [forwarded] = self.decisions.list_decisions()
         self.assertEqual((forwarded.message_id, forwarded.kind), ("msg_e", "question"))
-        self.assertEqual([mail["to"] for mail in self.calls("send_mail")], ["term_orchestrator"])
-        self.poll()
-        self.assertEqual(len(self.calls("send_mail")), 1)
-        self.orca.inbox = [{"id": "msg_a", "type": "status", "thread_id": forwarded.forward_id,
-                            "body": "Yes, merge it.", "from_handle": "term_orchestrator"}]
+        self.assertEqual(self.calls("send_mail"), [])
+        self.assertEqual(self.decisions.answer_question("msg_e", "Yes, merge it."), "answered")
         self.poll()
         self.poll()
         [reply] = self.calls("reply")
@@ -347,7 +346,7 @@ class QuestionTest(LoopCase):
             action.result(timeout=5)
 
         poll()
-        self.assertEqual([mail["to"] for mail in self.calls("send_mail")], ["term_orchestrator"])
+        self.assertEqual(self.calls("send_mail"), [])
         with open_project(self.project.database) as store:
             self.assertEqual(store.waiting_dispatches(), {first.session.dispatch})
 

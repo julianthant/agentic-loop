@@ -9,7 +9,7 @@ from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
 from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import gate_round, rounds
+from fleet.loop.run import gate_round, ladder, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
 from fleet.loop.run.conflicts import conflict_notes, conflict_round
@@ -111,7 +111,7 @@ def wake_or_close(loop, project, state, request, current_head, *, managed):
             return "ticket changed"
         if parked.closed:
             return None
-        reason = ineligible(loop, parked)
+        reason = "tier changed" if parked.session.tier != state.tier else ineligible(loop, parked)
         if reason is None:
             reason = admit(loop, project, store, state, parked, request, managed=managed)
         if reason is not None:
@@ -264,7 +264,7 @@ def retry_action(state):
 def pending_round(state):
     if is_gate_round(state):
         return revalidate_exhausted_gate
-    return rounds.reset_ci_rounds
+    return partial(ladder.climb, rounds.reset_ci_rounds)
 
 
 def revalidate_exhausted_gate(loop, project, state):

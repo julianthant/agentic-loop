@@ -158,36 +158,16 @@ class RetriedRestartTest(RestartCase):
             self.assertEqual([retry_delay(n) for n in range(1, 8)], [30, 60, 120, 240, 480, 600, 600])
 
 
-class RestartWakeTest(RestartCase):
-    def test_three_failed_starts_wake_the_orchestrator_once_with_the_error(self):
-        for _ in range(2):
+class RestartNoWakeTest(RestartCase):
+    def test_repeated_failed_starts_wake_no_session_and_keep_the_latest_error(self):
+        for _ in range(3):
             self.fail_start()
-        self.orca.send_mail.assert_not_called()
         self.fail_start(OSError("still offline"))
-        self.fail_start()
-        [message] = self.sent.values()
-        self.assertEqual(message["to"], "orchestrator-pane")
-        self.assertIn("still offline", message["body"])
-        self.assertTrue(self.record()["woken"])
+        self.assertEqual(self.sent, {})
+        self.orca.send_mail.assert_not_called()
+        self.assertEqual(self.record()["attempts"], 4)
+        self.assertIn("still offline", self.record()["error"])
         self.recover()
-
-    def test_a_wake_orca_could_not_take_is_sent_by_the_next_failed_start(self):
-        self.down = True
-        for _ in range(3):
-            self.fail_start()
-        self.assertEqual((self.sent, self.record()["woken"]), ({}, False))
-        self.down = False
-        self.fail_start()
-        self.fail_start()
-        self.assertEqual(len(self.sent), 1)
-
-    def test_a_wake_delivered_to_nobody_is_sent_again_under_a_new_request(self):
-        self.orca.mail_receipt.side_effect = None
-        self.orca.mail_receipt.return_value = {"state": "completed", "receipt": {"recipients": 0}}
-        for _ in range(3):
-            self.fail_start()
-        self.assertEqual((self.sent, self.record()["woken"]), ({}, False))
-        self.assertGreater(self.record()["wake_round"], 0)
 
 
 class LegacyReceiptTest(RestartCase):
@@ -198,7 +178,7 @@ class LegacyReceiptTest(RestartCase):
     def test_an_old_shape_receipt_reads_with_the_new_fields_unset(self):
         self.write_legacy("exiting")
         record = self.record()
-        self.assertEqual((record["attempts"], record["retry_at"], record["woken"]), (0, None, False))
+        self.assertEqual((record["attempts"], record["retry_at"]), (0, None))
         self.fail_start()
         self.assertEqual(self.record()["attempts"], 1)
         self.recover()

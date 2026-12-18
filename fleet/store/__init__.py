@@ -25,6 +25,7 @@ from .custody import CUSTODY_SCHEMA, migrate_custody
 from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
+from .ladder import LADDER_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
 from .execution import create_execution
 from .landing import SLOT_SCHEMA
@@ -288,7 +289,7 @@ def open_project(path, *, clock=time, accounts=None):
                 for statement in (*SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
-                                  *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA, *CI_SKIPS_SCHEMA):
+                                  *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA, *CI_SKIPS_SCHEMA, *LADDER_SCHEMA):
                     connection.execute(statement)
                 migrate_custody(connection)
                 unconfirmed = connection.execute(

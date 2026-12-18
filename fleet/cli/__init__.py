@@ -98,8 +98,8 @@ def main(argv=None):
         if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
             print(f"fleet {args.verb}: use a private operator shell outside Orca.", file=sys.stderr)
             return 1
-    if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
-        print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
+    if args.verb in ("reroute", "settle-round", "decisions") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
+        print(f"fleet {args.verb}: this control is for the operator.", file=sys.stderr)
         return 1
     if hasattr(args, "run_control"):
         return args.run_control(args)

@@ -73,8 +73,6 @@ class DecisionLogTest(LoopCase):
             *((("full suite", f"failed: OrcaError: {text}", "OrcaError"), f"failed: OrcaError: {text}") for text in safe),
             (("full suite", "not run abc1234: the runner host is unreachable: ssh failed for /private/key", None),
              "not run abc1234: the runner host is unreachable"),
-            (("runner wake", "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending", "RunnerWakeError"),
-             "failed: RunnerWakeError: no orchestrator registered; 2 wakes pending"),
             (("full suite", "failed: TrackingError: tracking GET issues: timed out", "TrackingError"),
              "failed: TrackingError: tracking GET issues: timed out"),
             (("full suite", "running abc1234", None), "running abc1234"),

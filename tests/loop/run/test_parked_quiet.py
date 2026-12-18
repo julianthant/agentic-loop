@@ -69,7 +69,7 @@ class ParkedQuietTest(ParkedCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes()[1:], [("send_mail", "term_old_2")])
 
-        self.assertTrue(decisions.record_answer("forwarded", "Yes, proceed."))
+        self.assertEqual(decisions.answer_question("q", "Yes, proceed."), "answered")
         self.check_repeatedly()
         replies = [fields for verb, fields in self.orcas["mac"].calls if verb == "reply"]
         self.assertEqual(len(replies), 1)

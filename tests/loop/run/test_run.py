@@ -111,8 +111,7 @@ class StartTest(LoopCase):
         self.assertEqual(self.accounts.check_state("loop")["result"], result)
         self.assertEqual(orca.workers, [])
         self.assertFalse(any(name == "send_text" for name, _ in orca.calls))
-        self.assertEqual({(fields["to"], fields["body"]) for name, fields in orca.calls if name == "send_mail"},
-                         {("operator-pane", "Continue?"), ("operator-pane", "Stopped")})
+        self.assertFalse(any(name == "send_mail" for name, _ in orca.calls))
         decisions = DecisionsStore(self.accounts.path).list_decisions()
         self.assertEqual({(entry.message_id, entry.kind) for entry in decisions},
                          {("q", "question"), ("f", "failed report")})

@@ -139,6 +139,7 @@ function Decisions({ decisions }: { decisions: DecisionNote[] }) {
         <li key={id} className="grid gap-0.5">
           <p className="line-clamp-3">{lead}</p>
           {recommendation && <p className="line-clamp-2 text-muted-foreground"><span className="font-medium">Recommendation: </span>{recommendation}</p>}
+          {id.startsWith('msg_') && <code className="break-all text-xs text-muted-foreground">fleet decisions answer {id}</code>}
         </li>
       ))}
     </ul>

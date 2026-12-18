@@ -6,7 +6,6 @@ from time import time
 from unittest import mock
 from urllib.request import urlopen
 
-from fleet.tracking.supervise.code import checkout_head, restart_record, wake_request
 from tests.tracking.supervise.test_restart import RestartCase
 
 
@@ -33,14 +32,13 @@ class RestartReceiptTest(RestartCase):
         ahead = time() + 100_000
         self.accounts.record_check(f"serve_restart:{self.started}", {
             "checked_at": ahead, "target": self.started, "outcome": "exiting", "error": "old failure",
-            "attempts": 2, "retry_at": ahead, "woken": False, "wake_round": 0,
+            "attempts": 2, "retry_at": ahead,
         })
         self.recover()
         stored = self.record()
         self.assertEqual(stored["outcome"], "started")
         self.assertEqual((stored["attempts"], stored["error"], stored["retry_at"]), (0, None, None))
         self.assertGreater(stored["checked_at"], ahead)
-        self.assertFalse(stored["woken"])
 
     def test_a_locked_read_keeps_the_saved_attempt_and_backoff(self):
         from fleet.tracking.supervise.code import record_restart
@@ -163,85 +161,6 @@ class PendingWakeTest(RestartCase):
     def finish(self, worker, server):
         server.shutdown()
         self.assertEqual(worker.result(timeout=15), 0)
-
-    def test_an_unresolved_wake_keeps_its_key_and_error_through_a_later_failure(self):
-        self.orca.mail_receipt.side_effect = lambda request, **_: {"state": "running"}
-        self.fail_start()
-        self.fail_start()
-        self.fail_start(OSError("token rejected"))
-        pending = self.record()
-        self.assertEqual(self.sent, {})
-        self.assertEqual((pending["attempts"], pending["woken"], pending["wake_round"]), (3, False, 0))
-        self.assertIn("token rejected", pending["error"])
-        self.orca.mail_receipt.side_effect = self.mail_receipt
-        self.fail_start(OSError("disk full"))
-        key = wake_request(self.record() | {"woken": False})
-        self.assertEqual(list(self.sent), [key])
-        self.assertEqual(key, f"fleet:serve:restart-wake:{self.started}:0")
-        self.assertIn("token rejected", self.record()["error"])
-        self.assertNotIn("disk full", self.record()["error"])
-        self.assertIn("token rejected", self.sent[key]["body"])
-
-    def test_a_pending_wake_survives_recovery_and_a_checkout_change_until_one_delivery(self):
-        self.down = True
-        self.fail_start()
-        self.fail_start()
-        self.fail_start(OSError("token rejected"))
-        pending = self.record()
-        self.assertEqual((pending["attempts"], pending["woken"], pending["wake_round"]), (3, False, 0))
-        self.assertIn("token rejected", pending["error"])
-        key = f"fleet:serve:restart-wake:{self.started}:0"
-
-        while not self.servers.empty():
-            self.servers.get()
-        with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])) as setup,
-              ThreadPoolExecutor(max_workers=1) as executor):
-            worker = executor.submit(self.serve, self.args)
-            server = self.servers.get(timeout=5)
-            try:
-                shown = self.status(server)
-                self.assertEqual(shown["outcome"], "started")
-                self.assertIn("token rejected", shown["error"])
-                self.assertFalse(shown["woken"])
-                self.assertEqual((shown["attempts"], shown["wake_round"]), (3, 0))
-                self.assertEqual(self.record()["error"], shown["error"])
-                self.advance()
-                self.assertEqual(worker.result(timeout=10), 0)
-            finally:
-                server.shutdown()
-        setup.assert_called_once()
-        self.assertEqual(self.sent, {})
-        self.assertEqual(self.record()["outcome"], "started")
-        moved = checkout_head(self.root)
-        carried = restart_record(self.accounts, moved)
-        self.assertNotEqual(moved, self.started)
-        self.assertEqual(carried["outcome"], "exiting")
-        self.assertEqual(carried["wake_target"], self.started)
-        self.assertEqual((carried["wake_round"], carried["woken"], carried["attempts"]), (0, False, 3))
-        self.assertIn("token rejected", carried["error"])
-
-        self.down = False
-        while not self.servers.empty():
-            self.servers.get()
-        with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])),
-              ThreadPoolExecutor(max_workers=1) as executor):
-            worker = executor.submit(self.serve, self.args)
-            server = self.servers.get(timeout=5)
-            try:
-                for _ in range(50):
-                    if key in self.sent:
-                        break
-                    Event().wait(0.05)
-                self.assertEqual(list(self.sent), [key])
-                self.assertIn("token rejected", self.sent[key]["body"])
-                self.assertEqual(self.status(server)["outcome"], "started")
-                Event().wait(0.2)
-                self.assertEqual(list(self.sent), [key])
-                delivered = restart_record(self.accounts, moved)
-                self.assertTrue(delivered["woken"])
-                self.assertEqual(delivered["wake_target"], self.started)
-            finally:
-                self.finish(worker, server)
 
 
 if __name__ == "__main__":

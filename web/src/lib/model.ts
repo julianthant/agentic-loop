@@ -76,8 +76,9 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   return store
 }
 
-const HOLD_LABELS = ['held', 'later']
+const HOLD_LABELS = ['held', 'later', 'failed']
 export const holdLabel = (row: Row) => row.labels?.find((label) => HOLD_LABELS.includes(label.name))?.name
+export const isFailed = (row: Row) => !!row.labels?.some((label) => label.name === 'failed')
 export const isFeature = (row: Row) => row.tracking_ticket === 'parent' || (row.contract ? row.contract.record === 'feature' : row.type?.name === 'Feature' || row.sub_issues.length > 0)
 export const isCoordination = (row: Row) => row.contract?.record === 'coordination'
 export const isTicket = (row: Row) => !isFeature(row) && !isCoordination(row)

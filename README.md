@@ -42,9 +42,8 @@ shell call so the hook sees its deadline. For an overdue tool, Fleet tries one i
 A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
 extended by advancing terminal output.
 
-`fleet lease update` also accepts a manual renewal from the owning session. A coder's `--note <text>` also
-appends that text as one dated line to the ticket journal (below). The hook exits 0 and prints nothing for a session with
-no lease or a read-only advisor. The roadmap shows Orca's process
+`fleet lease update` also accepts a manual renewal from the owning session. A coder's `--note <text>` also appends that text as one dated line to the ticket journal (below). The hook exits 0 and prints nothing for a session with no lease or a read-only advisor.
+The roadmap shows Orca's process
 observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
@@ -92,8 +91,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   If Orca confirms the registered terminal is gone, pending mail waits for the next registration.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`.
-  A coder may leave out `--file`: Fleet then removes any older `handoff-coder.md` and the successor continues
-  from the progress.md journal. Fleet then
+  A coder may leave out `--file`: Fleet then removes any older `handoff-coder.md` and the successor continues from the progress.md journal. Fleet then
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
   lease row to the new session keeping its start time, restarts and stage. Reviewer handoffs use the `fleet review` model preference.
   A coder handoff must run through a relay or outside the incumbent session so Fleet can confirm the old coder stopped before reading the destination HEAD. If `fleet handoff` or `fleet restart` then fails, its error says whether the loop restarts the ticket or a retry joins an unconfirmed start. With no free seat it prints `waiting:` and exits 75.

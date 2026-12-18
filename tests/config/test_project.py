@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from fleet.config import ConfigError, load_project
-from fleet.config.project import REQUIRED, TASK_PREFIXES, check_landing_owners
+from fleet.config.project import REQUIRED, TASK_PREFIXES, auto_select, check_landing_owners
 from fleet.github.tickets import TASK_BRANCHES
 from tests.config import write_workflows
 
@@ -25,6 +25,14 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(config["board"], 1)
         self.assertEqual(config["hosts"]["laptop"]["checkout"], "Projects/example-app")
         self.assertEqual(config["size_ceilings"], "ceilings.json")
+
+    def test_auto_select_is_on_unless_the_tickets_table_turns_it_off(self):
+        self.assertTrue(auto_select(self.load(EXAMPLE)))
+        self.assertTrue(auto_select(self.load(EXAMPLE + "\n[tickets]\nauto_select = true\n")))
+        self.assertFalse(auto_select(self.load(EXAMPLE + "\n[tickets]\nauto_select = false\n")))
+        for value in ('"no"', "0", "[]"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "'tickets.auto_select' must be true or false"):
+                self.load(EXAMPLE + f"\n[tickets]\nauto_select = {value}\n")
 
     def test_batch_settings_are_optional_and_require_a_safe_prefix_and_workflow(self):
         prefix = 'landing_batch_prefix = "landing/batch/"\n'

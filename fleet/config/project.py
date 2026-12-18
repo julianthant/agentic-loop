@@ -39,6 +39,10 @@ def read_toml(path):
         raise ConfigError(f"{path}: {error}") from error
 
 
+def auto_select(config):
+    return config.get("tickets", {}).get("auto_select", True)
+
+
 def load_project(root, *, known_hosts=None, saved_batch=None):
     path = root / "fleet.toml"
     if not path.is_file():
@@ -80,6 +84,8 @@ def load_project(root, *, known_hosts=None, saved_batch=None):
     gates = tickets.get("person_gates", []) if isinstance(tickets, dict) else None
     if not isinstance(gates, list) or not all(isinstance(gate, str) and gate.strip() for gate in gates):
         raise ConfigError(f"{path}: 'tickets.person_gates' must list gate names")
+    if not isinstance(auto_select(config), bool):
+        raise ConfigError(f"{path}: 'tickets.auto_select' must be true or false")
     custody = config.get("custody", {})
     if not isinstance(custody, dict):
         raise ConfigError(f"{path}: 'custody' must be a table")

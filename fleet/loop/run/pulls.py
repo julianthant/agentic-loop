@@ -1,7 +1,9 @@
 from threading import Lock
 from uuid import uuid4
 
+from fleet.loop.run.pull_health import next_record, pull_key
 from fleet.store import Decision, DecisionsStore
+from fleet.store.accounts import AccountsStore
 
 
 class MainPulls:
@@ -23,6 +25,7 @@ class MainPulls:
         with self._lock:
             self._states.setdefault(repo, []).append(state)
         previous = self._blockers.pop(repo, None)
+        record_streak(AccountsStore(self.path), project, outcome, self.clock())
         decisions = DecisionsStore(self.path)
         if state in ("fast-forwarded", "up to date"):
             decisions.sync_pull(repo)
@@ -37,3 +40,10 @@ class MainPulls:
         with self._lock:
             for repository, count in self._taken.items():
                 del self._states.get(repository, [])[:count]
+
+
+def record_streak(accounts, project, outcome, now):
+    key = pull_key(project.repository)
+    record = next_record(accounts.check_state(key)["result"], project.repository, project.base_branch, outcome, now)
+    if record is not None:
+        accounts.record_check(key, record)

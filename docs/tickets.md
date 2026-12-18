@@ -24,7 +24,7 @@ Commit messages use the child’s scope, title and number. PR titles use the fea
 
 Each open ticket has one Roadmap status. **Blocked** means an open dependency or a recorded block prevents work. **Held** covers other waits, setup checks and work already underway. **Available** means the ticket has no known hold or blocker. Activation, worker capacity and dispatch checks still apply.
 
-A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Operator decisions**.
+A standalone ticket gets its own feature row named from its GitHub title. Fleet uses the issue number for one branch and one PR. An unread parent link, a broken link or a batch label without a shared parent prevents dispatch. Select the issue number to see blockers, hold notes and setup checks. Live questions and gates also appear under **Needs you**.
 
 **Tracking only** lists open features, untyped parents and coordination records. These entries have GitHub issue numbers but no separate worker or PR. Selecting a feature activates its current work tickets.
 
@@ -215,7 +215,7 @@ Any other wording stays read-only, also when it mentions a push: `Report why the
 An investigation's coder edits nothing and pushes nothing. It posts its diagnosis as one issue comment whose first
 line is `Evidence: diagnosis`, with the full SHA of the base commit it read. Then it runs `fleet ask --findings`
 once with the cause and the smallest fix, as an outcome and exact paths. See [findings mail](mail.md#findings).
-The orchestrator decides the next step and brings the operator only a consequential or ambiguous choice.
+The question is listed for the operator, who decides the next step.
 
 ### Approve one bounded follow-up
 

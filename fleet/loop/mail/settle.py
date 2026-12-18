@@ -1,4 +1,5 @@
 from fleet.loop.issue import decision_issue, issue_state
+from fleet.loop.mail.tickets import ticket_of
 from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -12,10 +13,9 @@ def settle_reason(decision, issue, live, closed, waiting, late=False):
     asked = decision.kind == "question"
     if late != asked:
         return None
-    surfaced = decision.forward_id is not None or decision.answer is not None
-    if issue in closed and (surfaced or decision.kind == "question"):
+    if issue in closed:
         return f"ticket #{issue} is closed"
-    if not live and surfaced:
+    if not live:
         return UNDELIVERABLE if decision.answer not in (None, HELD) else GONE
     if live and decision.kind == "idle stop" and waiting:
         return f"the worker waits on purpose ({waiting})"
@@ -58,6 +58,8 @@ def settlements(decisions, projects, tracking, late=False):
     awaiting = {row.sender for row in decisions if row.forward_id is not None and row.answer is None}
     for decision in decisions:
         if decision.kind not in SETTLED_KINDS:
+            if not late and (ticket := ticket_of(decision)) and _issue_state(tracking, *ticket, cache) == "closed":
+                found[decision.message_id] = f"ticket #{ticket[1]} is closed"
             continue
         facts = _facts(projects, decision, tracking, cache, awaiting)
         if facts is not None and (reason := settle_reason(decision, *facts, late)):

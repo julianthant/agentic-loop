@@ -19,14 +19,14 @@ from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import INTERVAL, Supervisor
 from fleet.tracking.supervise.code import (
     CODE_ROOT, CodeTracking, InFlight, checkout_head, exit_when_stale, failed_start, report, restart_record,
-    retry_waiting, started_by_launchd, started_fields, update_restart, wake_after_failures, wake_pending,
+    retry_waiting, started_by_launchd, started_fields, update_restart,
 )
 from fleet.tracking.supervise.page import existing_page, prepare_page
 from fleet.tracking.supervise.watchdog import BOUND, Watchdog, status_probe
 
 DRAIN_SECONDS = 10
 PENDING = {"exiting", "starting", "failed"}
-RECEIPT_FIELDS = ("target", "outcome", "error", "attempts", "retry_at", "woken", "wake_round", "wake_target")
+RECEIPT_FIELDS = ("target", "outcome", "error", "attempts", "retry_at")
 
 
 def add_parser(verbs):
@@ -163,21 +163,13 @@ def serve(args, *, clock=time):
             probe = status_probe(address, server.server_port, os.environ.get("FLEET_API_TOKEN"), BOUND,
                                  server_name=args.bind)
             watchdog = Thread(target=Watchdog(probe).run, args=(watching,), daemon=True)
-            watch = None
             worker.start()
-
-            def deliver():
-                if wake_pending(tracking.restart):
-                    tracking.restart = wake_after_failures(Orca(timeout=30), accounts, tracking.restart)
-
             try:
                 if not args.roadmap_only:
                     supervisor_worker.start()
                 watchdog.start()
                 if restart and restart["outcome"] in PENDING:
                     tracking.restart = record_started(accounts, restart)
-                if wake_pending(tracking.restart):
-                    watch = run_watch(stop, deliver, stale)
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
@@ -188,8 +180,6 @@ def serve(args, *, clock=time):
                 flight.drain(DRAIN_SECONDS)
                 stop.set()
                 worker.join(timeout=10)
-                if watch is not None:
-                    watch.join()
                 if supervisor_worker.ident is not None:
                     supervisor_worker.join()
     except Exception as error:
@@ -240,9 +230,6 @@ def serve_failed_restart(args, accounts, started, restart, clock):
         step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=accounts)
         stop = Event()
 
-        def wake():
-            tracking.restart = wake_after_failures(Orca(timeout=30), accounts, tracking.restart)
-
         def exit_when_due():
             try:
                 stored = restart_record(accounts, started)
@@ -253,7 +240,7 @@ def serve_failed_restart(args, accounts, started, restart, clock):
                 print("fleet serve: exiting for launchd to try the start again", file=sys.stderr)
                 server.shutdown()
 
-        worker = run_watch(stop, wake, persist, step, exit_when_due)
+        worker = run_watch(stop, persist, step, exit_when_due)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -1,10 +1,9 @@
 from fleet.loop.mail import check_mail
-from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.log import LoopLog
 from fleet.store import DecisionsStore
 from fleet.store.run_breaker import pending_escalations
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
-from tests.loop.run.test_full_suite_comparison import WakeOrca
+from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
 
 EXIT_SUITE = """import sys
 from pathlib import Path
@@ -23,7 +22,7 @@ class FullSuiteNotRunTest(RunnerFixture):
     def setUp(self):
         super().setUp()
         (self.origin / "suite.py").write_text(EXIT_SUITE)
-        self.terminal = WakeOrca()
+        self.terminal = TerminalOrca()
         self.loop.orcas["local"] = self.terminal
         self.loop.accounts.record_check("orchestrator", {"terminal": "term_app", "checked_at": 0})
 
@@ -34,23 +33,20 @@ class FullSuiteNotRunTest(RunnerFixture):
         self.check()
         return run
 
-    def alerts(self):
-        return [text for target, text in self.terminal.deliveries
-                if target == "term_app" and text.startswith("Red full-suite run")]
+    def sends(self):
+        return [fields for method, fields in self.terminal.calls
+                if method in ("send_text", "send_mail", "reply") or method == "call" and "send" in fields["args"]]
 
     def items(self):
         return [row for row in DecisionsStore(self.loop.accounts.path).list_decisions()
                 if row.kind == "full suite not run"]
 
-    def test_a_second_not_run_alerts_once_with_both_shas_the_reason_logs_and_summary(self):
+    def test_a_second_not_run_lists_one_item_with_both_shas_the_reason_logs_and_summary(self):
         first = self.verdict("exit2", 1)
         self.assertEqual((first["outcome"], first["reason"]), ("not run", EXIT_2))
-        self.assertEqual((self.alerts(), self.items()), ([], []))
+        self.assertEqual(self.items(), [])
 
         second = self.verdict("exit2", 2)
-        [alert] = self.alerts()
-        for value in (first["sha"], second["sha"], EXIT_2):
-            self.assertIn(value, alert)
         [item] = self.items()
         self.assertEqual(item.sender, "example-org/example-app")
         for value in (first["sha"], second["sha"], EXIT_2, str(self.dir / first["log"]), str(self.dir / second["log"]),
@@ -58,24 +54,22 @@ class FullSuiteNotRunTest(RunnerFixture):
             self.assertIn(value, item.body)
 
         self.verdict("exit2", 3)
-        self.assertEqual(len(self.alerts()), 1)
         self.assertEqual([row.message_id for row in self.items()], [item.message_id])
+        self.assertEqual(pending_escalations(self.project.database), [])
+        self.assertEqual(self.sends(), [])
 
-    def test_a_new_reason_alerts_again_and_a_pass_clears_the_item_and_the_count(self):
+    def test_a_new_reason_replaces_the_item_and_a_pass_clears_the_item_and_the_count(self):
         self.verdict("exit2", 1)
         self.verdict("exit2", 2)
         self.verdict("exit3", 3)
-        self.assertEqual(len(self.alerts()), 2)
-        self.assertIn(EXIT_3, self.alerts()[-1])
         [item] = self.items()
         self.assertIn(EXIT_3, item.subject)
 
         self.assertEqual(self.verdict("green", 4)["outcome"], "pass")
         self.assertEqual(self.items(), [])
         self.verdict("exit2", 5)
-        self.assertEqual((len(self.alerts()), self.items()), (2, []))
+        self.assertEqual(self.items(), [])
         self.verdict("exit2", 6)
-        self.assertEqual(len(self.alerts()), 3)
         [item] = self.items()
         self.assertIn("has not run 2 times in a row", item.subject)
 
@@ -83,32 +77,8 @@ class FullSuiteNotRunTest(RunnerFixture):
         self.verdict("exit2", 1)
         self.verdict("exit2", 2)
         check_mail(self.terminal, DecisionsStore(self.loop.accounts.path), lambda line: None, intake=False)
-        self.assertEqual((len(self.alerts()), len(self.items())), (1, 1))
-        self.assertEqual([fields for method, fields in self.terminal.calls if method in ("send_mail", "reply")], [])
-
-    def test_verdicts_during_a_wake_backoff_still_raise_the_alert_and_settle_the_item(self):
-        self.now = 1000.0
-        self.jobs = self.loop.jobs = Jobs(clock=lambda: self.now)
-        self.terminal.refuse = True
-        first = self.verdict("exit2", 1)
-        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
-
-        second = self.verdict("exit2", 2)
-        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
         self.assertEqual(len(self.items()), 1)
-        [pending] = pending_escalations(self.project.database)
-        self.assertEqual((pending["first_sha"], pending["sha"]), (first["sha"], second["sha"]))
-
-        self.assertEqual(self.verdict("green", 3)["outcome"], "pass")
-        self.assertEqual(self.jobs.state((REPO, "runner wake")), "waiting")
-        self.assertEqual(self.items(), [])
-        self.assertEqual(self.alerts(), [])
-
-        self.now += 61
-        self.check()
-        [alert] = self.alerts()
-        for value in (first["sha"], second["sha"], EXIT_2):
-            self.assertIn(value, alert)
+        self.assertEqual(self.sends(), [])
 
     def test_an_invalid_configuration_logs_its_class_but_not_the_checkout_path(self):
         config = self.dir / "fleet.toml"

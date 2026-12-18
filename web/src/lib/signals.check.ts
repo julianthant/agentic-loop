@@ -18,10 +18,10 @@ assert.deepEqual(liveLabel(true, ['Issues stale · never read']), { healthy: fal
 assert.deepEqual(liveLabel(false, []), { healthy: false, label: 'Reconnecting…' })
 
 const result = (o: Partial<LoopResult> = {}): LoopResult => ({ checked_at: now - 10, next_check_at: now + 50, actions: [], hosts_down: [], ...o })
-const loop = (r: LoopResult, orchestrator_status?: string): LoopState => ({ request_id: 1, pending: false, result: r, orchestrator_status })
-assert.deepEqual(loopTrouble(loop(result({ paused: true, hosts_down: ['mac2'] }), 'no orchestrator registered'), undefined, now),
-  ['Loop paused', 'Hosts down: mac2', 'No orchestrator registered'])
-assert.deepEqual(loopTrouble(loop(result(), 'registered'), undefined, now), [])
+const loop = (r: LoopResult): LoopState => ({ request_id: 1, pending: false, result: r })
+assert.deepEqual(loopTrouble(loop(result({ paused: true, hosts_down: ['mac2'] })), undefined, now),
+  ['Loop paused', 'Hosts down: mac2'])
+assert.deepEqual(loopTrouble(loop(result()), undefined, now), [])
 assert.deepEqual(loopTrouble(loop(result({ checked_at: now - 600, paused: true })), 'boom', now),
   ['Loop status could not load', 'Loop down · Last check 10m ago', 'Loop paused'])
 assert.deepEqual(loopTrouble(null, undefined, now), [])

@@ -54,7 +54,7 @@ class AttentionTest(TestCase):
         self.store.update_lease(7, "coder", dispatch="worker", terminal="pane", event={"kind": "stop"})
         self.ask("first", link=True)
         self.assertEqual(self.attention()["state"], "operator")
-        self.tracking.decisions.record_answer("forward-first", "Use the existing design.")
+        self.tracking.decisions.answer_question("first", "Use the existing design.")
         answer = self.attention()
         self.assertEqual((answer["state"], answer["delivery"], answer["decisions"]), ("answered", "relay", []))
         self.store.question_delivered("first", "worker")
@@ -74,15 +74,17 @@ class AttentionTest(TestCase):
         self.store.question_delivered("first", "worker")
         self.ask("second")
         self.ask("third")
-        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.assertEqual((self.attention()["state"], self.attention()["decisions"]),
+                         ("operator", [{"id": "second", "text": "second?"}, {"id": "third", "text": "third?"}]))
         self.store.settle_hold(7, self.store.begin_link(7, "third"), True)
-        self.assertEqual(self.attention()["decisions"], [{"id": "third", "text": "third?"}])
+        self.assertEqual(self.attention()["decisions"], [{"id": "third", "text": "third?"},
+                                                         {"id": "second", "text": "second?"}])
         self.store.hold_answer("third", "worker", "Saved reply")
         self.assertEqual(self.attention()["delivery"], "saved")
         self.store.settle_hold(7, self.store.begin_operator_hold(7), True)
         attention = self.attention()
         self.assertEqual(attention["state"], "operator")
-        self.assertEqual(len(attention["decisions"]), 1)
+        self.assertEqual([item["text"] for item in attention["decisions"]][1:], ["second?"])
         self.assertEqual(attention["blockers"], [REF])
         self.assertEqual(self.tracking.waiting(REPO)[7]["questions"], [{"id": "second", "text": "second?"}])
 
@@ -274,10 +276,10 @@ class AttentionTest(TestCase):
         self.tracking.decisions.add(Decision("current", "question", "another", "Question", "Other?", 1, "fwd", "Yes"))
         self.assertEqual(self.attention()["decisions"], [{"id": "current", "text": None}])
 
-    def test_an_orchestrator_wait_is_not_an_operator_decision(self):
+    def test_a_parked_orchestrator_wait_goes_to_the_operator(self):
         self.park("Waiting on: orchestrator")
         self.card["step"]["text"] = "Waiting on: orchestrator"
-        self.assertEqual(self.attention()["state"], "orchestrator")
+        self.assertEqual(self.attention()["state"], "operator")
 
     def test_approval_is_independent_of_a_delivered_question(self):
         self.ask("first", link=True)
@@ -285,25 +287,6 @@ class AttentionTest(TestCase):
         self.block()
         self.card["step"]["text"] = "waiting: operator approval"
         self.assertEqual(self.attention()["state"], "operator")
-
-    def test_worker_stop_keeps_its_text_until_answer_relay(self):
-        self.row["labels"] = []
-        self.card.clear()
-        self.card["id"] = "card"
-        self.store.open_question("stop", "worker")
-        mail = self.tracking.decisions
-        mail.add(Decision("stop", "stop", "dispatch:worker", "Stopped", "Worker stopped", 100))
-        with patch("fleet.tracking.api.state.time", return_value=701):
-            waiting = self.tracking.read("issues", REPO, None)["data"][0]["waiting"]
-            self.assertEqual(waiting["questions"], [
-                {"id": "stop", "text": "Stop from dispatch:worker is still waiting to be forwarded. Worker stopped"}])
-        mail.mark_forwarded("stop", "forward")
-        waiting = self.tracking.read("issues", REPO, 7)["data"]["waiting"]
-        self.assertEqual(waiting["questions"], [{"id": "stop", "text": "Worker stopped"}])
-        self.assertEqual(self.attention()["state"], "orchestrator")
-        self.assertTrue(mail.record_answer("forward", "Please continue"))
-        self.assertIsNone(self.tracking.read("issues", REPO, 7)["data"]["waiting"])
-        self.assertEqual(self.attention(), {"state": "answered", "delivery": "relay", "decisions": [], "blockers": []})
 
     def test_mid_turn_delivery_records_the_answer_without_scheduling_a_wake(self):
         self.card["stage"]["name"] = "Waiting"

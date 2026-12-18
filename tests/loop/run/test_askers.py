@@ -72,7 +72,7 @@ class AskerIsolationTest(AskerCase):
             self.orca.inbox = [{"id": "msg_a2", "type": "question", "subject": "#1: Again?", "body": "Again?",
                                 "from_handle": self.first.session.terminal}]
             poll()
-            self.assertTrue(self.decisions.record_answer("fwd_a", "Yes, merge it."))
+            self.assertTrue(self.decisions.answer_question("msg_a", "Yes, merge it.") == "answered")
             self.orca.inbox = [{"id": "reply_b", "type": "status", "thread_id": "fwd_b", "body": "Rebase first.",
                                 "from_handle": "term_orchestrator"}]
             poll()

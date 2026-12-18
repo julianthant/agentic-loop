@@ -13,10 +13,13 @@ batch and sorts each message by type:
 The list lives in the `decisions` table of the accounts database and is served at
 `GET /api/decisions` and as the `decisions` event on the tracking stream. An item leaves when its
 answer has been relayed, or when the sender's Dispatch has ended and Orca refuses the reply.
-The same endpoint includes stuck tickets from the loop's latest check. To clear a FIX decision and
-restart its count, post a trusted `Ruling:` comment on the issue with exactly `Resets: FIX count` on
-line two. The next three FIX verdicts on that tier open a new decision and send a new notification.
-For no-commit and after-advice flags, a trusted `Ruling:`, a coder escalation or a new pushed commit
+The same endpoint includes stuck tickets from the loop's latest check. Red CI and FIX round limits
+do not appear there while the [failure ladder](failure-ladder.md) is on, and neither does a
+hard-tier after-advice flag; the ladder asks for advice, promotes or ends the ticket itself. With
+`failure_ladder = false`, post a trusted `Ruling:` comment on the issue with exactly
+`Resets: FIX count` on line two to clear a FIX decision and restart its count. The next three FIX
+verdicts on that tier open a new decision and send a new notification.
+For no-commit flags, and after-advice flags with the ladder off, a trusted `Ruling:`, a coder escalation or a new pushed commit
 still resets the flag.
 
 From an existing orchestrator session, run `fleet handoff --register-orchestrator` once.

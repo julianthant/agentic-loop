@@ -7,7 +7,7 @@ The first matching row determines the displayed status.
 | Status | Condition |
 | --- | --- |
 | Done | The issue is closed. |
-| Held | The operator applied `held`, or the legacy `later` label is present. |
+| Held | The operator applied `held`, the legacy `later` label is present, or the [failure ladder](failure-ladder.md) applied `failed`. |
 | Blocked | An open blocked-by link exists. |
 | Active | CI, review or landing is in flight, even if the previous coder left a wait in Step. |
 | Active | The wait is for a review, and a reviewer is working on the ticket's current head. |

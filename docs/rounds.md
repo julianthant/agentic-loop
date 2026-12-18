@@ -48,7 +48,7 @@ requires a new head.
 
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
-the brief. Three red rounds on the tier put the ticket on the decision list.
+the brief. Three red rounds on the tier start the [failure ladder](failure-ladder.md).
 Other completed runs that cannot clear CI, such as a cancelled run, put the
 ticket on the decision list immediately. An explicit `fleet release` discards
 the saved round and requeues the ticket. The release record names one rule, adopt:
@@ -198,7 +198,7 @@ reviewer's answered question allows this. Operator holds and unanswered links
 block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
-tier goes to the decision list instead.
+tier starts the [failure ladder](failure-ladder.md) instead.
 
 Every routing step reads the task branch head from GitHub first: reviewer admission and replacement, binding a reviewer after a slow start, UI clearance, consuming a verdict at green CI, verdict routing and starting a FIX or CI coder round. An unavailable head defers the step. A moved head holds the round with one decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 

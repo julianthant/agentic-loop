@@ -3,12 +3,12 @@ from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
 from fleet.loop.escalation import timestamp, trusted
+from fleet.loop.proof import COMMIT, posted
 from fleet.loop.run.followups import changed_at
 from fleet.ticket_contract import acceptance_items
 
 EVIDENCE = re.compile(r"\(evidence:\s*([a-z0-9][a-z0-9-]*)\)")
 POSTED = re.compile(r"Evidence:\s*([a-z0-9][a-z0-9-]*)")
-COMMIT = re.compile(r"\b[0-9a-f]{10,40}\b")
 
 
 def evidence_names(issue):
@@ -26,13 +26,9 @@ def evidence_problem(worktree, issue, sha):
     tree = tree_of(worktree, sha)
     if tree is None:
         raise OSError(f"could not read the tree of {sha}")
-    posted = set()
-    for row in trusted(issue.get("comments") or []):
-        match = POSTED.match(row["body"].lstrip().lstrip("#").lstrip())
-        if match and match[1] in names and any(
-                sha.startswith(token) or tree_of(worktree, token) == tree for token in COMMIT.findall(row["body"])):
-            posted.add(match[1])
-    missing = [name for name in names if name not in posted]
+    comments = issue.get("comments") or []
+    missing = [name for name in names
+               if not posted(comments, name, sha, lambda token: tree_of(worktree, token) == tree)]
     if missing:
         return (f"no evidence posted for {', '.join(missing)}: post one issue comment each, starting "
                 f"'Evidence: <name>' and naming {sha} or a commit with the same tree")

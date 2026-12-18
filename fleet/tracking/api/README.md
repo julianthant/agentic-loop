@@ -216,6 +216,8 @@ update age displays between events.
 
 `GET /api/health` returns the overall Fleet status, Roadmap-only flag, per-project modes and saved selection counts,
 and checks with a `group` (Service, Loop, GitHub or Accounts), status, detail and recovery instruction. `alerts` holds
-ticket problems in the same shape with the group `Tickets`; they never affect the overall status. `GET /api/roadmap-health` limits that report to the
+ticket problems in the same shape with the group `Tickets`; they never affect the overall status. A `Checkout pull`
+check in the Service group is degraded while a served checkout's fast-forward has been skipped or failed twice in a row.
+`GET /api/roadmap-health` limits that report to the
 dashboard process, deployed code and cached GitHub sync and budget data. Both routes use normal API authorization
 and accept no parameters. Read the report status even on HTTP 200. A successful read can describe a critical failure.

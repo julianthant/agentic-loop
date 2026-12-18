@@ -40,15 +40,6 @@ class MailTest(TestCase):
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
 
-    def test_mail_follows_the_registered_terminal_after_its_tab_is_renamed(self):
-        self.orca.titles["term_orchestrator"] = "Coding the latest turn"
-        self.orca.titles["term_other"] = "orchestrator"
-
-        self.check(message("q1", "question"))
-
-        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator"])
-        self.assertEqual(self.calls("find_tab"), [])
-
     def test_each_mail_type_lands_in_its_pile(self):
         cases = [
             (message("m1", "question"), "forward"),
@@ -65,26 +56,24 @@ class MailTest(TestCase):
             with self.subTest(mail=mail["id"]):
                 self.assertEqual(sort_mail(mail, {"fwd1"}), pile)
 
-    def test_question_and_failed_report_are_forwarded_and_listed_others_logged(self):
+    def test_question_and_failed_report_are_listed_others_logged(self):
         self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"),
                    message("m3", "worker_done", outcome="succeeded"), message("m4", "status"))
         listed = {decision.message_id: decision for decision in self.store.list_decisions()}
         self.assertEqual(set(listed), {"m1", "m2"})
         self.assertEqual(listed["m2"].kind, "failed report")
         self.assertEqual(listed["m1"].sender, "ctx_worker")
-        sends = self.calls("send_mail")
-        self.assertEqual([(send["to"], send["kind"]) for send in sends],
-                         [("term_orchestrator", "question"), ("term_orchestrator", "question")])
+        self.assertEqual(self.calls("send_mail"), [])
         self.assertEqual(len(self.logs), 2)
         self.assertTrue(all("dropped" in line for line in self.logs))
 
-    def test_an_escalation_is_forwarded_as_a_question_and_its_answer_reaches_the_asker(self):
+    def test_an_escalation_is_listed_as_a_question_and_its_answer_reaches_the_asker(self):
         self.check(message("e1", "escalation"))
         [decision] = self.store.list_decisions()
         self.assertEqual((decision.message_id, decision.kind, decision.sender), ("e1", "question", "ctx_worker"))
-        self.assertEqual([(send["to"], send["kind"]) for send in self.calls("send_mail")],
-                         [("term_orchestrator", "question")])
-        self.check(message("a1", "status", thread=decision.forward_id, body="Go ahead"))
+        self.assertEqual(self.calls("send_mail"), [])
+        self.store.answer_question(decision.message_id, "Go ahead")
+        self.check()
         self.check()
         [reply] = self.calls("reply")
         self.assertEqual(reply["message_id"], "e1")
@@ -92,63 +81,11 @@ class MailTest(TestCase):
         self.assertEqual(self.answers, [("e1", "ctx_worker", None)])
         self.assertEqual(self.store.list_decisions(), [])
 
-    def test_a_repeated_escalation_is_forwarded_once(self):
-        self.check(message("e1", "escalation"))
-        self.check(message("e1", "escalation"))
-        self.assertEqual(len(self.store.list_decisions()), 1)
-        self.assertEqual(len(self.calls("send_mail")), 1)
-
-    def test_a_forwarded_item_is_listed_and_sent_once(self):
-        self.check(message("m1", "question"))
-        self.check(message("m1", "question"))
-        self.check()
-        self.assertEqual(len(self.store.list_decisions()), 1)
-        self.assertEqual(len(self.calls("send_mail")), 1)
-
-    def test_a_forward_with_a_lost_record_is_recovered_from_its_receipt(self):
-        mark = self.store.mark_forwarded
-
-        def fail(*_):
-            raise AccountsStoreError("database is locked")
-
-        self.store.mark_forwarded = fail
-        self.check(message("m1", "question"))
-        self.store.mark_forwarded = mark
-        register(AccountsStore(self.store.path), "term_successor")
-        self.check()
-
-        [first] = self.calls("send_mail")
-        [listed] = self.store.list_decisions()
-        self.assertEqual(listed.forward_id, self.orca.sent[first["request"]])
-
-    def test_an_undelivered_forward_follows_the_successor_registration(self):
-        self.orca.fail_next("send_mail")
-        self.check(message("m1", "question"))
-        register(AccountsStore(self.store.path), "term_successor")
-        self.check()
-
-        first, retry = self.calls("send_mail")
-        self.assertNotEqual(first["to"], "term_successor")
-        self.assertEqual(retry["to"], "term_successor")
-        [listed] = self.store.list_decisions()
-        self.assertEqual(listed.forward_id, self.orca.sent[retry["request"]])
-
-    def test_an_unsettled_forward_waits_before_following_the_successor(self):
-        self.orca.fail_next("send_mail")
-        self.check(message("m1", "question"))
-        register(AccountsStore(self.store.path), "term_successor")
-        with patch.object(self.orca, "mail_receipt", return_value={"state": "pending"}):
-            self.check()
-
-        self.assertEqual(len(self.calls("send_mail")), 1)
-        [listed] = self.store.list_decisions()
-        self.assertIsNone(listed.forward_id)
-
     def test_answer_is_relayed_to_the_sender_once_and_the_item_leaves_the_list(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
-        self.check(message("a1", "status", thread=forward_id, body="Yes"),
-                   message("a2", "status", thread=forward_id, body="Second answer"))
+        self.store.answer_question("m1", "Yes")
+        self.store.answer_question("m1", "Second answer")
+        self.check()
         self.check()
         [reply] = self.calls("reply")
         self.assertEqual(reply["message_id"], "m1")
@@ -160,7 +97,6 @@ class MailTest(TestCase):
 
     def test_an_answer_is_kept_for_the_session_until_its_lease_takes_it(self):
         self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"))
-        forwards = {decision.message_id: decision.forward_id for decision in self.store.list_decisions()}
         failing = [RuntimeError("database is locked")]
 
         def answered(question, sender, answer):
@@ -169,14 +105,13 @@ class MailTest(TestCase):
             self.answers.append((question, sender, answer))
             return True
 
-        self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
-                           message("a2", "status", thread=forwards["m2"], body="Restart it")]
+        self.store.answer_question("m1", "Yes")
         self.assertEqual(check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered),
                          {"ctx_worker"})
-        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
         self.check()
         self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
-        self.assertEqual(self.store.list_decisions(), [])
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m2"])
 
     def test_a_previously_stored_answer_to_a_stuck_decision_is_never_relayed(self):
         repository = "team/project"
@@ -203,9 +138,9 @@ class MailTest(TestCase):
 
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
         self.orca.fail_next("reply")
-        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.store.answer_question("m1", "Yes")
+        self.check()
         self.assertEqual(self.store.list_decisions()[0].answer, "Yes")
         restarted = FakeOrca()
         restarted.sent = self.orca.sent
@@ -217,10 +152,10 @@ class MailTest(TestCase):
 
     def test_restart_after_a_relay_whose_record_was_lost_replays_the_same_reply(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
         resolve = self.store.resolve
         self.store.resolve = lambda message_id: (_ for _ in ()).throw(RuntimeError("crash"))
-        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.store.answer_question("m1", "Yes")
+        self.check()
         self.store.resolve = resolve
         self.check()
         requests = [reply["request"] for reply in self.calls("reply")]
@@ -265,7 +200,7 @@ class MailTest(TestCase):
 
         self.assertEqual([row.message_id for row in self.store.list_decisions()], ["m1", "m2"])
         self.assertEqual([call["request"] for call in self.calls("mail_receipt")], [request])
-        self.assertEqual(len(self.calls("send_mail")), 2)
+        self.assertEqual(self.calls("send_mail"), [])
 
     def test_a_mismatched_read_without_a_receipt_keeps_its_reservation(self):
         request = self.store.read_request("previous-coordinator")
@@ -286,62 +221,36 @@ class MailTest(TestCase):
 
     def test_a_failed_store_write_skips_the_relay_pass(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
         receive = self.store.receive
         self.store.receive = lambda *args, **fields: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
-        self.check(message("a1", "status", thread=forward_id, body="Yes"), message("m2", "question"))
+        self.store.answer_question("m1", "Yes")
+        self.check(message("m2", "question"))
         self.assertEqual(self.calls("reply"), [])
         self.assertEqual(len(self.store.list_decisions()), 1)
         self.store.receive = receive
 
     def test_an_answer_for_a_finished_sender_leaves_the_list(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
         self.orca.reply = lambda *args, **kwargs: (_ for _ in ()).throw(OrcaError("closed", "dispatch_inactive"))
-        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.store.answer_question("m1", "Yes")
+        self.check()
         self.assertEqual(self.store.list_decisions(), [])
         self.assertIn("finished", self.logs[-1])
         self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")])
 
     def test_an_undelivered_answer_no_lease_took_stays_listed_until_one_does(self):
         self.check(message("m1", "question"))
-        forward_id = self.store.list_decisions()[0].forward_id
         self.orca.reply = lambda *args, **kwargs: (_ for _ in ()).throw(OrcaError("closed", "dispatch_inactive"))
-        self.check(message("a1", "status", thread=forward_id, body="Yes"), taken=False)
+        self.store.answer_question("m1", "Yes")
+        self.check(taken=False)
         self.assertEqual([decision.answer for decision in self.store.list_decisions()], ["Yes"])
         self.check()
         self.assertEqual(self.store.list_decisions(), [])
         self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")] * 2)
 
-    def test_a_stale_send_retries_the_same_request_and_keeps_the_question_visible(self):
-        self.orca.fail_next("send_mail", code="terminal_handle_stale")
-        self.orca.fail_next("send_mail", code="terminal_handle_stale")
-        self.check(message("m1", "question"))
-        self.check()
-        [decision] = self.store.list_decisions()
-        self.assertEqual(decision.message_id, "m1")
-        self.assertIsNone(decision.forward_id)
-        first, retry = self.calls("send_mail")
-        self.assertEqual(first["to"], "term_orchestrator")
-        self.assertEqual(retry["request"], first["request"])
-        self.assertTrue(any("mail m1:" in line and "send_mail failed" in line for line in self.logs))
-        register(AccountsStore(self.store.path), "term_new")
-        self.check()
-        self.assertEqual([send["to"] for send in self.calls("send_mail")],
-                         ["term_orchestrator", "term_orchestrator", "term_new"])
-        self.assertIsNotNone(self.store.list_decisions()[0].forward_id)
-
     def test_a_malformed_message_does_not_lose_the_rest_of_its_batch(self):
         self.check({"type": "question"}, message("m2", "question"))
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m2"])
-
-    def test_one_failing_item_does_not_hold_up_the_next(self):
-        self.orca.fail_next("send_mail")
-        self.check(message("m1", "question"), message("m2", "question"))
-        forwarded = [decision.message_id for decision in self.store.list_decisions() if decision.forward_id]
-        self.assertEqual(forwarded, ["m2"])
-        self.check()
-        self.assertTrue(all(decision.forward_id for decision in self.store.list_decisions()))
 
     def test_a_question_is_registered_by_its_id_and_the_poll_reports_failures(self):
         asked = []

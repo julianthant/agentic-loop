@@ -243,16 +243,10 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
-Each check fetches the remote base and fast-forwards the main checkout of every served project in a background job,
-whether the project is running, paused or stopped, so Fleet's own checkout follows its base when it is served.
-An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files.
-Fleet never stashes, discards or cleans a checkout. Skips and failures appear as `pull` actions. If the base is
-behind, the same blocker twice in a row opens one decision for the orchestrator, which clears when the pull succeeds.
-A checkout whose pull is skipped or fails twice in a row also shows as a degraded `Checkout pull` item in
-`fleet health` and `/api/health`, with its repository, base branch and reason (for tracked edits, the changed
-file count). The next successful pull clears it. When a pull moves Fleet's own checkout, the loop sees its code
-is stale, waits for running jobs, records a code exit and stops; `fleet serve` starts `fleet loop` again on the
-new code, and launchd restarts the idle service the same way.
+Each check fetches the remote base and fast-forwards the main checkout of every served project in a background job, whether the project is running, paused or stopped, so Fleet's own checkout follows its base when it is served.
+An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files. Fleet never stashes, discards or cleans a checkout.
+Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens one decision for the orchestrator, which clears when the pull succeeds. A checkout whose pull is skipped or fails twice in a row also shows as a degraded `Checkout pull` item in `fleet health` and `/api/health`, with its repository, base branch and reason (for tracked edits, the changed file count), until the next successful pull.
+When a pull moves Fleet's own checkout, the loop waits for its running jobs, records a code exit and stops; `fleet serve` starts `fleet loop` again on the new code, and launchd restarts the idle service the same way.
 
 Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts
 and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`

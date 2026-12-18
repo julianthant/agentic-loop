@@ -8,7 +8,7 @@ def alert_checks(check, accounts):
     if rows := [*release.get("red", []), *release.get("pulls", [])]:
         detail = "; ".join(f"{row['repository']} {_where(row)}: run {row['run']} {row['conclusion']} {row['url']}"
                            for row in rows)
-        yield check("Release CI", detail, "Read the red runs and decide whether to start a planner.")
+        yield check("Release CI", detail, "Read the red runs and decide whether to start a planner.", group="GitHub")
     if failure := start_failure(accounts):
         yield check("Loop start", f"Failed on {failure['target'][:12]}: {failure['error']}",
-                    "Read the service log, fix the start failure and reload the service.", critical=True)
+                    "Read the service log, fix the start failure and reload the service.", critical=True, group="Loop")

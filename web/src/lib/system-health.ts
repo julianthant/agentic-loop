@@ -3,7 +3,8 @@ export type SystemHealth = {
   scope: 'fleet'
   status: Severity
   roadmap_only: boolean
-  checks: { name: string; status: Severity; detail: string; recovery: string | null }[]
+  checks: { name: string; group?: string; status: Severity; detail: string; recovery: string | null }[]
+  alerts?: { name: string; group?: string; status: Severity; detail: string; recovery: string | null }[]
   projects: { repository: string; mode: string; selected: number }[]
 }
 
@@ -21,10 +22,20 @@ export function parseHealth(report: SystemHealth): SystemHealth {
   return report
 }
 
+const GROUPS = ['Service', 'Loop', 'GitHub', 'Accounts']
+
 export function healthView(report: SystemHealth) {
-  const rank = (row: SystemHealth['checks'][number]) => levels.indexOf(row.status)
-  const attention = report.checks.filter((row) => row.status !== 'healthy').sort((a, b) => rank(b) - rank(a))
-  const healthy = report.checks.filter((row) => row.status === 'healthy').map((row) => row.name)
-  const summary = attention.length ? `${healthy.length} of ${report.checks.length} checks healthy` : `All ${healthy.length} checks healthy`
-  return { attention, healthy, summary }
+  const byGroup = new Map<string, SystemHealth['checks']>()
+  for (const row of report.checks) {
+    const name = row.group ?? 'Service'
+    byGroup.set(name, [...(byGroup.get(name) ?? []), row])
+  }
+  const order = (name: string) => (GROUPS.includes(name) ? GROUPS.indexOf(name) : GROUPS.length)
+  const groups = [...byGroup].sort(([a], [b]) => order(a) - order(b)).map(([name, rows]) => ({
+    name, count: rows.length,
+    status: levels[Math.max(...rows.map((row) => levels.indexOf(row.status)))] as Severity,
+    failing: rows.filter((row) => row.status !== 'healthy').sort((a, b) => levels.indexOf(b.status) - levels.indexOf(a.status)),
+  }))
+  const healthy = groups.filter((group) => group.status === 'healthy').length
+  return { groups, summary: `${healthy} of ${groups.length} healthy` }
 }

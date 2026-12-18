@@ -1,6 +1,7 @@
 import re
 from collections import Counter
 
+from fleet.config.machine import tier_routes
 from fleet.github.tickets import (
     OPTIONAL, REQUIRED, TicketRefused, branch_name, check_branch, owned_pathspecs, ticket_fields, ticket_refs, tier_kind_lines,
 )
@@ -56,6 +57,12 @@ def route_problems(body, tiers):
     for kind in found["Kind"]:
         if kind not in ("backend", "ui"):
             yield "Kind", "invalid", f"'Kind:' {kind!r} is not backend or ui"
+    if tiers is not None and found["Kind"] == ["ui"] and len(found["Tier"]) == 1 and found["Tier"][0] in tiers:
+        tier = found["Tier"][0]
+        if not tier_routes(tiers, tier, "ui"):
+            able = [name for name in sorted(tiers) if name != "top" and tier_routes(tiers, name, "ui")]
+            yield "Kind", "invalid", (f"'Kind: ui' needs a Claude route and tier {tier!r} has none; "
+                                      f"tiers with one: {', '.join(able) or 'none'}")
 
 
 def check_tier_and_kind(text, tiers):

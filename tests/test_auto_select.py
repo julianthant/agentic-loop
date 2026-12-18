@@ -56,7 +56,7 @@ class AutoSelectionTest(TestCase):
                  "held and blocked": {"labels": [{"name": "later"}], "blocked_by": [link(4)]},
                  "contract review": {"contract": {"status": "review", "findings": [{"scope": "active"}]}},
                  "contract inconclusive": {"contract": {"status": "inconclusive", "findings": []}},
-                 "no contract": {"contract": None}, "no milestone": {"milestone": None},
+                 "no contract": {"contract": None}, "stale dependencies": {"blocked_by": None},
                  "card not todo": {"card": {"status": {"name": "Waiting"}}},
                  "not a task": {"type": {"name": "Feature"}, "sub_issues": [link(30)]}}
         for name, change in cases.items():

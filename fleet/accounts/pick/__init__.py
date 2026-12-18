@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from time import time
 
-from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_SPLIT
+from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_SPLIT, tier_routes
 from fleet.store import lease_occupied
 from fleet.store.accounts import (
     HOST_TIMEOUT, READ_FAILING_AGE, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason,
@@ -56,9 +56,7 @@ def pick_seat(
 
     if role == "coder" and tier == "top":
         return SeatPick(wait_reasons=("the top tier only advises: no coder starts on it",))
-    routes = (override,) if override is not None else tiers.get(tier, ())
-    if ui and override is None:
-        routes = tuple(route for route in routes if route.startswith("claude/"))
+    routes = (override,) if override is not None else tier_routes(tiers, tier, kind)
     if not routes:
         reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
         return SeatPick(wait_reasons=(reason,))

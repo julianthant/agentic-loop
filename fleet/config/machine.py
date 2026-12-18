@@ -259,3 +259,8 @@ def orca_target(machine, host):
 
 def orca_account(machine, name):
     return machine["accounts"].get(name, {}).get("orca_id", name)
+
+
+def tier_routes(tiers, tier, kind):
+    routes = tuple(tiers.get(tier, ()))
+    return tuple(route for route in routes if route.startswith("claude/")) if kind.casefold() == "ui" else routes

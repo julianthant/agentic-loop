@@ -26,7 +26,7 @@ from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import idle_card_jobs, release_held
 from fleet.loop.run.seating import seatable
-from fleet.loop.run.stray_admission import check_admission
+from fleet.loop.run.auto_select import check_intake
 from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
 from fleet.store import StoreError, execution, lease_activity, open_project, ticket_capacity
@@ -209,7 +209,7 @@ class Loop:
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)
-            check_admission(self, project, rows, now)
+            check_intake(self, project, rows, now)
             records += work
             decisions += flags
         with self._hosts_lock:

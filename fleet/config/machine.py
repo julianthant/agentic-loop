@@ -189,6 +189,9 @@ def machine_baseline(environ=os.environ):
     paused = loop.get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
+    failure_ladder = loop.get("failure_ladder", True)
+    if type(failure_ladder) is not bool:
+        raise ConfigError(f"{path}: 'loop.failure_ladder' must be a boolean")
     accounts = config.get("accounts", {})
     local_host = accounts.get("local_host", "local")
     if not isinstance(local_host, str) or not local_host.strip() or local_host == WSL_HOST:
@@ -237,6 +240,7 @@ def machine_baseline(environ=os.environ):
         "accounts": accounts,
         "limits": limits,
         "paused": paused,
+        "failure_ladder": failure_ladder,
         "park_minutes": DEFAULT_PARK_MINUTES | parking,
         "gate_hold_minutes": gate_hold,
         "hosts": hosts,

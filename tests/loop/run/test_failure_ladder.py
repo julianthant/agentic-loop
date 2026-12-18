@@ -14,6 +14,7 @@ from fleet.store.ladder import ladder_steps
 from fleet.store.tickets import TicketRound
 from fleet.loop.decide import Ticket
 
+from . import test_rounds as base
 from .support import REPO, FakeTracking, row
 
 SHA = "a" * 40
@@ -104,7 +105,7 @@ class ClimbCase(unittest.TestCase):
 
     def seed(self, state):
         values = asdict(state)
-        with open_project(self.database) as store:
+        with open_project(self.database) as store, store._connection:
             store._connection.execute(
                 f"INSERT OR REPLACE INTO tickets ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
                 tuple(values.values()))
@@ -212,3 +213,25 @@ class ScreenTest(ClimbCase):
         [(_, body)] = self.posted
         self.assertIn("stuck after advice: 2 rounds", body)
         self.assertIn(ladder.FAILED_LABEL, {label["name"] for label in self.tracking.rows[0]["labels"]})
+
+
+class LoopLadderTest(base.RoundCase):
+    def setUp(self):
+        super().setUp()
+        self.loop.machine = self.loop.machine | {"failure_ladder": True}
+
+    def test_third_red_round_starts_an_escalating_coder_without_a_decision(self):
+        owner, results = None, []
+        for index in range(1, 4):
+            sha = str(index) * 40
+            self.push(sha, owner=owner)
+            self.runs(base.run(sha))
+            for _ in range(4):
+                results.append(self.check())
+            [lease] = self.leases()
+            owner = (lease.session.dispatch, lease.session.terminal)
+        self.assertEqual([entry for result in results for entry in result["decisions"]], [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", BASE))
+        self.assertEqual(len(self.starts()), 3)
+        self.assertIn("fleet escalate 1 --reason", self.starts()[-1]["brief"])
+        self.assertIn(base.FAILURE, self.starts()[-1]["brief"])

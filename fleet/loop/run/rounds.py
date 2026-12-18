@@ -6,7 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import actions, execution, gates, landing, landing_cycle, landing_tracking, parking, settlement
+from fleet.loop.run import actions, execution, gates, ladder, landing, landing_cycle, landing_tracking, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -141,7 +141,7 @@ def watch_pending(loop, project, pending):
         elif state.state in ("ci_failed", "landing_retry"):
             work = parking.pending_round(state)
         elif state.state == "fix":
-            work = reset_fix_rounds
+            work = partial(ladder.climb, reset_fix_rounds)
         elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
             key, work = landing.job_key(state), partial(landing_cycle.advance, mode=mode)
         else:

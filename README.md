@@ -159,6 +159,7 @@ Bugs add `Observed:`, `Expected:` and `Reproduction:`. See [authoring examples](
 Fleet reads the project and open milestone from tracking (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set).
 It validates the brief and references before writing, then uses `gh` to publish the issue and verify its links, labels and milestone before adding the card.
 Fleet initializes missing work status to Todo and prints `{"number", "url"}`. After a partial write, use the reported `--issue <n>` command to resume.
+It then asks tracking to read the new issue, so the roadmap lists it at the next poll instead of waiting for GitHub's issue list; if tracking is unreachable it says so on stderr and still exits 0.
 In a running project the loop then selects the new Task or Bug by itself ([selection](docs/tickets.md#running-a-project)); `tickets.auto_select = false` in `fleet.toml` turns that off.
 See [ticket briefs and the audit](docs/tickets.md) for exact fields and the read-only `fleet ticket --audit` report.
 

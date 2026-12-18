@@ -275,7 +275,7 @@ class FilingTest(FilingFixture):
         self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
         self.file()
         (_, body), = self.gh.comments()
-        self.assertTrue(body.endswith(marker))
+        self.assertTrue(body.endswith(f"{marker}\n\nPosted by Fleet"))
 
     def test_a_traceback_module_with_a_space_is_owned(self):
         self.green_then_red({"tests/test_a.py": 'File "app/my core.py", line 3, in run'})

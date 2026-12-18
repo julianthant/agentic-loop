@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from fleet.post_signature import unsigned
+
 from .columns import known
 from .lease_rows import LeaseNotFound, SessionMismatch
 
@@ -58,7 +60,7 @@ def migrate_verdicts(connection):
 def legacy_verdicts(comments, sha):
     found = []
     for comment in comments:
-        lines = (comment.get("body") or "").strip().split("\n")
+        lines = unsigned(comment.get("body")).strip().split("\n")
         match = HEADING.match(lines[0].strip())
         if not match or match[2] != sha:
             continue
@@ -121,6 +123,12 @@ class Verdicts:
         row = self._connection.execute("SELECT * FROM verdicts WHERE repository = ? AND issue = ? AND sha = ?",
                                        (repo, issue, sha)).fetchone()
         return Verdict(**known(Verdict, row)) if row else None
+
+    def reviewer_route(self, verdict):
+        row = verdict.reviewer and self._connection.execute(
+            "SELECT route FROM events WHERE issue = ? AND role = 'reviewer' AND dispatch = ? ORDER BY id DESC LIMIT 1",
+            (verdict.issue, verdict.reviewer)).fetchone()
+        return row[0] if row else None
 
     def posted_review(self, repo, issue, sha, session):
         verdict = self.canonical_verdict(repo, issue, sha)

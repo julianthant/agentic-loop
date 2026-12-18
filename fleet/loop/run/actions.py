@@ -182,12 +182,14 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 raise error
             if workspace and workspace.created:
                 record = record | {"created_worktree": workspace.created}
+            prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
-        elif prepare and not COMMIT.fullmatch(base or ""):
-            raise OrcaError(MISSING_BASE)
+        else:
+            if prepare and not COMMIT.fullmatch(base or ""):
+                raise OrcaError(MISSING_BASE)
+            prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
         fresh = prior is None
-        prepared = (worktree, prompt(worktree) if callable(prompt) else prompt) if workspace else None
         check_launch(safe_to_retire=bool(record.get("prepare_base")))
         return prepared
 
@@ -254,11 +256,11 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     remote = seat.host != machine["accounts"].get("local_host", "local")
     def describe(worktree):
         return worker_brief(project, info, restarted=resumed or action.kind == "restart" or bool(info.resume_head),
-                            answers=answers, orca=orca if remote else None, remote_worktree=worktree)
+                            answers=answers, orca=orca if remote else None, remote_worktree=worktree if remote else None, worktree=worktree)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
     else:
-        brief = describe if remote and workspace else describe(path if remote else None)
+        brief = describe if remote and workspace else describe(path)
 
     def prepare():
         if action.kind == "restart":

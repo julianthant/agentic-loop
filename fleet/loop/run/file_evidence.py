@@ -3,6 +3,7 @@ import json
 from fleet.github.checkout import ensure_commit, git
 from fleet.github.client import GitHub
 from fleet.github.branches import worker_branch_problem
+from fleet.post_signature import FLEET
 from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import failed_run_jobs
@@ -81,7 +82,7 @@ def announce(tracking, project, state, saved):
         if not store.match_unleased_round(state):
             return
         comments = decision_issue(tracking, *state.key).get("comments") or []
-        url = posted(comments, body) or GitHub().comment(*state.key, body)
+        url = posted(comments, body) or GitHub().comment(*state.key, body, by=FLEET)
         failure = json.loads(state.failure)
         failure["base_red"]["comment"] = url
         store.record_round_failure(state, json.dumps(failure))

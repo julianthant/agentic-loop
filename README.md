@@ -22,7 +22,7 @@ Both print the version in `VERSION`. Add the repository's `bin` directory to you
 | `fleet/cli` | Fleet commands |
 | `fleet/config` | Project `fleet.toml`, machine config and the roadmap folder ([configuration](docs/config/README.md)) |
 
-The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency.
+The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency. Fleet posts as the operator's GitHub account and ends every comment it posts with `Posted by <Agent> (<role>)` or `Posted by Fleet`. See [comment signatures](docs/comment-signatures.md).
 
 ## Tracking service
 
@@ -42,8 +42,7 @@ shell call so the hook sees its deadline. For an overdue tool, Fleet tries one i
 A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
 extended by advancing terminal output.
 
-`fleet lease update` also accepts a manual renewal from the owning session. The roadmap shows Orca's process
-observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
+`fleet lease update` also accepts a manual renewal from the owning session. A coder's `--note <text>` also appends that text as one dated line to the ticket journal (below). The hook exits 0 and prints nothing for a session with no lease or a read-only advisor. The roadmap shows Orca's process observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
 
@@ -72,6 +71,8 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
+  For a coder it first appends `- <UTC date and minute> <state>: <step>` to the `## Journal` section of `$FLEET_PROJECT/roadmap/tickets/<n>/progress.md`, the file `fleet done` reads, on the host where it runs. An entry that repeats the last one is skipped and existing lines are never rewritten.
+  Every restarted, handed-off, promoted or cold-started coder's brief lists the journal's last 12 lines (`fleet.journal.BRIEF_LINES`), the branch's commits beyond `origin/<base_branch>` and whether the worktree has uncommitted changes, ahead of the pointer to progress.md.
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
   hold through the card API, naming the question it waits on. Coders and reviewers request a decision with `fleet ask`.
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
@@ -87,7 +88,8 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
   Failed forwards stay in `/api/decisions` with their original message ID and retry on later checks.
   If Orca confirms the registered terminal is gone, pending mail waits for the next registration.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
-  checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
+  checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`.
+  A coder may leave out `--file`: Fleet then removes any older `handoff-coder.md` and the successor continues from the progress.md journal. Fleet then
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
   lease row to the new session keeping its start time, restarts and stage. Reviewer handoffs use the `fleet review` model preference.
   A coder handoff must run through a relay or outside the incumbent session so Fleet can confirm the old coder stopped before reading the destination HEAD. If `fleet handoff` or `fleet restart` then fails, its error says whether the loop restarts the ticket or a retry joins an unconfirmed start. With no free seat it prints `waiting:` and exits 75.
@@ -246,10 +248,10 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
-Each check fetches the remote base and fast-forwards the main checkout in a background job.
-An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files.
-Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
-one decision for the orchestrator, which clears when the pull succeeds.
+Each check fetches the remote base and fast-forwards the main checkout of every served project in a background job, whether the project is running, paused or stopped, so Fleet's own checkout follows its base when it is served.
+An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files. Fleet never stashes, discards or cleans a checkout.
+Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens one decision for the orchestrator, which clears when the pull succeeds. A checkout whose pull is skipped or fails twice in a row also shows as a degraded `Checkout pull` item in `fleet health` and `/api/health`, with its repository, base branch and reason (for tracked edits, the changed file count), until the next successful pull.
+When a pull moves Fleet's own checkout, the loop waits for its running jobs, records a code exit and stops; `fleet serve` starts `fleet loop` again on the new code, and launchd restarts the idle service the same way.
 
 Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts,
 wait-clock mails and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
@@ -359,8 +361,7 @@ no free route the handoff waits: the session stops working, the ticket rests, an
 it again once a seat frees. A resting session still answers the 10-minute lease prompt with
 `fleet lease update`; one that dies while resting is restarted as usual, on a seat the thresholds
 allow. No session is stopped mid-step. When the kept session's account reaches
-98% of a window, the loop texts it once to write its handoff to `roadmap/tickets/<n>/handoff-<role>.md`
-and keep working. After five minutes of idle time following the prompt, the loop moves a coder to
+98% of a window, the loop texts it once to write its handoff to `roadmap/tickets/<n>/handoff-<role>.md` and keep working. After five minutes of idle time following the prompt, the loop moves a coder to
 another account on the same host and tier in the same worktree. The restart brief names the handoff
 before the progress file. If no seat is free, the loop records `waiting:` and retries on its next pass.
 The loop check lists accounts over the threshold and records a `move` per handoff prompt or idle

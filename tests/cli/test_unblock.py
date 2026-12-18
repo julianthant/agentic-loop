@@ -52,7 +52,8 @@ class UnblockTest(unittest.TestCase):
         self.assertIn("not blocked by #3", out)
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
         comments = [fields["body"] for name, fields in self.gh.calls if name == "POST repos/team/project/issues/41/comments"]
-        self.assertEqual(comments, ["Fleet removed #3 as a blocker at requester's request. The prerequisite was waived."])
+        self.assertEqual(comments, ["Fleet removed #3 as a blocker at requester's request. The prerequisite was waived.\n\n"
+                                    "Posted by Fleet"])
 
     def test_default_command_records_the_orchestrator_request(self):
         self.assertEqual(self.invoke()[0], 0)

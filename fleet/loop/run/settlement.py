@@ -2,6 +2,7 @@ import re
 from functools import partial
 
 from fleet.github.client import GitHub, GitHubError, gh
+from fleet.post_signature import posted_by, same_post
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.issue import decision_issue
@@ -44,7 +45,7 @@ def fresh_head(repo, branch):
 
 def posted(comments, body):
     return next((comment.get("html_url") for comment in trusted(comments)
-                 if (comment.get("body") or "").strip() == body.strip()), None)
+                 if same_post(comment.get("body"), body)), None)
 
 
 def publish(read_comments, database, verdict, now):
@@ -71,7 +72,9 @@ def publish_pending(read_comments, database, verdict, now):
     sent = not url
     if sent:
         run = partial(comment_request, database, repo, issue, sha, now)
-        url = GitHub(run=run).comment(repo, issue, body)
+        with open_project(database) as store:
+            by = posted_by(store.reviewer_route(verdict), "reviewer")
+        url = GitHub(run=run).comment(repo, issue, body, by=by)
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
     if sent:

@@ -1,5 +1,3 @@
-"""Fast-forwards a project's main checkout to the latest base branch."""
-
 import os
 import re
 import subprocess
@@ -18,10 +16,10 @@ PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false"
 class PullResult:
     state: str
     behind: bool = False
+    changed: int = 0
 
 
 def _credentials():
-    """The user's credential settings as -c pairs: the only system or global config a fetch keeps."""
     reply = subprocess.run(["git", "config", "--null", "--get-regexp", r"^credential\."], capture_output=True,
                            text=True, timeout=TIMEOUT, check=False)
     return [part for record in reply.stdout.split("\0") if record.startswith("credential.")
@@ -29,7 +27,6 @@ def _credentials():
 
 
 def git(path, *args, git_env=None):
-    """Run git in path with system and global config ignored, so only the repository's own config applies."""
     if "fetch" in args:
         args = (*_credentials(), *args)
     env = os.environ.copy()
@@ -110,7 +107,6 @@ def contains_commit(path, base, commit):
 
 
 def _off_branch(path, branch, run):
-    """Why HEAD is not the base branch, or None; the full ref, since a same-named tag changes the short name."""
     code, head = run(path, "symbolic-ref", "--quiet", "HEAD")
     if not code and head == f"refs/heads/{branch}":
         return None
@@ -119,23 +115,22 @@ def _off_branch(path, branch, run):
 
 def _skip_reason(path, branch, run):
     if reason := _off_branch(path, branch, run):
-        return reason
+        return reason, 0
     code, changes = run(path, "status", "--porcelain", "--untracked-files=no",
                         "--ignore-submodules=none")
     if code:
-        return f"git status failed: {changes}"
+        return f"git status failed: {changes}", 0
     if changes:
-        return "local changes"
-    return _off_branch(path, branch, run)
+        return "local changes", len(changes.splitlines())
+    return _off_branch(path, branch, run), 0
 
 
 def fast_forward(path, branch, run=git):
-    """Refresh the base and fast-forward when safe, reporting whether a blocked base is behind."""
     tracking = f"refs/remotes/origin/{branch}"
 
-    def blocked(state):
+    def blocked(state, changed=0):
         code, _ = run(path, "merge-base", "--is-ancestor", tracking, f"refs/heads/{branch}")
-        return PullResult(state, behind=code == 1)
+        return PullResult(state, behind=code == 1, changed=changed)
 
     try:
         code, top = run(path, "rev-parse", "--show-toplevel")
@@ -143,15 +138,16 @@ def fast_forward(path, branch, run=git):
             return PullResult(f"skipped: not a git checkout: {top}")
         if Path(top).resolve() != Path(path).resolve():
             return PullResult(f"skipped: {path} is inside the checkout at {top}")
-        reason = _skip_reason(path, branch, run)
+        reason, changed = _skip_reason(path, branch, run)
         code, out = run(path, *PINNED, "fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin",
                         f"+refs/heads/{branch}:{tracking}")
         if reason:
-            return blocked(f"skipped: {reason}")
+            return blocked(f"skipped: {reason}", changed)
         if code:
             return blocked(f"failed: fetch: {out}")
-        if reason := _skip_reason(path, branch, run):
-            return blocked(f"skipped: {reason}")
+        reason, changed = _skip_reason(path, branch, run)
+        if reason:
+            return blocked(f"skipped: {reason}", changed)
         code, out = run(path, *PINNED, "-c", f"branch.{branch}.mergeOptions=", "merge", "--ff-only", "--no-squash",
                         "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", tracking)
         if code:

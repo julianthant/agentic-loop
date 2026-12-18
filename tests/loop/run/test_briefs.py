@@ -25,7 +25,7 @@ class BriefTest(TestCase):
             progress.write_text("Keep waiting for the blocker to merge.", encoding="utf-8")
             mtime = datetime.fromisoformat("2026-12-10T20:00:00Z").timestamp()
             os.utime(progress, (mtime, mtime))
-            project = SimpleNamespace(root=root, repository=REPO)
+            project = SimpleNamespace(root=root, repository=REPO, base_branch="main")
             state = SimpleNamespace(worktree=directory, source="review", state="fix", head_sha="1" * 40,
                                     notes="Address the review finding.")
             comments = [
@@ -62,15 +62,15 @@ class BriefTest(TestCase):
         orca = FakeOrca()
         remote_worktree = "/checkouts/paired/task/a"
         mtime = datetime.fromisoformat("2026-12-10T21:30:00Z").timestamp()
-        orca.terminal_replies.append((0, str(mtime)))
+        orca.terminal_replies += [(0, str(mtime)), (0, '{"progress": "", "log": [0, ""], "status": [0, ""]}')]
         comments = ({"body": RESUME, "author_association": "OWNER", "created_at": "2026-12-10T21:00:00Z"},)
-        project = SimpleNamespace(repository=REPO)
+        project = SimpleNamespace(repository=REPO, base_branch="main")
         info = TicketInfo(1, "Resume after a blocker", "backend", "task/a", comments=comments)
 
         brief = worker_brief(project, info, restarted=True, remote_worktree=remote_worktree, orca=orca)
 
         self.assertNotIn(RESUME, brief)
-        [command] = [fields["argv"] for name, fields in orca.calls if name == "terminal_output"]
+        command, _ = [fields["argv"] for name, fields in orca.calls if name == "terminal_output"]
         self.assertEqual(command[-1], f"{remote_worktree}/roadmap/tickets/1/progress.md")
 
 

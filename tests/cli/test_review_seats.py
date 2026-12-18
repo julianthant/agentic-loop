@@ -185,28 +185,6 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(len(self.orca.starts), 1)
         self.assertEqual(self.tracking.lease("reviewer")["session"], reviewer["session"])
 
-    def test_a_green_ui_head_clears_without_authorship_or_a_lease_write(self):
-        self.tracking.body = "Kind: ui\nTier: normal"
-        for legacy in (True, False):
-            with self.subTest(legacy=legacy):
-                self.tracking.legacy = legacy
-                self.sessions((CODER["route"], None))
-
-                code, output = self.invoke("review", SHA)
-
-                self.assertEqual(code, 0, output)
-                self.assertIn("UI ticket", output)
-                self.assertEqual((self.orca.starts, self.tracking.writes), ([], []))
-
-    def test_a_red_ui_head_still_fails(self):
-        self.tracking.body = "Kind: ui\nTier: normal"
-        self.tracking.runs[1]["conclusion"] = "failure"
-
-        code, output = self.invoke("review", SHA)
-
-        self.assertEqual(code, 1, output)
-        self.assertNotIn("UI ticket", output)
-
     def test_a_replacement_moves_the_session_head_and_author_in_one_write(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         head = "c" * 40

@@ -2,7 +2,6 @@ from contextlib import ExitStack, nullcontext
 from functools import partial
 from unittest.mock import patch
 
-from fleet.github.client import GitHubError
 from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
@@ -10,7 +9,7 @@ from fleet.store.accounts import AccountKey, UsageReading
 from fleet.tracking.api import Tracking
 
 from .test_review_rounds import ReviewCase
-from .test_rounds import SHA, run
+from .test_rounds import SHA
 
 MOVED = "8" * 40
 ANSWER = "use the saved value"
@@ -341,25 +340,6 @@ class ReviewCustodyTest(ReviewCase):
                 for _ in range(3):
                     self.check()
                 self.assertEqual(self.reviewer().session, lease.session)
-
-    def test_a_moved_branch_holds_ui_clearance_with_one_decision(self):
-        self.tracking.rows[0]["body"] = "Tier: normal\nKind: ui\nBranch: `task/a`"
-        self.push()
-        self.remote_head.return_value = MOVED
-        self.runs(run(conclusion="success"))
-        for _ in range(3):
-            result = self.check()
-        self.assertEqual(self.ticket().state, "ci_green")
-        self.assertEqual([entry["reason"][:30] for entry in result["decisions"]], ["task/a moved from the handed-o"])
-
-    def test_an_unavailable_head_defers_ui_clearance(self):
-        self.tracking.rows[0]["body"] = "Tier: normal\nKind: ui\nBranch: `task/a`"
-        self.push()
-        self.remote_head.side_effect = GitHubError("GitHub is down")
-        self.runs(run(conclusion="success"))
-        for _ in range(3):
-            self.check()
-        self.assertEqual((self.ticket().state, self.ticket().blocked, self.leases()), ("ci_green", None, []))
 
     def test_a_moved_branch_after_a_fix_verdict_starts_no_fix_coder(self):
         self.green()

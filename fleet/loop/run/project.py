@@ -13,3 +13,4 @@ class Project:
     landing: dict | None = None
     landing_revision: int | None = None
     auto_select: bool = True
+    ui_review: bool = True

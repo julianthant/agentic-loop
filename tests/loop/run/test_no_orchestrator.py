@@ -84,10 +84,19 @@ class NoOrchestratorTest(IdleStopCase):
 
     def test_a_loop_item_for_a_closed_ticket_is_settled(self):
         self.tracking.rows = [row(6) | {"state": "closed"}]
-        for message_id, kind, sender in ((f"{REPO}#6:normal:idle-round:1", "stuck", REPO),
-                                         (f"{REPO}#6:custody:ci:1:1", "custody", REPO),
+        for message_id, kind, sender in ((f"{REPO}#6:custody:ci:1:1", "custody", REPO),
                                          (f"{REPO}#6:6:restart-mail-skips:x", "stuck", f"{REPO}#6")):
             self.decisions.add(Decision(message_id, kind, sender, "#6 waits", "body", self.clock.now))
         self.decisions.add(Decision(f"{REPO}:pull", "pull", REPO, "Pull blocked", "body", self.clock.now))
         self.poll()
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [f"{REPO}:pull"])
+
+    def test_a_problem_the_loop_raises_about_a_closed_ticket_stays_listed(self):
+        self.tracking.rows = [row(6) | {"state": "closed"}]
+        for condition, reason in (("landing", "Issue #6 is closed but PR #9 is open"), ("cleanup", "cleanup failed")):
+            self.decisions.add(Decision(f"{REPO}#6:normal:{condition}:1", "stuck", REPO, f"#6 {reason}", "url",
+                                        self.clock.now))
+        self.poll()
+        self.poll()
+        self.assertEqual(len(self.decisions.list_decisions()), 2)
+        self.assertFalse([line for line in self.logs if "settled" in line])

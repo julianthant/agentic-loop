@@ -60,7 +60,7 @@ for (const card of [stale, { stage: { name: 'Coding' }, step: { text: 'Waiting o
   const leased = { card, leases: [lease('Coding')], ...needs(card.step.text) }
   for (const [row, label] of [[T(1, leased), 'Needs you'], [at('coding', { asking: false }, leased), 'Needs you'], [at('coding', { asking: true }, { card, ...fleet }), 'Worker question']] as const) {
     assert.equal(awaitsOperator(row), label === 'Needs you')
-    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], [label === 'Needs you' ? 'you' : 'wait', label, card.step.text])
+    assert.deepEqual([kindOf(row), statusOf(row).label, statusOf(row).step], ['you', label, card.step.text])
   }
 }
 for (const [card, hold] of [[held, 'question']] as const) {

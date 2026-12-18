@@ -13,12 +13,11 @@ const part = (text: string, from: string, to: string) => {
 }
 
 const strip = part(active, 'export function StatusStrip', 'export function ')
-assert.match(strip, /aria-expanded=\{open === bucket\}/)
-assert.match(strip, /setOpen\(open === bucket \? null : bucket\)/, 'a second click clears the filter')
+assert.match(strip, /<Pop /, 'a count opens its tickets in a popover, so the page below never moves')
 assert.match(strip, /min-h-8/, 'the count line is 32 pixels tall')
 assert.match(strip, /pointer-coarse:min-h-11/, 'the counts keep a 44 pixel touch target')
-assert.match(strip, /open === bucket && '[^']*border-b-foreground/, 'the selected filter is underlined')
-assert.doesNotMatch(part(strip, 'aria-label="Counts"', '</ul>'), /rounded-xl|divide-x|text-lg|<Mark/, 'the counts have no box, tiles or large marks')
+assert.match(strip, /<Mark kind=\{kind\} className="size-3\.5"/, 'each count carries the legend mark of its kind')
+assert.doesNotMatch(part(strip, 'aria-label="Counts"', '</ul>'), /rounded-xl|divide-x|text-lg/, 'the counts have no box, tiles or large type')
 
 const table = part(board, 'const COLUMNS', 'export function RoadmapGrid')
 for (const name of ['Ticket', 'Stage', 'Status', 'Worker']) assert.match(table, new RegExp(`'${name}'`), `${name} is a column`)

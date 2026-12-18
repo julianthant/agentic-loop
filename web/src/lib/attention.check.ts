@@ -39,7 +39,7 @@ assert.deepEqual(question.warnings, ['Question from term_1 is still waiting to b
   'Fleet warnings stay apart from the question')
 assert.deepEqual(trackOf(flagged), ['waiting', 'pending', 'pending', 'pending'], 'a question is not a failed check')
 const listed = activeView([flagged], REPO).needsYou
-assert.deepEqual(listed, [], 'a question Fleet handles asks nothing of the operator')
+assert.deepEqual(listed.map((e) => e.reason), ['May this ticket also edit `fleet/store/leases.py`?'], 'a worker question is the operator\'s to answer')
 
 const linked = { ...asking, ...decides(asking.waiting!.questions[0].text), card: { ...asking.card, stage: { name: 'Needs you' } }, round: round({ asking: true, hold: 'question' }) }
 assert.equal(headlineOf(linked).label, 'Needs you', 'a question the orchestrator linked to a hold is a confirmed decision')
@@ -48,8 +48,10 @@ assert.deepEqual(headlineOf(linked).notes.map((n) => [n.label, n.lead]), [[null,
 assert.deepEqual(activeView([linked], REPO).needsYou.map((e) => e.reason), ['May this ticket also edit `fleet/store/leases.py`?'], 'the list stays compact')
 const hold = R(8, { ...decides('Pick the release window', 'hold:1'), card: { stage: { name: 'Needs you' }, step: { text: 'Pick the release window' } }, round: round({ hold: 'operator' }) })
 assert.deepEqual([headlineOf(hold).label, headlineOf(hold).notes[0].lead], ['Needs you', 'Pick the release window'])
+assert.equal(headlineOf(R(9, decides('Waiting on: operator — kit paired-84e77f90e9 ready (asked in msg_80975170be77)', 'w9'))).notes[0].lead, 'kit paired-84e77f9 ready',
+  'a decision drops the operator prefix its status already says, and machine ids')
 const unrounded = { ...asking, card: { status: { name: 'In Progress' }, stage: { name: 'Coding' } }, round: null }
-assert.deepEqual([kindOf(unrounded), headlineOf(unrounded).label], ['wait', 'Worker question'], 'a question shows before the first stored round')
+assert.deepEqual([kindOf(unrounded), headlineOf(unrounded).label], ['you', 'Worker question'], 'a question shows before the first stored round and is the operator\'s')
 const textless = { ...asking, card: null, waiting: { questions: [{ id: 'q', text: null }], question_hold: false } }
 assert.equal(headlineOf(textless).notes[0].lead, 'The question text is not available')
 const two = { ...asking, waiting: { questions: [{ id: 'a', text: 'Use A or B?' }, { id: 'b', text: 'Drop the flag?' }], question_hold: false } }
@@ -147,7 +149,7 @@ const frames = [decides('Use A?', 'm1'), attention('answered', { delivery: 'save
 assert.deepEqual(frames.map((frame) => {
   const m = build([R(1, { ...operatorStep, ...frame })], [], REPO)
   return [m.you, activeView([...m.by.values()], REPO).needsYou.length]
-}), [[1, 1], [0, 0], [0, 0], [1, 1], [1, 1]], 'the roadmap count and Needs action agree after every refresh')
+}), [[1, 1], [0, 0], [0, 0], [1, 1], [1, 1]], 'the roadmap count and Needs you agree after every refresh')
 
 const deferred = R(1, { ...operatorStep, labels: [{ name: 'held' }], card: { ...operatorStep.card, status: { name: 'Held' } }, ...attention('none') })
 const roadmapOf = (row: Row) => { const m = build([row], [], REPO); return [kindOf(m.by.get(1)!), m.you, headlineOf(m.by.get(1)!).label] }
@@ -157,7 +159,7 @@ const display = (row: Row) => ticketStatus(row, headlineOf(row))
 assert.deepEqual(display(R(31, { leases: [lease()] })), { kind: 'run', label: 'Coding' })
 assert.deepEqual(display(R(32, { round: round({ state: 'ci_pending' }) })), { kind: 'run', label: 'Task CI running' })
 assert.deepEqual(display(R(33, { round: round({ state: 'reviewing' }) })), { kind: 'run', label: 'Reviewing' })
-assert.deepEqual(display(linked), { kind: 'you', label: 'Waiting on operator' })
+assert.deepEqual(display(linked), { kind: 'you', label: 'Needs you', detail: 'Waiting on operator' })
 assert.deepEqual(display(deferred), { kind: 'held', label: 'Held' })
 assert.deepEqual(display(R(34, { card: { status: { name: 'Todo' } } })), { kind: 'ready', label: 'Available' })
 
@@ -171,7 +173,7 @@ assert.equal(pending.label, 'Syncing status')
 assert.deepEqual(pending.warnings, ['Worker replacement failed'], 'only the temporary ownership warning waits')
 assert.match(headlineOf(refresh.issues[REPO][0], null, NOW + 91).warnings[0], /cannot confirm/, 'refresh cannot extend the grace period')
 const resolved = apply(refresh, 'issues', REPO, [{ ...forwarding, ...decides('Approve the window?') }], undefined, NOW + 56)
-assert.equal(display(resolved.issues[REPO][0]).label, 'Waiting on operator')
+assert.deepEqual([display(resolved.issues[REPO][0]).label, display(resolved.issues[REPO][0]).detail], ['Needs you', 'Waiting on operator'])
 const resuming = { ...forwarding, leases: [lease({ harness: idle, updated_at: NOW + 120 })], waiting: null, labels: [{ name: 'wait:operator' }], card: { status: { name: 'Waiting' }, step: { text: 'Preparing the copy' } } }
 const resumed = apply(resolved, 'issues', REPO, [resuming], undefined, NOW + 120)
 assert.equal(headlineOf(resumed.issues[REPO][0], null, NOW + 121).label, 'Syncing status')

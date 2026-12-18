@@ -54,3 +54,52 @@ class JournalTest(TestCase):
         tail = journal.tail(self.path.read_text(encoding="utf-8"))
         self.assertEqual(len(tail), journal.BRIEF_LINES)
         self.assertTrue(tail[-1].endswith(f"step {journal.BRIEF_LINES + 2}"))
+
+    def test_handback_markers_record_deduplicate_and_parse_only_valid_journal_lines(self):
+        first_sha, second_sha = "a" * 40, "b" * 40
+        at_first = datetime(2026, 12, 18, 14, 3, 10, tzinfo=timezone.utc)
+        at_retry = datetime(2026, 12, 18, 14, 3, 40, tzinfo=timezone.utc)
+        at_second = datetime(2026, 12, 18, 15, 30, 5, tzinfo=timezone.utc)
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(
+            f"- 2026-12-18 14:00:00Z Done (pushed): {'9' * 40}\n\n## Ruling map\n- Acceptance 1: {first_sha}\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(journal.last_handback(self.path.read_text(encoding="utf-8")))
+        self.assertTrue(journal.record_handback(self.path, first_sha, now=at_first))
+        self.assertFalse(journal.record_handback(self.path, first_sha, now=at_retry))
+        text = self.path.read_text(encoding="utf-8")
+        self.assertEqual(journal.handbacks(text), [(at_first.timestamp(), first_sha)])
+        self.assertEqual(journal.last_handback(text), (at_first.timestamp(), first_sha))
+        self.assertTrue(journal.append(self.path, f"Done (pushed): {'c' * 40}", now=LATER))
+        self.assertEqual(journal.last_handback(self.path.read_text(encoding="utf-8")),
+                         (at_first.timestamp(), first_sha))
+        self.assertTrue(journal.record_handback(self.path, second_sha, now=at_second))
+        self.assertEqual(journal.last_handback(self.path.read_text(encoding="utf-8")),
+                         (at_second.timestamp(), second_sha))
+        with self.assertRaises(ValueError):
+            journal.record_handback(self.path, "abc123", now=at_second)
+
+    def test_handback_parser_ignores_corrupt_dates_and_short_shas(self):
+        text = (
+            "## Journal\n\n"
+            f"- 2026-02-30 10:00:00Z Done (pushed): {'a' * 40}\n"
+            "- 2026-12-18 10:00:00Z Done (pushed): deadbeef12\n"
+            f"- 2026-12-18 10:00Z Done (pushed): {'a' * 40}\n"
+        )
+        self.assertEqual(journal.handbacks(text), [])
+        self.assertIsNone(journal.last_handback(text))
+
+    def test_ruling_since_covers_creation_updates_exact_boundary_and_missing_timestamps(self):
+        since = datetime(2026, 12, 18, 14, 3, 10, tzinfo=timezone.utc).timestamp()
+        self.assertTrue(journal.ruling_since({"body": "Ruling: no stamp"}, None))
+        self.assertFalse(journal.ruling_since({"created_at": "2026-12-18T14:03:09Z"}, since))
+        self.assertTrue(journal.ruling_since({"created_at": "2026-12-18T14:03:10Z"}, since))
+        self.assertTrue(journal.ruling_since({"created_at": "2026-12-18T14:03:11Z"}, since))
+        self.assertTrue(journal.ruling_since(
+            {"created_at": "2026-12-18T14:00:00Z", "updated_at": "2026-12-18T14:03:10Z"}, since))
+        self.assertFalse(journal.ruling_since(
+            {"created_at": "2026-12-18T14:00:00Z", "updated_at": "2026-12-18T14:03:09Z"}, since))
+        self.assertTrue(journal.ruling_since({}, since))
+        self.assertTrue(journal.ruling_since(
+            {"created_at": "2026-12-18T14:00:00Z", "updated_at": "not-a-time"}, since))

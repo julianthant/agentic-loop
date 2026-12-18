@@ -6,6 +6,7 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
+from fleet import journal
 from fleet.cli import track
 from fleet.cli.done_evidence import evidence_problem, mapping_problem
 from fleet.cli.done_scope import net_change_problem, scope_problem
@@ -86,6 +87,8 @@ def run(args):
         if args.prepare_metadata:
             print(f"fleet done: confirmed metadata for #{args.issue}. Push one empty commit and hand back its SHA.")
             return 0
+        if args.pushed:
+            journal.record_handback(ticket / "progress.md", args.pushed)
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)

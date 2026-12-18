@@ -33,6 +33,7 @@ To resume scheduling, reinstall with the same roots and connection settings, omi
 ## Health
 
 Run `fleet health` for a read-only check of the service, GitHub sync, loop, configuration, local databases and workers.
+It also names any served checkout whose fast-forward was skipped or failed twice in a row, until a pull succeeds.
 Use `roadmap health` to check just the server, code and GitHub tracking. Both commands support `--verbose` for
 all checks and `--json` for automation. Exit codes are 0 for healthy, 1 for degraded and 2 for critical.
 The Roadmap header opens the same Fleet report and refreshes every 30 seconds.

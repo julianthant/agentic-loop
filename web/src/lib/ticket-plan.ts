@@ -1,3 +1,4 @@
+import type { Kind } from './roadmap.ts'
 import { awaitsOperator, holdLabel, isMerged, isOpen, type Lease, type Row } from './model.ts'
 
 export type FleetTicket = {
@@ -39,13 +40,6 @@ export function readiness(row: Row): Readiness {
   return 'ready'
 }
 
-export function featureReadiness(feature: Row, tickets: Row[]) {
-  const open = tickets.filter(isOpen)
-  if (!open.length) return tickets.length || !isOpen(feature) ? 'done' : readiness(feature)
-  const kinds = open.map(readiness)
-  return READINESS.find(kind => kinds.includes(kind)) ?? 'held'
-}
-
 export function plannedKind(row: Row) {
   const ticket = row.fleet_ticket
   if (!ticket || row.round || row.leases.length) return
@@ -59,6 +53,23 @@ export function activeTicket(row: Row) {
   if (planned) return planned === 'run'
   const status = row.card?.status?.name
   return !!(row.round || row.leases.length || status === 'In Progress' || status === 'Active')
+}
+
+const SYNC_SECONDS = 90
+
+export function syncingWait(row: Row, now: number) {
+  if (row.attention?.state !== 'unknown' || row.unknownSince == null || now - row.unknownSince >= SYNC_SECONDS ||
+      row.round?.hold || row.round?.blocked || row.waiting?.question_hold || awaitsOperator(row)) return false
+  const fresh = row.leases.some(lease => lease.harness?.liveness === 'live' && now - lease.updated_at < SYNC_SECONDS)
+  return fresh && (row.waiting?.questions.some(q => !q.text) || row.labels?.some(label => label.name === 'wait:operator'))
+}
+
+export function displayKind(row: Row, live: Kind): Kind {
+  if (!activeTicket(row)) return readiness(row)
+  if (syncingWait(row, Date.now() / 1000)) return 'wait'
+  if (live === 'ready') return 'run'
+  if (live === 'run' && row.round?.state === 'ci_failed') return 'blk'
+  return live
 }
 
 export function ticketGroups(by: Map<number, Row>) {

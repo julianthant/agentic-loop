@@ -50,9 +50,13 @@ export function StatusBadge({ kind, label }: { kind: Kind | 'done'; label?: stri
   )
 }
 
+const barColor: Record<Kind, string> = {
+  you: 'bg-you', run: 'bg-run', blk: 'bg-blk', wait: 'bg-muted-foreground', held: 'bg-faint/35', ready: 'bg-faint/70',
+}
+
 export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
   const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'],
-    ['ready', t.ready, 'bg-faint/70'], ['blk', t.blk, 'bg-blk'], ['held', t.held, 'bg-faint/35']]
+    ...KINDS.map((k): [Kind, number, string] => [k, t[k], barColor[k]])]
   const parts = seg.filter(([, n]) => n > 0)
   return (
     <div className="grid gap-2">

@@ -1,11 +1,10 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import { Fragment, createContext, useContext, type ReactNode } from 'react'
-import { ticketStatus } from '../lib/active.ts'
+import { featureReadiness, ticketStatus } from '../lib/active.ts'
 import { headlineOf, type DecisionNote, type Note } from '../lib/attention.ts'
 import { explain, readableTitle } from '../lib/explain.ts'
 import { isFeature, isOpen, type Row } from '../lib/model.ts'
-import { featureReadiness, readiness } from '../lib/ticket-plan.ts'
-import { KIND_LABEL, STAGES, kindOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { STAGES, kindOf, trackLabel, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, ticketTone } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -182,7 +181,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {fs && <StatusBadge kind={fs.running ? 'run' : featureReadiness(row, fs.tickets)} />}
+        {fs && <StatusBadge kind={featureReadiness(row, fs.tickets)} />}
         {head && <StatusBadge {...ticketStatus(row, head)} />}
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
         {head?.counters && <span className="text-xs text-muted-foreground">{head.counters}</span>}
@@ -262,15 +261,15 @@ export function Evidence({ m, row, label, className, children }: { m: Model; row
 }
 
 export function TicketButton({ m, row, status, note, decisions }: { m: Model; row: Row; status?: string; note?: string; decisions?: DecisionNote[] }) {
-  const kind = readiness(row)
   const head = headlineOf(row, m.haltOf(row))
+  const { kind, label: statusLabel } = ticketStatus(row, head)
   const asks = !decisions && head.question
   const block = !decisions && !asks && head.notes.find((n) => n.tone === 'blk')
   const second = decisions ? null : asks ? head.notes[0].lead : block ? block.lead : head.fleet
   const label = asks ? '' : note
   return (
     <li className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-1.5 gap-y-1 px-1.5 py-1.5">
-      <Evidence m={m} row={row} label={status || KIND_LABEL[kind]} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
+      <Evidence m={m} row={row} label={status || statusLabel} className="-mt-0.5 -ml-1 size-6 justify-center pointer-coarse:size-11">
         <Mark kind={kind} />
       </Evidence>
       <span className="flex min-w-0 items-start gap-1.5 text-[13px] leading-5 pointer-coarse:pt-3"><IssueLink row={row} className="shrink-0 text-muted-foreground">#{row.number}</IssueLink><TicketName row={row} className="min-w-0 font-medium" /></span>

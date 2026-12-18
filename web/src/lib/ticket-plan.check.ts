@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { featureReadiness, readiness, ticketGroups, ticketRows, type FleetTicket } from './ticket-plan.ts'
+import { readiness, ticketGroups, ticketRows, type FleetTicket } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { build, kindOf, statusOf } from './roadmap.ts'
-import { boardStatus } from './active.ts'
+import { boardStatus, featureReadiness } from './active.ts'
 import type { Row } from './model.ts'
 
 function row(number: number, fleet_ticket?: FleetTicket): Row {
@@ -31,6 +31,7 @@ assert.equal(readiness(row(11, { ...ticket, selected: false })), 'ready')
 assert.equal(featureReadiness(rows[0], [rows[1], rows[3]]), 'ready')
 assert.equal(featureReadiness(rows[0], [rows[1], solo[1]]), 'blk')
 assert.equal(readiness(row(11, { ...ticket, status: 'active' })), 'held')
+assert.equal(featureReadiness(rows[0], [rows[1], row(11, { ...ticket, status: 'active' })]), 'run')
 
 const parentEntry = { ...row(10), tracking_ticket: 'feature' as const }
 const entries = ticketGroups(new Map([parentEntry, rows[3], row(12)].map(item => [item.number, item])))

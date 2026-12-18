@@ -1,9 +1,8 @@
 import { isOpen, type Row } from '../lib/model.ts'
 import { useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
-import { ticketStatus } from '../lib/active.ts'
+import { featureReadiness, ticketStatus } from '../lib/active.ts'
 import { headlineOf } from '../lib/attention.ts'
 import { readableTitle } from '../lib/explain.ts'
-import { featureReadiness, readiness } from '../lib/ticket-plan.ts'
 import { KIND_LABEL, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Details, Evidence, IssueLink, Notes, Square, StageTrack, TicketButton, TicketName, WaitsOn, Warnings, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
@@ -229,8 +228,8 @@ function Waves({ m }: { m: Model }) {
 }
 
 function note(m: Model, row: Row) {
-  const kind = readiness(row)
-  return [KIND_LABEL[kind], kind === 'blk' && m.waitsText(row), m.blocksText(row)].filter(Boolean).join(' · ')
+  const { kind, label } = ticketStatus(row)
+  return [label, kind === 'blk' && m.waitsText(row), m.blocksText(row)].filter(Boolean).join(' · ')
 }
 
 type View = Model['milestones'][number]

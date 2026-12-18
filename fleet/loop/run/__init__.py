@@ -12,7 +12,7 @@ from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, ladder, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, ladder, landing_cycle, log as decision_log, parked_wait, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -243,8 +243,8 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         parked_issues = tells.parked_issues(rows, states, leases)
         answered = self._answered.get(project.repository, set())
-        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
-            project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
+        pending, planned_rounds, round_flags = parked_wait.screen(self, project, states, leases, now, *rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
+            project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots)))
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing_cycle.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
             self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closing

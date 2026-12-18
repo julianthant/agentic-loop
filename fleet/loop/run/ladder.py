@@ -101,13 +101,12 @@ def failure_notes(loop, state):
 
 def climb(reset, loop, project, state):
     with open_project(project.database) as store:
-        if store.ticket_round(*state.key) != state:
-            return
+        before = store.ticket_round(*state.key)
     reset(loop, project, state)
     with open_project(project.database) as store:
         current = store.ticket_round(*state.key)
         if current != state:
-            if current is not None and current.tier == state.tier:
+            if before == state and current is not None and current.tier == state.tier:
                 clear_ladder(store, state.issue, state.tier)
             return
         if not enabled(loop.machine):

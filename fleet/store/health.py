@@ -1,5 +1,3 @@
-"""Inspect existing Fleet databases without creating tables or applying migrations."""
-
 import sqlite3
 from contextlib import closing, contextmanager
 
@@ -44,4 +42,6 @@ def account_state(path, now):
                 SELECT dispatch FROM seat_reservations
                 WHERE settled_at IS NULL AND slot != 'null' AND dispatch IS NOT NULL AND reserved_at < ?
             """, (now - RESERVATION_AGE,))}
-        return loop, usage, stuck, pending
+        pulls = {row["kind"]: AccountsStore._check_row(db, row["kind"])["result"]
+                 for row in db.execute("SELECT kind FROM fleet_checks WHERE kind LIKE 'pull:%'")}
+        return loop, usage, stuck, pending, pulls

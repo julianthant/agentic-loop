@@ -12,7 +12,6 @@ from .support import MACHINE, LoopCase, quiet_pull
 
 
 class Git:
-    """Answers git calls from a table keyed by the first argument and records every call."""
 
     def __init__(self, **answers):
         self.head = "main"
@@ -35,7 +34,6 @@ class Git:
 
 
 def commit(path, *args):
-    """Commits in a test repository through the checkout's own git runner."""
     code, out = git(path, "-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false",
                     "commit", "-q", *args)
     assert code == 0, out
@@ -121,7 +119,6 @@ class FastForwardTest(unittest.TestCase):
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
 
     def clone_behind(self, folder):
-        """An origin one commit ahead of its clone; returns both."""
         origin, local = Path(folder, "origin"), Path(folder, "local")
         origin.mkdir()
         self.assertEqual(git(origin, "init", "-q", "-b", "main")[0], 0)

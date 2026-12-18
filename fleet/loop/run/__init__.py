@@ -59,8 +59,7 @@ class Loop:
         self.log, self.log_actions = log, log_actions
         for orca in orcas.values():
             orca.log = log
-        self.pull = pull
-        self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
+        self.pull, self.pulls = pull, MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at, self._tried_request = 0, 0
@@ -184,10 +183,11 @@ class Loop:
             self._released = []
         prepared = []
         for project in self.projects:
+            records += self.pulls.check(project)
             if project.repository in stopped:
                 records += stop_requests(self, project, project_leases.get(project.repository, []))
                 continue
-            records += self.pulls.check(project) + self.full_suite.check(project)
+            records += self.full_suite.check(project)
             if project.repository not in project_leases:
                 continue
             try:

@@ -149,5 +149,5 @@ class HealthTest(TestCase):
         self.assertIn(f"{REPO} main", row["detail"])
         self.assertIn("3 changed files", row["detail"])
         self.assertNotIn("Checkout pull", str(health(self.tracking, True)))
-        self.tracking.accounts.record_check(f"pull:{REPO}", blocked | {"state": "fast-forwarded", "blocked": 0})
+        self.tracking.accounts.record_check(f"pull:{REPO}", blocked | {"checked_at": 10, "state": "fast-forwarded", "blocked": 0})
         self.assertNotIn("Checkout pull", str(health(self.tracking, False)))

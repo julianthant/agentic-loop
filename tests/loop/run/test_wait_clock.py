@@ -19,10 +19,14 @@ class WaitClockTest(RulingCase):
         self.decisions = DecisionsStore(self.accounts.path)
         self.orca = self.orcas["mac"]
 
-    def question(self, name="msg_q", body="#1: A or B?"):
+    def question(self, name="msg_q", body="#1: A or B?", forwarded=True):
         self.ask(name, reply=False)
         self.decisions.add(Decision(name, "question", "ctx_old_1", body, body, self.clock.now,
-                                    forward_id=f"{name}_fwd"))
+                                    forward_id=f"{name}_fwd" if forwarded else None))
+
+    def journal(self, *messages):
+        self.enterContext(patch.object(self.decisions, "journaled", return_value=list(messages)))
+        self.enterContext(patch.object(wait_clock, "DecisionsStore", return_value=self.decisions))
 
     def listed(self):
         return [decision.message_id for decision in self.decisions.list_decisions() if decision.kind == "question"]
@@ -144,12 +148,24 @@ class WaitClockTest(RulingCase):
         self.assertEqual((self.later(120), self.mails()), (set(), []))
         self.assertEqual(self.listed(), ["msg_q"])
 
-    def test_an_answer_that_has_arrived_stops_the_clock(self):
+    def test_a_forwarded_question_whose_reply_is_journaled_is_skipped(self):
         self.question()
         self.event("stop")
-        self.clock.now += 31 * MINUTE
-        with patch.object(self.decisions, "journaled", return_value=[{"id": "msg_reply", "thread_id": "msg_q_fwd"}]), \
-                patch.object(wait_clock, "DecisionsStore", return_value=self.decisions):
-            self.check()
-            self.jobs.wait(5)
+        self.journal({"id": "msg_done", "type": "worker_done"}, {"id": "msg_reply", "thread_id": "msg_q_fwd"})
+        self.later(31)
         self.assertEqual((self.mails(), self.listed()), ([], ["msg_q"]))
+
+    def test_an_unforwarded_question_wakes_past_journaled_mail_without_a_thread(self):
+        self.question(forwarded=False)
+        self.event("stop")
+        self.journal({"id": "msg_done", "type": "worker_done"}, {"id": "msg_note", "type": "status", "thread_id": None})
+        self.later(31)
+        self.assertEqual([mail["request"] for mail in self.mails()], [self.request("question:msg_q")])
+        self.assertEqual((self.listed(), self.logs.count(SETTLED)), ([], 1))
+
+    def test_a_forward_that_only_threads_itself_is_not_a_reply(self):
+        self.question()
+        self.event("stop")
+        self.journal({"id": "msg_q_fwd", "type": "question", "thread_id": "msg_q_fwd"})
+        self.later(31)
+        self.assertEqual([mail["request"] for mail in self.mails()], [self.request("question:msg_q")])

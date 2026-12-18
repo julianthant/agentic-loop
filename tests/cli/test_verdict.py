@@ -9,6 +9,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.run.questions import relay_late_answers
 from fleet.orca import Orca, OrcaError
 from fleet.orca.fake import FakeOrca as RecordingOrca
+from fleet.post_signature import signed
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_review import CODER, REPO, SESSION, SHA, CommandCase, FakeOrca, comment, lease_row
 from tests.loop.run.support import drain_relays
@@ -25,9 +26,9 @@ class FakeGitHub:
     def __call__(self):
         return self
 
-    def comment(self, repo, number, body):
-        self.posted.append((repo, number, body))
-        self.tracking.comments.append(comment(body) | {"html_url": "https://github.test/c/1"})
+    def comment(self, repo, number, body, *, by):
+        self.posted.append((repo, number, signed(body, by)))
+        self.tracking.comments.append(comment(signed(body, by)) | {"html_url": "https://github.test/c/1"})
         return "https://github.test/c/1"
 
 
@@ -78,7 +79,7 @@ class VerdictCommandTest(CommandCase):
 
     def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):
         self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
-        expected = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."
+        expected = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper.\n\nPosted by Claude (reviewer)"
         self.assertEqual(self.github.posted, [("team/project", 14, expected)])
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
@@ -321,8 +322,8 @@ class VerdictCommandTest(CommandCase):
         self.advisor()
         self.ask("stuck")
 
-        def lost(*args):
-            FakeGitHub.comment(self.github, *args)
+        def lost(*args, by):
+            FakeGitHub.comment(self.github, *args, by=by)
             raise GitHubError("comment reply lost")
 
         with patch.object(self.github, "comment", lost):
@@ -355,8 +356,8 @@ class VerdictCommandTest(CommandCase):
         Path(self.findings).write_text("First cause.", encoding="utf-8")
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 0)
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 0)
-        self.assertEqual([(body.splitlines()[0], body.splitlines()[-1]) for _, _, body in self.github.posted],
-                         [("Diagnosis: round 1", "First cause."), ("Diagnosis: round 2", "Second cause.")])
+        self.assertEqual([(body.splitlines()[0], body.splitlines()[-3:]) for _, _, body in self.github.posted],
+                         [(f"Diagnosis: round {n}", [f"{c} cause.", "", "Posted by Claude (advisor)"]) for n, c in ((1, "First"), (2, "Second"))])
         self.assertEqual([message["subject"] for message in self.orca.mail.values()],
                          ["Diagnosis: round 2 for #14", "Diagnosis: round 1 for #14"])
 
@@ -382,8 +383,8 @@ class VerdictCommandTest(CommandCase):
         self.assertIsNone(self.tracking.lease("reviewer"))
 
     def test_a_comment_that_landed_with_a_lost_reply_is_reused(self):
-        def lost(*args):
-            FakeGitHub.comment(self.github, *args)
+        def lost(*args, by):
+            FakeGitHub.comment(self.github, *args, by=by)
             raise GitHubError("comment reply lost")
         self.github.comment = lost
         self.assertNotEqual(self.deliver()[0], 0)

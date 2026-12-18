@@ -20,9 +20,9 @@ export function OutcomesPanel({ outcomes, error, now }: { outcomes: Outcome[] | 
     </div>
   )
   return (
-    <Region id="h-outcomes" title="Outcomes" meta={outcomes ? `${closed} ${closed === 1 ? 'ticket' : 'tickets'} closed${lines.length ? ' · medians per ticket' : ''}` : undefined} right={picker}>
+    <Region id="h-outcomes" title="Outcomes" meta={outcomes && closed ? `${closed} ${closed === 1 ? 'ticket' : 'tickets'} closed${lines.length ? ' · medians per ticket' : ''}` : undefined} right={picker}>
       <div className={card}>
-      {error && <p role="alert" className="mb-2 text-sm text-you">Could not load outcomes. {error}</p>}
+      {error && <p role="alert" className="mb-2 text-sm text-blk">Could not load outcomes. {error}</p>}
       {!outcomes ? !error && <p role="status" className="text-sm text-muted-foreground">Loading outcomes…</p>
         : !lines.length ? <Empty>No ticket a coder worked on closed in the last {days} days.</Empty>
         : (

@@ -174,7 +174,7 @@ A submission for any other SHA is kept as evidence and never settles that SHA. A
 retry by the same reviewer returns the canonical verdict, including after
 retirement. The loop serializes publication and saves the comment URL. A definite
 refusal permits a retry. If the outcome is unclear, later ticks look for the
-complete verdict in trusted comments. After two minutes without a match, the
+complete verdict in trusted comments, ignoring its [signature](comment-signatures.md). After two minutes without a match, the
 round raises a decision and keeps the verdict and reviewer lease. A matching
 comment clears that publication hold and lets the loop route the verdict. A
 completed legacy verdict already on the issue can settle the same head at CI

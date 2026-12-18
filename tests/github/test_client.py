@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
+from fleet.post_signature import FLEET
 from tests.github.fake import FakeGh
 from tests.config import write_workflows
 
@@ -14,8 +15,8 @@ from tests.config import write_workflows
 class GitHubClientTest(TestCase):
     def test_comment_posts_the_body_and_returns_its_url(self):
         gh = FakeGh()
-        self.assertEqual(GitHub(gh).comment("team/project", 7, "Hello"), "https://example.test/comment")
-        self.assertEqual(gh.calls, [("POST repos/team/project/issues/7/comments", {"body": "Hello"})])
+        self.assertEqual(GitHub(gh).comment("team/project", 7, "Hello", by=FLEET), "https://example.test/comment")
+        self.assertEqual(gh.calls, [("POST repos/team/project/issues/7/comments", {"body": "Hello\n\nPosted by Fleet"})])
 
     def test_card_field_resolves_the_option_and_skips_a_value_already_set(self):
         gh = FakeGh()
@@ -35,7 +36,7 @@ class GitHubClientTest(TestCase):
     def test_a_gh_that_cannot_run_is_a_github_error(self):
         with patch("fleet.github.client.subprocess.run", side_effect=OSError("no gh")):
             with self.assertRaisesRegex(GitHubError, "gh did not finish"):
-                GitHub().comment("team/project", 7, "Hello")
+                GitHub().comment("team/project", 7, "Hello", by=FLEET)
 
     def test_landing_checks_branch_protection_and_rulesets(self):
         pulls = LandingPulls("team/project", "task/change", "release/main")

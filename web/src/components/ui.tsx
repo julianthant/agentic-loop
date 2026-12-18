@@ -34,7 +34,7 @@ export function Legend() {
   return (
     <ul aria-label="Legend" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
       {KINDS.map(k => <li key={k} className="inline-flex items-center gap-1.5">
-        <span aria-hidden className={cn('size-3 rounded border', ticketTone[k])} />{KIND_LABEL[k]}
+        <Mark kind={k} className="size-3.5" />{KIND_LABEL[k]}
       </li>)}
     </ul>
   )
@@ -75,7 +75,7 @@ export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
 export const card = 'min-w-0 rounded-xl border bg-card p-5'
 
 export function Heading({ id, sub, children }: { id?: string; sub?: boolean; children: ReactNode }) {
-  return sub ? <h3 id={id} className="text-[15px] font-bold">{children}</h3> : <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
+  return sub ? <h3 id={id} className="text-[15px] font-bold">{children}</h3> : <h2 id={id} className="text-[15px] font-bold">{children}</h2>
 }
 
 function Meta({ meta, right }: { meta?: ReactNode; right?: ReactNode }) {

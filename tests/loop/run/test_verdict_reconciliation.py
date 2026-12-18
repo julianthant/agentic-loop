@@ -118,9 +118,9 @@ class VerdictReconciliationTest(VerdictCase):
         self.handed_off_green()
         self.assertEqual(self.cli("FIX", self.open_legacy_reviewer())[0], 0)
 
-        def publish(repo, number, body):
+        def publish(repo, number, body, *, by):
             self.thread.append(trusted(conflict))
-            return self.post(repo, number, body)
+            return self.post(repo, number, body, by=by)
 
         read = self.tracking.fresh_issue
         with patch.object(self.tracking, "fresh_issue", side_effect=lambda *args: {**read(*args),

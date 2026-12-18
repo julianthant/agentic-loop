@@ -229,7 +229,8 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual((self.leases(), self.coders()), ([], []))
         self.assertEqual(self.orcas["mac"].workers[0]["dispatchId"], session.dispatch)
         self.assertEqual(self.orcas["mac"].workers[0]["state"], "stopped")
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}",
+                                             by="Posted by Codex (reviewer)")
 
     def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
         self.green()

@@ -42,7 +42,8 @@ class VerdictRecoveryTest(VerdictCase):
 
         with patch.object(orca, "call", side_effect=terminal_gone):
             self.check()
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}",
+                                             by="Posted by Codex (reviewer)")
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.leases()), ("fix", 1, []))
         self.ticks()
         [coder] = self.coders()
@@ -54,7 +55,8 @@ class VerdictRecoveryTest(VerdictCase):
         self.exited_reviewer("PUSH")
         with patch.dict(self.loop.orcas, clear=True):
             self.check()
-        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\n{FINDING}")
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\n{FINDING}",
+                                             by="Posted by Codex (reviewer)")
         self.assertEqual((self.ticket().state, self.leases()), ("push", []))
 
     def test_store_failure_before_the_post_is_visible_and_retried(self):

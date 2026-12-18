@@ -1,4 +1,5 @@
 from fleet.github.client import GitHub, GitHubError
+from fleet.post_signature import FLEET, unsigned
 from fleet.loop.escalation import trusted
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
@@ -17,7 +18,7 @@ def heading(sha):
 
 def published_reason(body, sha):
     lead = f"{heading(sha)}\n\nReason:"
-    body = body.replace("\r\n", "\n").strip()
+    body = unsigned(body).replace("\r\n", "\n").strip()
     return body.removeprefix(lead).strip().removesuffix(SCOPE).strip() if body.startswith(lead) else ""
 
 
@@ -56,7 +57,7 @@ def post_ci_skip(tracking, repo, number, reason):
         url = posted.get("html_url") or posted.get("url") or ""
     else:
         try:
-            url = GitHub().comment(repo, number, f"{heading(state.head_sha)}\n\nReason: {reason}\n\n{SCOPE}")
+            url = GitHub().comment(repo, number, f"{heading(state.head_sha)}\n\nReason: {reason}\n\n{SCOPE}", by=FLEET)
         except GitHubError as error:
             raise APIError(503, "Posting the reason on the issue failed") from error
     with open_project(database) as store:

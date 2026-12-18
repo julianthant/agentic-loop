@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from fleet.github.client import GitHubError
+from fleet.post_signature import signed
 from fleet.store import open_project
 from fleet.store.ci_skips import ci_skip
 from fleet.tracking.api import Project, Tracking, make_server
@@ -91,6 +92,7 @@ class CISkipHTTPTest(TestCase):
         self.assertEqual(call.args[:2], (REPO, 7))
         self.assertTrue(call.args[2].startswith(f"Task CI skipped for review on {SHA}"))
         self.assertIn("Reason: runner outage", call.args[2])
+        self.assertEqual(call.kwargs, {"by": "Posted by Fleet"})
         self.assertEqual((self.skip()["reason"], self.skip()["comment"]), ("runner outage", URL))
         self.assertEqual(self.post()[1]["posted"], False)
         self.comment.assert_called_once()
@@ -115,7 +117,7 @@ class CISkipHTTPTest(TestCase):
         posting, overlapped, release = Event(), Event(), Event()
         self.addCleanup(release.set)
 
-        def post(*_):
+        def post(*_, by):
             (overlapped if posting.is_set() else posting).set()
             release.wait(5)
             return URL
@@ -153,7 +155,7 @@ class CISkipHTTPTest(TestCase):
     def test_a_retry_with_another_reason_keeps_the_published_reason(self):
         self.comment.side_effect = GitHubError("the reply was lost")
         self.assertEqual(self.post(body={"reason": "first\n\nreason"})[0], 503)
-        published = self.comment.call_args.args[2]
+        published = signed(self.comment.call_args.args[2], self.comment.call_args.kwargs["by"])
         self.poller.discussion = [{"body": published.replace("\n", "\r\n"), "author_association": "OWNER",
                                    "html_url": "https://github.test/c/first"}]
         self.comment.reset_mock(side_effect=True)

@@ -12,7 +12,7 @@ from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
+from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, ladder, landing_cycle, log as decision_log, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
 from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
@@ -262,9 +262,9 @@ class Loop:
                                         "reason": f"worker pane may still be live for request {issued}"})
                     held_starts.add(action.issue)
         try:
-            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
+            flags = ladder.screen(self, project, states, check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
-                                   snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags
+                                   snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags)
             publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases), unprobed=unprobed)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

@@ -67,8 +67,8 @@ The `stuck` conditions, each listed while it holds and removed by the check that
 
 | Condition | Meaning | Resolution |
 | --- | --- | --- |
-| `fix`, `fix-round` | Three FIX verdicts on one tier | Operator: a trusted `Ruling:` with `Resets: FIX count` clears it. |
-| `after-advice` | A hard ticket stays red after advice | Operator: a trusted `Ruling:`, an escalation or a new commit clears it. |
+| `fix`, `fix-round` | Three FIX verdicts on one tier | With the [failure ladder](failure-ladder.md) on, a loop-routed `fix-round` is not listed: the ladder acts. Otherwise operator: a trusted `Ruling:` with `Resets: FIX count` clears it. |
+| `after-advice` | A hard ticket stays red after advice | With the ladder on, not listed: the ladder ends the ticket. Otherwise operator: a trusted `Ruling:`, an escalation or a new commit clears it. |
 | `no-commit` | No commit, progress note or card change after a prompt | Mechanical: progress clears it. |
 | `restart-mail` | A restart was skipped because mail could not be confirmed | Mechanical: clears when mail is confirmed. |
 | `idle-round`, `ci-round`, `landing-round`, `landing-gate`, `review` | A round has not moved, records a blocker such as a cancelled landing CI run, or lacks the route or gate it needs | Operator, unless the round moves. |
@@ -82,9 +82,14 @@ The `stuck` conditions, each listed while it holds and removed by the check that
 | `model_drift:<role>` | A session runs a model other than its route | Operator, unless the session ends. |
 | `worktree_drift` | Mirrors a `worktree` item | As `worktree`. |
 
-The same endpoint includes stuck tickets from the loop's latest check. To clear a FIX decision and
-restart its count, post a trusted `Ruling:` comment on the issue with exactly `Resets: FIX count` on
-line two. The next three FIX verdicts on that tier open a new decision.
+The same endpoint includes stuck tickets from the loop's latest check. While the
+[failure ladder](failure-ladder.md) is on (the default), a round at its red CI or FIX limit is not
+listed as `ci-round` or `fix-round`, and an `after-advice` flag is not listed: the ladder asks for
+advice, moves the ticket to the hard tier or ends it. A ticket the ladder ends is listed for the
+operator by its `Failed:` issue comment, its `failed` label and the roadmap's Failed status, not as a
+decision item. With `failure_ladder = false`, post a trusted `Ruling:` comment on the issue with exactly
+`Resets: FIX count` on line two to clear a FIX decision and restart its count. The next three FIX
+verdicts on that tier open a new decision.
 
 ## The operator's assistant
 

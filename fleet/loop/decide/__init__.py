@@ -6,7 +6,7 @@ from fleet.store import lease_occupied
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
 HOLD_LABEL = "held"
-HOLD_LABELS = frozenset({HOLD_LABEL, "later"})
+HOLD_LABELS = frozenset({HOLD_LABEL, "later", "failed"})
 HOLD_STATE = "Needs you"
 TICKET_TYPES = ("Task", "Bug")
 

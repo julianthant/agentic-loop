@@ -9,7 +9,7 @@ compared across tiers, routes and `Skills:` lines after the ticket's round and i
   tier and its start time. The log is never pruned. Reviewer and advisor sessions are not logged.
   Sessions are keyed by issue alone, because each project has its own database.
 - **Red CI rounds.** Each task CI round that fails adds one. The total runs across tiers, and a
-  `Resets: CI count` ruling does not lower it.
+  `Resets: CI count` ruling or a [failure ladder](failure-ladder.md) step does not lower it.
 - **The close.** When the loop sees the ticket closed it records the close time, the ticket's kind,
   its `Skills:` line and whether its pull request merged.
 
@@ -19,7 +19,8 @@ The `Skills:` line is read from the issue body as it stands at close, not as fir
 A ticket that is reopened and worked again keeps its sessions and red rounds. Its outcome is hidden
 while it is open and its close time moves to the next close. A merge that tracking reports after the
 close updates the outcome without moving the close time. `fleet release` requeues a ticket and is not
-a close.
+a close, and neither is a ladder end: the `failed` label holds the open ticket, so its outcome waits for
+the operator to close it.
 
 A ticket closed before any coder session has no outcome. If the loop cannot write an outcome, it logs
 the error, carries on with the closed ticket's cleanup and records the close on a later check.

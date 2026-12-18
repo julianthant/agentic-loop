@@ -102,7 +102,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.
-  Fleet replaces a stopped reviewer in place, keeping its lease and questions until the new seat holds it, and skips a live reviewer or existing verdict. A UI ticket gets a reviewer on the tier's Claude routes whose brief loads `ui-review`; with `tickets.ui_review = false` in `fleet.toml` it gets none. With no seat it exits 75. Three FIX verdicts can raise a decision for the operator.
+  Fleet replaces a stopped reviewer in place, keeping its lease and questions until the new seat holds it, and skips a live reviewer or existing verdict. A UI ticket gets a reviewer on the tier's Claude routes whose brief loads `ui-review`; with `tickets.ui_review = false` in `fleet.toml` it gets none. With no seat it exits 75. Three FIX verdicts start the [failure ladder](docs/failure-ladder.md).
   Without a PR CI workflow, review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet review-history inspect <n> <sha>` proves starting commits missing from a parked ticket's coder sessions and writes nothing. It accepts one only when every worker the ticket launched in that worktree, reviewers included, has a confirmed exit, the head first appeared during its author's run, the launch record and the worktree and branch reflogs show one commit for the whole start, and both reflogs reach back to the first session and agree with every known start. It prints session positions, the commits and a `proof` value that covers all of that evidence. `fleet review-history repair <n> <sha> --expect <proof>` (operator only, from a private shell with `FLEET_OPERATOR_TOKEN`) repeats every check, then fills only those commits and saves a receipt in one transaction. Repeating it changes nothing. Run both on the worktree's host while the ticket has no lease.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
@@ -119,7 +119,7 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 - After the first Diagnosis, each distinct failed head counts once. FIX verdicts and red task CI
   on the current pushed head qualify. After two failed heads, a normal coder's next `fleet review` or
   `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
-  and Diagnosis history. A hard coder keeps the ticket and raises a decision for the operator.
+  and Diagnosis history. A hard coder keeps the ticket; two failed heads after advice end it through the [failure ladder](docs/failure-ladder.md).
 - `fleet verdict PUSH|FIX --body-file <file>` records a loop-started review. The loop publishes the result, retires the reviewer and routes the next round
   ([coding rounds](docs/rounds.md)). A coder-started reviewer publishes its result, reports to its coder and releases its lease. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
@@ -216,7 +216,7 @@ planner start for the same issue, or audit, ticket check or findings session on 
 `fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types and recheck blocked-by links through tracking before claiming a new start.
-The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
+The `held`, `later` and `failed` labels and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
@@ -226,7 +226,8 @@ A question or wait that names `operator sign-in`, `operator live run`, `operator
 An ended coder restarts with its saved answer. Every restart keeps the coder tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
-verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
+verdicts on a tier, and with `failure_ladder = false` two failed rounds after advice on hard; with the ladder on (the
+default) those rounds end the ticket instead ([failure ladder](docs/failure-ladder.md)). Each condition gets one item per tier.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
 Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done, clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps. Each close is also recorded as the ticket's outcome ([outcomes](docs/outcomes.md)).
 
@@ -253,7 +254,7 @@ When a pull moves Fleet's own checkout, the loop waits for its running jobs, rec
 
 Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts,
 wait-clock mails and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
-to resume, or run `fleet start <n>` for a manual start. A project in a [landing transition](docs/landing-batches.md) keeps finishing that landing work while paused. The CLI flag `--paused` lasts until restart.
+to resume, or run `fleet start <n>` for a manual start. `failure_ladder = false` turns off the [failure ladder](docs/failure-ladder.md) (default `true`). A project in a [landing transition](docs/landing-batches.md) keeps finishing that landing work while paused. The CLI flag `--paused` lasts until restart.
 On reload failure, the loop keeps the last good config and reports `result.config_error` on
 `/api/loop`. Changing the local host or a bound Orca target requires a restart.
 

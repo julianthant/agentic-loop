@@ -4,13 +4,13 @@ from pathlib import Path
 from fleet.github.landing import LandingGit, LandingPulls, conflicting, failure_reason
 from fleet.loop.decide import approval, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import batch_prepare, conflicts, landing_slot, landing_tracking, metadata, parking, rounds
+from fleet.loop.run import batch_prepare, conflicts, gate_proof, landing_slot, landing_tracking, metadata, parking, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import exited, stop_confirmed
-from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
+from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_record, gate_round_notes, handed_back_at,
                                   landing_ci_allowed, update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -224,8 +224,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                 raise LandingWait(f"PR #{pull['number']} auto-merge armed for {int(age // 60)} min "
                                   f"(mergeable: {mergeable}, mergeStateStatus: {status})")
             return
-    if state.blocked != approval.WAIT or gate_pending(info.gate, row.get("comments") or [], state.head_sha):
-        state = update_gate(store, state, row, info.gate)
+    if (gated := gate_proof.pending(project, git, info.gate, row, state.head_sha)) or state.blocked != approval.WAIT:
+        state = update_gate(store, state, gated)
     if pull and (changed or state.blocked or observed != state.head_sha):
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
@@ -308,7 +308,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     landing_tracking.check_group(loop.tracking, repo, fresh, current, store)
     comments = fresh.get("comments") or []
     if gate_wait:
-        if gate_pending(info.gate, comments, state.head_sha):
+        if gate_proof.pending(project, git, info.gate, fresh, state.head_sha):
             store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
                                  failure=gate_record(info.gate, sample, metadata.correction(state)))
         return
@@ -317,7 +317,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.draft(current)
         if state.blocked != approval.WAIT:
             store.hold_round(state, approval.WAIT)
-    elif not update_gate(store, state, fresh, info.gate).blocked and store.serial_landing(repo):
+    elif not update_gate(store, state, gate_proof.pending(project, git, info.gate, fresh, state.head_sha)).blocked and store.serial_landing(repo):
         pulls.enable(current, state.head_sha)
 
 

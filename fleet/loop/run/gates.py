@@ -33,8 +33,7 @@ def gate_pending(gate, comments, head):
     return f"{GATE_PENDING}{gate} (head {head[:10]})"
 
 
-def update_gate(store, state, row, gate):
-    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
+def update_gate(store, state, reason):
     if reason == state.blocked:
         return state
     store.hold_round(state, reason, replace=state.blocked)
@@ -79,5 +78,7 @@ def gate_held(loop, state):
 
 def gate_round_notes(state, gate):
     return (f"{GATE_ROUND}run the {gate} gate once on head {state.head_sha}, the merged head that is about to land. "
-            "Do not change the branch. Record the proof, post the acceptance results, clear the gate "
-            f"through fleet ask, then run fleet done --pushed {state.head_sha} with no new commit.")
+            "Do not change the branch. Record the proof and post the acceptance results. Post the proof as an issue "
+            f"comment whose first line is 'Evidence: {gate}' and that names {state.head_sha}; a gate the project "
+            "reserves for a person clears only through fleet ask. Then run fleet done --pushed "
+            f"{state.head_sha} with no new commit.")

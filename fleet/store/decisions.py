@@ -51,7 +51,6 @@ class DecisionsStore:
                     "CREATE TABLE IF NOT EXISTS mail_journal (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, "
                     "message TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS superseded_questions (id TEXT PRIMARY KEY)")
-                connection.execute("CREATE TABLE IF NOT EXISTS forward_targets (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS backstop_waits (message_id TEXT PRIMARY KEY, "
                                    "settle_key TEXT NOT NULL, issue INTEGER NOT NULL, wait TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS backstop_settlements (settle_key TEXT PRIMARY KEY, "
@@ -121,53 +120,24 @@ class DecisionsStore:
                 connection.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                    tuple(asdict(decision).values()))
 
-    def mark_forwarded(self, message_id, forward_id):
-        with self._connect() as connection:
-            connection.execute("UPDATE decisions SET forward_id = ? WHERE message_id = ?", (forward_id, message_id))
-            connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
-
     def hold_notice(self, message_id):
         with self._connect() as connection:
             return connection.execute(
                 "UPDATE decisions SET kind = 'idle stop', answer = 'held' "
-                "WHERE message_id = ? AND forward_id IS NULL AND answer IS NULL",
+                "WHERE message_id = ? AND kind = 'stop' AND answer IS NULL",
                 (message_id,)).rowcount == 1
 
-    def commit_stop_send(self, message_id, forward_id, marker, sender, received_at):
+    def answer_question(self, message_id, answer):
         with self._connect() as connection:
-            wrote = connection.execute(
-                "UPDATE decisions SET forward_id = ? WHERE message_id = ? AND forward_id IS NULL",
-                (forward_id, message_id)).rowcount == 1
-            connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
-            if not wrote:
-                return
-            if connection.execute("SELECT 1 FROM decisions WHERE message_id = ?", (marker,)).fetchone():
-                connection.execute(
-                    "UPDATE decisions SET received_at = ? WHERE message_id = ?", (received_at, marker))
-                return
-            connection.execute(
-                "INSERT INTO decisions VALUES (?, 'stop rate', ?, '', '', ?, ?, 'held')",
-                (marker, sender, received_at, marker))
-
-    def forward_target(self, message_id, terminal):
-        with self._connect() as connection:
-            if terminal:
-                connection.execute(
-                    "INSERT OR IGNORE INTO forward_targets SELECT message_id, ? FROM decisions "
-                    "WHERE message_id = ? AND forward_id IS NULL AND answer IS NULL", (terminal, message_id))
-            target = connection.execute("SELECT terminal FROM forward_targets WHERE id = ?", (message_id,)).fetchone()
-            return target["terminal"] if target else None
-
-    def release_forward(self, message_id, terminal):
-        with self._connect() as connection:
-            connection.execute("DELETE FROM forward_targets WHERE id = ? AND terminal = ?", (message_id, terminal))
-
-    def record_answer(self, forward_id, answer):
-        with self._connect() as connection:
-            return connection.execute(
-                "UPDATE decisions SET answer = ? WHERE forward_id = ? AND answer IS NULL AND kind != 'pull'",
-                (answer, forward_id),
-            ).rowcount == 1
+            row = connection.execute("SELECT kind, answer FROM decisions WHERE message_id = ?", (message_id,)).fetchone()
+            if row is None:
+                return None
+            if row["kind"] != "question":
+                return row["kind"]
+            if row["answer"] is not None:
+                return "answered already"
+            connection.execute("UPDATE decisions SET answer = ? WHERE message_id = ?", (answer, message_id))
+            return "answered"
 
     def resolve(self, message_id):
         with self._connect() as connection:
@@ -187,7 +157,6 @@ class DecisionsStore:
                     continue
                 connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
                 connection.execute("DELETE FROM mail_journal WHERE id = ?", (question,))
-                connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))
                 settled.add(question)
         return settled
 
@@ -204,7 +173,7 @@ class DecisionsStore:
                         continue
                     if held["kind"] in ("question", "stop"):
                         raise ValueError(
-                            f"cannot settle worker request {question}; answer it through the mail session "
+                            f"cannot settle worker request {question}; answer it with fleet decisions answer "
                             "or let Fleet finish delivering the existing reply")
                     forward_id = held["forward_id"]
                 connection.execute(
@@ -212,7 +181,6 @@ class DecisionsStore:
                     "JOIN backstop_waits USING (message_id) WHERE message_id = ? AND kind = 'stuck'", (settled_at, question))
                 connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
                 connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
-                connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))
                 rows = connection.execute(
                     "SELECT id FROM mail_journal WHERE json_extract(message, '$.thread_id') = ?", (forward_id,)
                 ).fetchall() if forward_id else []

@@ -3,17 +3,15 @@ from functools import partial
 from time import time
 from uuid import uuid4
 
-from fleet.loop.mail.registration import log_waiting, registration
 from fleet.loop.mail.settle import settle
 from fleet.loop.mail.stops import HANDED_BACK, adopt_unleased, deliver_stop, handed_back, stop_message, unleased_pending
 from fleet.orca import OrcaError
-from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import Decision, StoreError
-from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.accounts import AccountsStoreError
 
 QUESTION_TYPES = ("question", "escalation")
 WORKER_MAIL_KINDS = ("question", "failed report")
-SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
+SUPERSEDES = ("The operator's answer to your question follows. It replaces any decision you made yourself "
               "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
               "now to set your card's stage and step back to the work you resume.")
 
@@ -116,13 +114,11 @@ def intake_mail(orca, store, log, request=None, *, recovery=False):
     return None if fresh is None else fresh + len(messages)
 
 
-def _route(message, forwarded, awaiting):
+def _route(message, forwarded):
     pile = sort_mail(message, forwarded)
     if pile == "answer":
         decision = forwarded[message["thread_id"]]
         return pile, decision.sender if _routed(decision.kind) else None
-    if pile == "drop" and awaiting and message.get("thread_id") not in (None, message.get("id")):
-        return "wait", None
     return pile, sender_of(message) if pile == "forward" else None
 
 
@@ -162,7 +158,7 @@ def _routed(kind):
 
 
 def _relayable(decision):
-    return _routed(decision.kind) or decision.answer is None
+    return _routed(decision.kind)
 
 
 def _asker(canonical, decision):
@@ -214,13 +210,11 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
         log(f"fleet loop: mail read failed: {error}")
         return None
     forwarded = {decision.forward_id: decision for decision in pending if decision.forward_id}
-    awaiting = any(decision.forward_id is None for decision in pending)
     inbox = {}
     for message in journal:
-        pile, sender = _route(message, forwarded, awaiting)
-        if pile != "wait":
-            asker = None if sender is None else canonical(sender)
-            inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
+        pile, sender = _route(message, forwarded)
+        asker = None if sender is None else canonical(sender)
+        inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
     clock = view.now if view is not None else now
     adopted = adopt_unleased(inbox, accepts, view, sender_of) | unleased_pending(pending, canonical, accepts, view)
     owner = partial(_asker, canonical)
@@ -246,15 +240,14 @@ def _deliver(context, mine):
     clean = True
     for decision in filter(mine, current):
         try:
-            if (decision.kind == "stop" and view is not None and decision.forward_id is None
-                    and decision.answer is None):
+            if decision.kind == "stop" and view is not None and decision.answer is None:
                 if handed_back(view, decision.sender):
                     settle(store, log, [decision], {decision.message_id: HANDED_BACK})
                     continue
-                if not deliver_stop(orca, store, log, decision, clock, view, asked, closed):
+                if not deliver_stop(store, decision, closed):
                     clean = False
                 continue
-            if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
+            if (asked and decision.kind == "question" and decision.answer is None
                     and not asked(decision.message_id, decision.sender)):
                 clean = False
                 continue
@@ -275,52 +268,10 @@ def _deliver(context, mine):
                     clean = False
                     continue
                 store.resolve(decision.message_id)
-            elif decision.forward_id is None:
-                _forward(orca, store, log, decision)
         except Exception as error:
             clean = False
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")
     return clean
-
-
-def _forward_request(decision, terminal):
-    return f"fleet:mail:forward:{decision.message_id}:{terminal}"
-
-
-def _forward(orca, store, log, decision):
-    registered = registration(AccountsStore(store.path)).get("terminal")
-    terminal = store.forward_target(decision.message_id, registered)
-    if registered and terminal and terminal != registered:
-        status = orca.mail_receipt(_forward_request(decision, terminal))
-        receipt = status.get("receipt") or {}
-        sent = (receipt.get("message") or {}).get("id") or receipt.get("messageId")
-        if status.get("state") == "completed" and sent:
-            store.mark_forwarded(decision.message_id, sent)
-            return
-        if status.get("state") != "absent":
-            raise OrcaError(f"waiting for the forward receipt from {terminal}")
-        store.release_forward(decision.message_id, terminal)
-        terminal = store.forward_target(decision.message_id, registered)
-    if terminal:
-        try:
-            forward_id = orca.send_mail(
-                to=terminal, kind="question",
-                subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
-                body=decision.body, request=_forward_request(decision, terminal))
-        except OrcaError as error:
-            if error.code in TERMINAL_GONE:
-                store.release_forward(decision.message_id, terminal)
-            raise
-        store.mark_forwarded(decision.message_id, forward_id)
-        return
-    log_waiting(store, decision, log)
-
-
-def overdue_question(decision, now):
-    if (decision.kind in ("question", "stop") and decision.forward_id is None and decision.answer is None
-            and now - decision.received_at > 600):
-        return f"{decision.kind.capitalize()} from {decision.sender} is still waiting to be forwarded"
-    return None
 
 
 def sender_of(message):

@@ -4,14 +4,14 @@ from threading import Event, Timer
 from unittest.mock import patch
 
 from fleet.loop.mail.registration import register
-from fleet.loop.run import Project, questions
+from fleet.loop.run import Project, questions, relays
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
 from fleet.store import Decision, DecisionsStore, LeaseSession, StoreError, open_project
 from tests.loop.run.support import MACHINE, ROUTE, STALLED, AskerCase, drain_relays
-from tests.loop.run.test_isolation import question, reply, until
+from tests.loop.run.test_isolation import question, until
 
 OTHER = "example-org/other-app"
 
@@ -49,7 +49,7 @@ class HandoverTest(AskerCase):
     def park_first_project(self):
         return self.park_on(questions, "open_project", lambda path, *rest, **_: path == self.project.database)
 
-    def test_a_lease_free_planners_question_and_failed_report_are_forwarded(self):
+    def test_a_lease_free_planners_question_and_failed_report_are_listed(self):
         planner = launch_worker(
             self.orca, self.accounts, MACHINE, Seat("mac", "acct-mac", ROUTE, "normal"),
             run="run_fleet", worktree=str(self.project.root), brief="Plan the ticket.",
@@ -66,7 +66,7 @@ class HandoverTest(AskerCase):
         self.assertNotIn(planner.dispatch, {lease.session.dispatch for lease in self.leases()})
         self.assertEqual({row.message_id: row.kind for row in self.decisions.list_decisions()},
                          {"msg_plan": "question", "msg_plan_failed": "failed report"})
-        self.assertEqual(len(self.calls("send_mail")), 2)
+        self.assertEqual(self.calls("send_mail"), [])
         self.assertEqual(self.decisions.journaled(), [])
 
     def test_an_intake_failure_still_relays_a_durable_answer(self):
@@ -114,8 +114,8 @@ class HandoverTest(AskerCase):
                 self.assertTrue(parked.wait(5))
                 executor.submit(self.poll).result(timeout=5)
                 drain_relays()
-                [sent] = self.calls("send_mail")
-                self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
+                self.decisions.answer_question("msg_b", "Rebase first.")
+                self.orca.inbox = []
                 executor.submit(self.poll).result(timeout=5)
                 drain_relays()
                 self.assertEqual(self.replied(), ["msg_b"])
@@ -128,7 +128,7 @@ class HandoverTest(AskerCase):
         drain_relays()
         self.assertEqual(self.decisions.list_decisions(), [])
         self.assertEqual(self.replied(), ["msg_b"])
-        self.assertEqual(len(self.calls("send_mail")), 1)
+        self.assertEqual(self.calls("send_mail"), [])
 
     def test_recovery_cannot_carry_one_answer_past_another_provisional_question(self):
         with open_project(self.project.database) as store:
@@ -236,18 +236,19 @@ class HandoverTest(AskerCase):
         with ThreadPoolExecutor(1) as executor:
             stale = executor.submit(self.poll)
             self.assertTrue(taken.wait(5))
+            held = set(relays._RUNNING)
             self.poll()
-            drain_relays(held=1)
-            [sent] = self.calls("send_mail")
-            self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
+            drain_relays(held)
+            self.decisions.answer_question("msg_b", "Rebase first.")
+            self.orca.inbox = []
             self.poll()
-            drain_relays(held=1)
+            drain_relays(held)
             self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
             resume.set()
             stale.result(timeout=5)
         drain_relays()
         self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
-        self.assertEqual(len(self.calls("send_mail")), 1)
+        self.assertEqual(self.calls("send_mail"), [])
         self.assertEqual(self.questions(), {})
 
     def test_an_answer_a_launch_consumed_is_not_replayed_after_a_lost_decision_settlement(self):

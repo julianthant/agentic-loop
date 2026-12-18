@@ -18,7 +18,7 @@ from fleet.tracking.api import Project as TrackedProject, Tracking
 from tests.config import write_workflows
 
 ROUTE = "codex/gpt-sol/medium"
-MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
+MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {}, "failure_ladder": False,
            "accounts": {"local_host": "mac", "acct-pc": {"agent": "codex", "hosts": ["pc"]},
                         **{f"acct-{name}": {"agent": "codex", "hosts": ["mac"]}
                            for name in ("mac", "mac-2", "plus", "spare")}}}
@@ -30,9 +30,9 @@ def quiet_pull(path, branch):
     return PullResult("up to date")
 
 
-def drain_relays(held=0):
+def drain_relays(held=frozenset()):
     deadline = monotonic() + STALLED
-    while len(relays._RUNNING) > held:
+    while set(relays._RUNNING) - held:
         if monotonic() > deadline:
             raise AssertionError(f"relays never finished: {list(relays._RUNNING)}")
         sleep(0.01)

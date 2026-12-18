@@ -72,6 +72,12 @@ class MachineConfigTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "loop.gate_hold_minutes"):
                 self.load(f"[loop]\ngate_hold_minutes = {invalid}\n")
 
+    def test_failure_ladder_defaults_on_and_rejects_a_non_boolean(self):
+        self.assertIs(self.load()["failure_ladder"], True)
+        self.assertIs(self.load("[loop]\nfailure_ladder = false\n")["failure_ladder"], False)
+        with self.assertRaisesRegex(ConfigError, "loop.failure_ladder"):
+            self.load('[loop]\nfailure_ladder = "no"\n')
+
     def test_wait_minutes_defaults_and_rejects_invalid_minutes(self):
         self.assertEqual(self.load()["wait_minutes"], 30)
         for minutes in (0, 45):

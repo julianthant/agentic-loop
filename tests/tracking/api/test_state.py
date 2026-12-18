@@ -10,8 +10,6 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.config.project import ConfigError
 from fleet.loop.mail.registration import register
-from fleet.loop.run.questions import mail_job
-from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, LeaseSession, open_project
 from fleet.tracking.api.state import wait_fields
 from tests.test_ticket_contract import BODY, FEATURE, REPO, found, link, ticket
@@ -55,32 +53,27 @@ class OrchestratorStatusTest(TestCase):
     setUp = test_api.TrackingHTTPTest.setUp
     request = test_api.TrackingHTTPTest.request
 
-    def test_loop_reports_missing_and_stale_registration(self):
+    def test_loop_state_does_not_depend_on_an_orchestrator_registration(self):
         accounts = self.tracking.accounts
-        orca = FakeOrca()
-        poll = mail_job(orca, accounts.path, lambda _: None, [])
 
-        def status():
-            code, state = self.request("/api/loop")
+        def state():
+            code, body = self.request("/api/loop")
             self.assertEqual(code, 200)
-            return state["orchestrator_status"]
+            return body
 
-        self.assertEqual(status(), "no orchestrator registered")
-        orca.titles["term_operator"] = "Current turn"
+        before = state()
+        self.assertNotIn("orchestrator_status", before)
         register(accounts, "term_operator")
-        poll()
-        self.assertEqual(status(), "registered")
-        del orca.titles["term_operator"]
-        poll()
-        self.assertEqual(status(), "no orchestrator registered")
+        self.assertEqual(state(), before)
 
-    def test_one_waiting_question_names_the_asker_only_after_ten_minutes_without_a_forward(self):
+    def test_a_waiting_question_keeps_its_own_text_however_long_it_waits(self):
         repo = "team/project"
         with open_project(self.tracking.project(repo).database) as store:
             store.open_lease(7, "coder", repository=repo, stage="Coding",
                              session=LeaseSession("ctx_asker", "term_asker", "local", "", "codex/model/high", "normal"))
             store.open_question("q", "ctx_asker")
         self.tracking.decisions.add(Decision("q", "question", "ctx_asker", "Which base?", "Which base?", 100))
+        self.tracking.decisions.add(Decision("s", "stop", "ctx_asker", "Stopped", "Stopped", 100))
 
         def entries(now):
             with patch("fleet.tracking.api.state.time", return_value=now):
@@ -89,31 +82,11 @@ class OrchestratorStatusTest(TestCase):
                 [issue] = issues["data"]
                 code, decisions = self.request("/api/decisions")
                 self.assertEqual(code, 200)
-                [decision] = decisions
-                return issue["waiting"]["questions"], decision["subject"]
+                return issue["waiting"]["questions"], [decision["subject"] for decision in decisions]
 
-        plain = ([{"id": "q", "text": "Which base?"}], "Which base?")
+        plain = ([{"id": "q", "text": "Which base?"}], ["Which base?", "Stopped"])
         self.assertEqual(entries(700), plain)
-        overdue = "Question from ctx_asker is still waiting to be forwarded. Which base?"
-        self.assertEqual(entries(701), ([{"id": "q", "text": overdue}], overdue))
-        self.assertEqual(entries(900), ([{"id": "q", "text": overdue}], overdue))
-        self.tracking.decisions.mark_forwarded("q", "fwd")
-        self.assertEqual(entries(901), plain)
-
-    def test_a_stop_notice_is_flagged_overdue_like_a_question(self):
-        self.tracking.decisions.add(Decision("s", "stop", "ctx_asker", "Stopped", "Stopped", 100))
-
-        def subject(now):
-            with patch("fleet.tracking.api.state.time", return_value=now):
-                code, decisions = self.request("/api/decisions")
-                self.assertEqual(code, 200)
-                [decision] = decisions
-                return decision["subject"]
-
-        self.assertEqual(subject(700), "Stopped")
-        self.assertEqual(subject(701), "Stop from ctx_asker is still waiting to be forwarded. Stopped")
-        self.tracking.decisions.mark_forwarded("s", "fwd")
-        self.assertEqual(subject(901), "Stopped")
+        self.assertEqual(entries(5000), plain)
 
     def test_restart_clears_the_old_question_from_waiting_before_mail_cleanup(self):
         repo = "team/project"

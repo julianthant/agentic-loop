@@ -36,6 +36,11 @@ assert.equal(trackOf(T(1, { state: 'closed', card: { stage: { name: 'Coding' } }
 
 const round = (state: string, o: Partial<Round> = {}): Round => ({ state, ci_rounds: 0, fix_rounds: 0, blocked: null, ...o })
 const at = (state: string, o: Partial<Round> = {}, row: Partial<Row> = {}) => T(1, { leases: [lease('Coding')], round: round(state, o), ...row })
+{
+  const failed = at('ci_failed', { ci_rounds: 3 }, { leases: [], labels: [{ name: 'failed' }] })
+  assert.equal(kindOf(failed), 'held')
+  assert.equal(statusOf(failed).label, 'Failed')
+}
 for (const [states, track] of [
   [['coding', 'fix'], ['active', 'pending', 'pending', 'pending']],
   [['ci_pending', 'ci_retry'], ['done', 'active', 'pending', 'pending']],

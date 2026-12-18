@@ -84,9 +84,12 @@ class BackstopTest(LoopCase):
         self.check()
         return [flag["reason"] for flag in self.check()["decisions"]]
 
-    def forwarded_requests(self):
+    def listed_ids_so_far(self):
         self.check()
-        return [fields["request"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
+        seen = self.__dict__.setdefault("listed_ids", [])
+        seen.extend(row.message_id for row in DecisionsStore(self.accounts.path).list_decisions()
+                    if row.message_id not in seen)
+        return list(seen)
 
     def test_three_fixes_flag_once_and_survive_a_new_commit(self):
         self.start()
@@ -144,22 +147,18 @@ class BackstopTest(LoopCase):
             self.fix(sha, "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
-        [first_request] = self.forwarded_requests()
+        [first_request] = self.listed_ids_so_far()
         [stuck] = decisions.list_decisions()
         orca = self.orcas["mac"]
-        orca.inbox = [
-            {"id": "decision-answer", "type": "question", "thread_id": stuck.forward_id, "body": "Investigating"},
-            {"id": "worker-question", "type": "question", "body": "Which branch?"},
-        ]
+        self.assertEqual(decisions.answer_question(stuck.message_id, "Investigating"), "stuck")
+        orca.inbox = [{"id": "worker-question", "type": "question", "body": "Which branch?"}]
         self.check()
         [question] = [item for item in decisions.list_decisions() if item.kind == "question"]
-        orca.inbox = [{"id": "worker-answer", "thread_id": question.forward_id, "body": "Use main"}]
+        self.assertEqual(decisions.answer_question(question.message_id, "Use main"), "answered")
         self.check()
         self.check()
         self.assertEqual([fields["message_id"] for name, fields in orca.calls if name == "reply"], ["worker-question"])
         self.assertEqual(decisions.list_decisions(), [stuck])
-        self.assertEqual([line for line in self.logs if "decision-answer" in line],
-                         ["fleet loop: mail decision-answer: ignored reply to a loop notification"])
         self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
         self.assertEqual(decisions.list_decisions(), [])
@@ -169,9 +168,9 @@ class BackstopTest(LoopCase):
         self.fix("f", "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
-        [_, worker_request, next_request] = self.forwarded_requests()
+        [_, next_request] = self.listed_ids_so_far()
         self.assertNotEqual(next_request, first_request)
-        self.assertEqual(self.forwarded_requests(), [first_request, worker_request, next_request])
+        self.assertEqual(self.listed_ids_so_far(), [first_request, next_request])
 
     def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
         self.start()
@@ -182,7 +181,7 @@ class BackstopTest(LoopCase):
             self.fix(sha, "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         [first] = decisions.list_decisions()
-        [first_request] = self.forwarded_requests()
+        [first_request] = self.listed_ids_so_far()
         self.comment("Ruling: address the review findings\nResets: FIX count")
         for sha in "def0":
             self.fix(sha, "normal")
@@ -190,9 +189,9 @@ class BackstopTest(LoopCase):
         [next_round] = decisions.list_decisions()
         self.assertEqual(next_round.subject, "#1 stuck: 4 FIX rounds")
         self.assertGreater(next_round.received_at, first.received_at)
-        [_, next_request] = self.forwarded_requests()
+        [_, next_request] = self.listed_ids_so_far()
         self.assertNotEqual(next_request, first_request)
-        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
+        self.assertEqual(self.listed_ids_so_far(), [first_request, next_request])
 
     def test_unrelated_rulings_leave_the_fix_count_and_decision_alone(self):
         self.start()
@@ -218,16 +217,16 @@ class BackstopTest(LoopCase):
         stuck = "stuck: no commit, progress note or card stage change"
         self.assertEqual(self.flags(), [stuck])
         self.assertEqual(self.flags(), [stuck])
-        [first_request] = self.forwarded_requests()
+        [first_request] = self.listed_ids_so_far()
         self.tracking.branch_heads["task/a"] = "b" * 40
         self.assertEqual(self.flags(), [])
         self.clock.now += STUCK_SECONDS
         self.assertEqual(self.flags(), [])
         self.clock.now += PROMPT_AGE
         self.assertEqual(self.flags(), [stuck])
-        [_, next_request] = self.forwarded_requests()
+        [_, next_request] = self.listed_ids_so_far()
         self.assertNotEqual(next_request, first_request)
-        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
+        self.assertEqual(self.listed_ids_so_far(), [first_request, next_request])
         self.assertEqual(self.leases()[0].restarts, 0)
 
     def test_progress_note_and_card_stage_each_reset_the_progress_window(self):
@@ -338,7 +337,7 @@ class BackstopTest(LoopCase):
         self.fix("c", "hard")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds", "stuck after advice: 2 rounds"])
         self.assertEqual(self.flags().count("stuck after advice: 2 rounds"), 1)
-        first_requests = self.forwarded_requests()
+        first_requests = self.listed_ids_so_far()
         self.assertEqual(len(first_requests), 2)
         self.assertEqual(self.leases()[0].session, self.session)
         self.comment("Ruling: narrow the test")
@@ -350,7 +349,7 @@ class BackstopTest(LoopCase):
         self.fix("d", "hard")
         self.fix("e", "hard")
         self.assertEqual(self.flags(), ["stuck after advice: 2 rounds"])
-        requests = self.forwarded_requests()
+        requests = self.listed_ids_so_far()
         self.assertEqual(len(requests), 3)
         self.assertNotIn(requests[-1], first_requests)
 

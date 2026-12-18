@@ -157,7 +157,7 @@ function HandoffDialog({ view, issues, change, cancel, confirm, busy, restoreFoc
         <Dialog.Content className={panel + ' z-70 w-[min(36rem,94vw)]'}
           onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus() }}>
           <header className="border-b px-5 py-4">
-            <Dialog.Title className="text-lg font-semibold">Choose sessions to hand off</Dialog.Title>
+            <Dialog.Title className="text-[15px] font-semibold">Choose sessions to hand off</Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">
               Only the sessions you select will receive a handoff request.
             </Dialog.Description>
@@ -257,7 +257,7 @@ export function WorkerSettings({ needed, issues }: Roster & { needed: number }) 
         <Dialog.Content className={panel + ' z-50 w-[min(42rem,96vw)]'}>
           <header className="flex items-start justify-between gap-3 border-b px-5 py-4">
             <div>
-              <Dialog.Title className="text-lg font-semibold">Fleet settings</Dialog.Title>
+              <Dialog.Title className="text-[15px] font-semibold">Fleet settings</Dialog.Title>
               <Dialog.Description className="mt-1 text-[13px] text-muted-foreground">Fleet reads changes on its next tick. Saving keeps a parked Fleet paused.</Dialog.Description>
             </div>
             <Dialog.Close disabled={busy && !!view} aria-label="Close settings" className="rounded-md p-2 hover:bg-accent"><X className="size-4" /></Dialog.Close>
@@ -281,7 +281,7 @@ export function WorkerSettings({ needed, issues }: Roster & { needed: number }) 
                   <div className="mt-4 grid gap-4">
                     {Object.keys(view.agents).map(agent => (
                       <section key={agent} aria-label={agent}>
-                        <h4 className="mb-1 font-semibold capitalize text-run">{agent}</h4>
+                        <h4 className="mb-1 font-semibold capitalize">{agent}</h4>
                         {planGroups(view, agent).map(([plan, names]) => (
                           <PlanGroup key={plan} plan={plan} agent={agent} names={names} view={view} change={change} />
                         ))}
@@ -294,7 +294,7 @@ export function WorkerSettings({ needed, issues }: Roster & { needed: number }) 
               <footer className="grid gap-3 border-t px-5 py-4">
                 {error && <p role="alert" className="text-sm text-blk">{error}</p>}
                 {notice && <p role="status" className="text-sm text-done">{notice}</p>}
-                {!view.writable && <p className="text-sm wrap-anywhere text-you">Read only. Open Roadmap on the Fleet host using localhost to change settings.</p>}
+                {!view.writable && <p className="text-sm wrap-anywhere text-muted-foreground">Read only. Open Roadmap on the Fleet host using localhost to change settings.</p>}
                 <div className="flex flex-wrap items-center gap-2">
                   <button className={headerButton} type="button" disabled={busy} onClick={() => void load()}>Reload</button>
                   {view.writable && <>

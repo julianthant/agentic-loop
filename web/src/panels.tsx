@@ -15,7 +15,7 @@ function Panel({ title, aside, error, loading, empty, children }: {
   return (
     <section aria-label={title} className={card}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><Heading>{title}</Heading><span className="ml-auto flex items-center gap-3 text-sm">{aside}</span></div>
-      {error && <p role="alert" className="mt-3 rounded-md border border-you/50 bg-you-bg/40 p-2 text-sm">Could not update. {error}</p>}
+      {error && <p role="alert" className="mt-3 rounded-md border border-blk/50 bg-blk-bg/40 p-2 text-sm">Could not update. {error}</p>}
       {loading && !error ? <p role="status" className="mt-3 text-sm text-muted-foreground">Loading…</p>
         : empty ? <p className="mt-3 text-sm text-muted-foreground">{empty}</p> : <div className="mt-3">{children}</div>}
     </section>
@@ -28,7 +28,7 @@ export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | nu
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       {trouble.length > 0 && (
-        <span role="status" className="inline-flex flex-wrap gap-x-2 text-xs font-medium text-you">
+        <span role="status" className="inline-flex flex-wrap gap-x-2 text-xs font-medium text-blk">
           {trouble.map((note) => <span key={note}>{note}</span>)}
         </span>
       )}
@@ -46,7 +46,7 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
     <Panel title="Staging and production CI" error={error} loading={!runs} >
       <ul className="text-sm">
         {red.map(({ branch, run }) => (
-          <li key={branch} className="py-1"><b className="inline-flex items-center gap-1 text-you"><OctagonX aria-hidden className="size-4" />Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
+          <li key={branch} className="py-1"><b className="inline-flex items-center gap-1 text-blk"><OctagonX aria-hidden className="size-4" />Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
         ))}
       </ul>
     </Panel>
@@ -57,8 +57,8 @@ export function UpdateStatus({ live, notice, next, now }: { live: boolean; notic
   const { healthy, label } = liveLabel(live, notice?.notes ?? [])
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span role="status" className={cn('inline-flex items-center gap-1.5', !healthy && 'text-you')}>
-        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', healthy ? 'bg-done' : 'border border-you')} />
+      <span role="status" className={cn('inline-flex items-center gap-1.5', !healthy && 'text-blk')}>
+        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', healthy ? 'bg-done' : 'border border-blk')} />
         {live && notice ? notice.text : [label, notice?.text].filter(Boolean).join(' · ')}
       </span>
       {notice ? (

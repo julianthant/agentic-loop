@@ -24,7 +24,7 @@ import { UsageButton } from './usage.tsx'
 const PICK = 'roadmap.project'
 const JUMPS = [
   { href: '#h-active', label: 'Active' },
-  { href: '#h-road', label: 'Roadmap' },
+  { href: '#h-road', label: 'Waves' },
   { href: '#h-ms', label: 'Milestones' },
   { href: '#h-outcomes', label: 'Outcomes' },
 ]
@@ -62,7 +62,7 @@ export default function App() {
     <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-6 pb-12 sm:px-6">
       <header className="grid gap-2">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <h1 className="text-lg font-semibold tracking-[-0.01em]">Roadmap</h1>
+          <h1 className="text-xl font-semibold tracking-[-0.01em]">Roadmap</h1>
           <nav aria-label="Projects" className="flex flex-wrap gap-1">
             {projects.map((name) => (
               <button key={name} type="button" aria-pressed={name === repo} aria-label={name} onClick={() => pick(name)}
@@ -81,7 +81,7 @@ export default function App() {
         </div>
         {m && view && <StatusStrip key={repo} m={m} view={view} />}
       </header>
-      {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
+      {error && <p role="alert" className="rounded-xl border border-blk/50 bg-blk-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
       {repo && (
@@ -98,7 +98,7 @@ export default function App() {
             <Region id="h-active" title="Active" meta="A live coder or reviewer, or CI, review or landing in flight, by milestone in queue order"
               right={custodyShown ? undefined : <CustodyChip lines={lines} />}>
               {(custodyShown || needsShown) && (
-                <div className={cn('grid grid-cols-[minmax(0,1fr)] gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
+                <div className={cn('grid grid-cols-[minmax(0,1fr)] items-start gap-4', custodyShown && needsShown && 'md:grid-cols-2')}>
                   {custodyShown && <CustodyPanel m={m} repo={repo} lines={lines} error={errors.custody} />}
                   {needsShown && <NeedsYou m={m!} view={view!} />}
                 </div>
@@ -107,7 +107,7 @@ export default function App() {
             </Region>
             {m && view && (
               <>
-                <Region id="h-road" title="Roadmap" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
+                <Region id="h-road" title="Waves" right={<TicketPlan m={m} repo={repo} />} meta="Select a ticket for what it is about or a Feature for its dependencies">
                   <div className={card}><RoadmapGrid m={m} /></div>
                 </Region>
                 <Region id="h-ms" title="Milestones" meta="Closed of total tickets and open work by state"><Milestones m={m} /></Region>

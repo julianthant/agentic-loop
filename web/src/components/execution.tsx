@@ -82,7 +82,7 @@ export function ExecutionControls({ repo, live, children }: { repo: string; live
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 
-const dot: Record<Mode, string> = { running: 'bg-run', paused: 'bg-you', stopped: 'bg-faint' }
+const dot: Record<Mode, string> = { running: 'bg-run', paused: 'bg-muted-foreground', stopped: 'bg-faint' }
 const segment = 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] font-medium transition-colors pointer-coarse:min-h-11 aria-disabled:cursor-not-allowed'
 
 function Hint({ text, children }: { text: string; children: ReactNode }) {
@@ -147,7 +147,7 @@ export function ExecutionNotice({ className }: { className?: string }) {
   const execution = useContext(Context)
   if (!execution?.error) return null
   return <div className={cn('flex flex-wrap items-center gap-2 text-[13px]', className)}>
-    <p role="alert" className="text-you">{execution.error}</p>
+    <p role="alert" className="text-blk">{execution.error}</p>
     <button type="button" className={cn(headerButton, 'px-2 py-1 text-xs')} disabled={execution.busy} onClick={execution.reload}>Reload</button>
     <button type="button" aria-label="Dismiss" className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={execution.dismiss}><X aria-hidden className="size-3.5" /></button>
   </div>

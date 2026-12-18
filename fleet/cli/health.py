@@ -5,6 +5,7 @@ from http.client import HTTPException
 from fleet.cli.track import TrackingError, api
 
 LEVELS = ("healthy", "degraded", "critical")
+GROUPS = ("Service", "Loop", "GitHub", "Accounts")
 
 
 def options(parser, scope):
@@ -29,7 +30,10 @@ def valid(body, scope):
     if not (isinstance(body, dict) and body.get("scope") == scope and type(body.get("roadmap_only")) is bool
             and isinstance(body.get("checks"), list) and body["checks"] and isinstance(body.get("projects"), list)):
         return False
-    for row in body["checks"]:
+    alerts = body.get("alerts", [])
+    if not isinstance(alerts, list):
+        return False
+    for row in body["checks"] + alerts:
         if not (isinstance(row, dict) and row.get("status") in LEVELS and isinstance(row.get("name"), str)
                 and isinstance(row.get("detail"), str) and isinstance(row.get("recovery"), (str, type(None)))):
             return False
@@ -48,7 +52,7 @@ def unavailable(scope, reason):
     else:
         detail = "Unreachable or invalid response"
         recovery = "Check FLEET_API_URL and the Roadmap service, then run roadmap health."
-    row = {"name": "Roadmap", "status": "critical", "detail": detail, "recovery": recovery}
+    row = {"name": "Roadmap", "group": "Service", "status": "critical", "detail": detail, "recovery": recovery}
     return {"scope": scope, "status": "critical", "roadmap_only": None, "checks": [row], "projects": []}
 
 
@@ -63,12 +67,24 @@ def run(args):
         print(json.dumps(body, sort_keys=True))
     else:
         print(f"{args.scope.title()} health · {body['status'].upper()}")
+        groups = {}
         for row in body["checks"]:
-            if args.verbose or row["status"] != "healthy" or row["name"] in (
-                    "Roadmap", "GitHub", "Configuration", "Code", "Fleet loop", "Workers"):
-                print(f"  {row['name']:<20} {row['detail']}")
-                if row.get("recovery"):
-                    print(f"    {row['status'].upper()} · {row['recovery']}")
+            groups.setdefault(row.get("group") or "Service", []).append(row)
+        healthy = sum(all(row["status"] == "healthy" for row in rows) for rows in groups.values())
+        print(f"  {healthy} of {len(groups)} groups healthy")
+        for group in sorted(groups, key=lambda name: GROUPS.index(name) if name in GROUPS else len(GROUPS)):
+            rows = groups[group]
+            level = max((row["status"] for row in rows), key=LEVELS.index)
+            print(f"  {group:<20} {level}")
+            for row in rows:
+                if args.verbose or row["status"] != "healthy":
+                    print(f"    {row['name']:<18} {row['detail']}")
+                    if row.get("recovery"):
+                        print(f"      {row['status'].upper()} · {row['recovery']}")
+        if alerts := body.get("alerts"):
+            print(f"  Ticket alerts · {len(alerts)}, shown on their Roadmap rows")
+            for row in alerts if args.verbose else ():
+                print(f"    {row['name']:<18} {row['detail']}")
         for project in body["projects"]:
             print(f"  {project['repository']:<20} {project['mode']} · {project['selected']} selected")
     return LEVELS.index(body["status"])

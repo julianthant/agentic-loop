@@ -10,24 +10,22 @@ from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
 from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
-from fleet.loop.decide import DEAD_AGE, HOLD_LABELS, decide, held_or_nonwork, waiting_on
+from fleet.loop.decide import DEAD_AGE, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, board, custody_wake, dependency_resume, full_suite, ladder, landing_cycle, log as decision_log, parked_wait, parking, restart, reviews, rounds, tells, wait_clock, worktree_drift
+from fleet.loop.run import custody_wake, full_suite, project_check, restart, tells, worktree_drift
+from fleet.loop.run import log as decision_log
 from fleet.loop.run.actions import Project
-from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop, round_waits
-from fleet.loop.run.closed import check_closed, closed_flags, needs_finish
-from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
-from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
+from fleet.loop.run.backstop import STUCK_SECONDS
+from fleet.loop.run.custody import reconcile, uncertain_replacements
 from fleet.loop.run.execution import stop_requests
 from fleet.loop.run.harness import observations, ping_host
-from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
+from fleet.loop.run.inputs import TrackingError, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
-from fleet.loop.run.release import idle_card_jobs, release_held
+from fleet.loop.run.release import release_held
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.auto_select import check_intake
-from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
 from fleet.store import StoreError, execution, lease_activity, open_project, ticket_capacity
 from fleet.store.accounts import AccountsStoreError
@@ -35,8 +33,11 @@ from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
 
 INTERVAL = 60
-POLL, MAIL_JOIN = 1, 5
+POLL = 1
+MAIL_JOIN = 5
 __all__ = ["INTERVAL", "Loop", "Project"]
+
+
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
                  read_usage=None, pull=fast_forward, read_machine=None, log_actions=None):
@@ -228,114 +229,8 @@ class Loop:
         return result
 
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now, snapshots):
-        tickets, infos = {}, {}
-        for row in rows:
-            ticket, info = read_ticket(row, self.machine["tiers"])
-            tickets[ticket.issue], infos[ticket.issue] = ticket, info
-        try:
-            with open_project(project.database, accounts=self.machine["accounts"]) as store:
-                states, parked = store.ticket_rounds(project.repository), store.parked_coders()
-                closing, unprobed = closed_flags(project, rows, states, self._closed_pulls, store, self.jobs, self._cleanup_reasons)
-        except StoreError as error:
-            self.log(f"fleet loop: {project.repository}: {error}")
-            return [], []
-        active = [lease for lease in leases if lease.stage != WAKING_STAGE
-                  and (lease.issue not in states or states[lease.issue].state == "coding")]
-        parked_issues = tells.parked_issues(rows, states, leases)
-        answered = self._answered.get(project.repository, set())
-        pending, planned_rounds, round_flags = parked_wait.screen(self, project, states, leases, now, *rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
-            project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots)))
-        prune_launch_holds(self, project.repository, states, tickets, leases)
-        round_flags += landing_cycle.flags(self, project, pending, tickets) + self.custody_flags.get(project.repository, []) + dispatch_flags(
-            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closing
-        planned = decide(tickets.values(), leases, now, self._waiting, answered,
-                         linked=self._linked.get(project.repository, frozenset()))
-        held_starts = set()
-        for action in planned:
-            if action.kind == "start" and (claim := actions.read_claim(infos[action.issue].agent)):
-                request = actions.request_key(project, action, claim=claim[0])
-                issued = worker_request(self.accounts, request)
-                pane = self.accounts.check_state(f"pane:{issued}")["result"]
-                if pane and pane["count"] >= 3:
-                    round_flags.append({"repository": project.repository, "issue": action.issue, "tier": action.tier,
-                                        "condition": "unprovable-pane", "at": pane["checked_at"],
-                                        "reason": f"worker pane may still be live for request {issued}"})
-                    held_starts.add(action.issue)
-        try:
-            flags = ladder.screen(self, project, states, check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
-                                   self.orcas if not self.paused else {}, self.progress_window, self._admit,
-                                   snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags)
-            publish_backstop(self.accounts, project.repository, flags, now, round_waits(rows, states, leases), unprobed=unprobed)
-        except (StoreError, AccountsStoreError) as error:
-            self.log(f"fleet loop: {project.repository}: {error}")
-            flags = round_flags
-        if self.paused:
-            landing_cycle.paused(self, project, pending, tickets, states)
-            board.reconcile(self, project, rows, tickets, states, leases, set())
-            return [], flags
-        parking.maintain(self, project, parked, states, now)
-        wait_clock.check(self, project, rows, tickets, states, active, now)
-        leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        idle = idle_card_jobs(self, project, rows, tickets, states, parked, switching | {lease.issue for lease in leases})
-        delegated = {record["issue"] for record in idle} | set(a.issue for a in planned if a.kind == "release" and HOLD_LABELS.isdisjoint(tickets[a.issue].labels))
-        delegated.update(row["number"] for row in rows if row.get("state") == "closed" and needs_finish(row))
-        board.reconcile(self, project, rows, tickets, states, leases, delegated)
-        records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
-        for lease in leases:
-            info = infos.get(lease.issue)
-            if lease.stage == WAKING_STAGE or lease.issue in switching or info and (
-                    not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
-                continue
-            round_state = states.get(lease.issue)
-            if lease.role == "coder" and info and round_state and round_state.state == "coding":
-                work = (partial(rounds.reconcile_card, self.tracking, project, lease.issue, lease.session)
-                        if rounds.card_updates(tickets[lease.issue], info, lease) else None)
-            elif lease.role == "coder" and info and info.status == "Todo":
-                work = partial(self.tracking.write_card, project.repository, lease.issue, "agent", lease.session.route)
-            else:
-                work = None
-            if work is not None:
-                key = (project.repository, "card", lease.issue, "coder", lease.restarts)
-                records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
-                                "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
-                                "state": self._submit(key, work)})
-            if info and lease.role != "advisor" and (reason := moves.get((lease.repository, lease.issue, lease.role))):
-                records.append(self._move(project, lease, info, reason, seats, accounts, now))
-            if info and (reason := last_calls.get(lease.session.dispatch)) and (lease.repository, lease.issue, lease.role) not in moves:
-                records.append(tells.last_call(self, project, lease, reason))
-        planned = [action for action in planned if action.issue not in parked_issues or action.kind in ("start", "release")
-                   or action.kind == "restart" and action.issue in answered]
-        planned = [action for action in planned if action.issue not in states or action.kind == "release"
-                   or action.kind != "start" and states[action.issue].state == "coding"
-                   and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
-        closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
-                                        self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log, reasons=self._cleanup_reasons,
-                                        accounts=self.machine["accounts"], rounds=states, check_store=self.accounts, now=now)
-        records += outcomes
-        for action in sorted(planned, key=lambda a: not ticket_capacity.deferred(states.get(a.issue))):
-            if action.issue in switching or action.issue in closed:
-                continue
-            if action.kind == "start" and action.issue in held_starts:
-                continue
-            lease = leases_by_key.get((action.issue, action.role))
-            if action.kind == "prompt" and moves.get((project.repository, action.issue, action.role)) == worker_limits.PROJECT:
-                continue
-            if (action.kind == "prompt" and action.role == "coder" and lease.session.dispatch in last_calls
-                    and lease_activity(lease.harness, now) == "idle"):
-                continue
-            record = {"repository": project.repository, "issue": action.issue, "role": action.role,
-                      "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
-            round_state = states[action.issue] if action.kind in rounds.ROUND_KINDS else None
-            dispatch = partial(dispatch_action, self, project, action, infos[action.issue], lease, seats, accounts, now,
-                               record, round_state, parked.get(action.issue) if round_state else None, states)
-            if action.kind == "review" and lease is None:
-                fresh_reviews[action.issue] = record, dispatch
-                continue
-            records.append({**record, "state": dispatch()})
-        records += reviews.settle_verdicts(self, project, leases, states, pending, fresh_reviews, seats, tickets)
-        if project.work_dir:
-            records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
-        return records + idle, flags
+        return project_check.run(project_check.ProjectCheck(self, project, rows, leases, seats, accounts, switching,
+                                                            moves, last_calls, now, snapshots))
 
     def _release(self, project, lease, accounts):
         release_held(self, project, lease, accounts)

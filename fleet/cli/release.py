@@ -14,6 +14,7 @@ from fleet.post_signature import FLEET
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.board import status_for
+from fleet.loop.run.held_release import HeldStopRefused, lease_holds, settle_held
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.release import release
 from fleet.loop.run.review_custody import forget_attempt
@@ -31,20 +32,22 @@ def add_parser(verbs):
     parser.add_argument("--reason", required=True, type=_text, help="reason to post on the issue")
     parser.add_argument("--request", type=_request, required=True,
                         help="caller's ID for this release; repeat the same ID to retry or replay it safely")
+    parser.add_argument("--stopped", action="store_true",
+                        help="confirm the held coder's terminal is closed when Orca cannot prove it")
     add_common(parser, _release_and_wake)
 
 
 def _release_and_wake(args, c):
-    result = release_ticket(c, args.issue, args.reason, args.request)
+    result = release_ticket(c, args.issue, args.reason, args.request, stopped=args.stopped)
     c.accounts.request_check("loop", follow_up=True)
     return result
 
 
-def release_ticket(c, number, reason, request):
+def release_ticket(c, number, reason, request, *, stopped=False):
     with advisor_lock(c.project.repository, number):
         operation = _operation(c, number, reason, request)
         if not operation["finished"]:
-            Release(c, number, operation).run()
+            Release(c, number, operation, stopped=stopped).run()
     return _result(operation)
 
 
@@ -85,8 +88,8 @@ def _result(operation):
 
 
 class Release:
-    def __init__(self, c, number, operation):
-        self.c, self.number, self.operation = c, number, operation
+    def __init__(self, c, number, operation, *, stopped=False):
+        self.c, self.number, self.operation, self.stopped = c, number, operation, stopped
         self.repo = c.project.repository
         self.marker = f"<!-- fleet-release {operation['id']} -->"
 
@@ -131,7 +134,8 @@ class Release:
         if lease is not None:
             holds = self.operation["holds"].get("uncertain", [])
             database = self.c.project.database
-            if lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
+            if lease.role != "reviewer" and (self.c.accounts.reservations(seats.captured_close, holds, database, lease)
+                                             or self._settled(lease, holds)):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:
@@ -141,6 +145,16 @@ class Release:
             if not released and self._current(target) is not None:
                 raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])
+
+    def _settled(self, lease, holds):
+        if not lease_holds(holds, lease):
+            return False
+        local_host = self.c.machine["accounts"].get("local_host", "local")
+        try:
+            return settle_held(self.c.orca(lease.session.host), self.c.accounts, self.c.project.database, lease, holds,
+                               local_host=local_host, stopped=self.stopped)
+        except HeldStopRefused as error:
+            raise Refused(str(error)) from error
 
     def _current(self, target):
         session = LeaseSession(**target["session"])

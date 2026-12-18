@@ -18,7 +18,7 @@ def unsigned(body):
 
 
 def signed(body, by):
-    return f"{unsigned(body).rstrip()}\n\n{by}"
+    return f"{body.rstrip()}\n\n{by}"
 
 
 def same_post(posted, body):

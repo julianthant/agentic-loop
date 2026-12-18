@@ -11,4 +11,4 @@ Fleet posts to GitHub as the operator's account, so every comment a Fleet comman
 
 The loop publishes a stored verdict with the route the reviewer's lease events recorded; if those events are gone it signs `Posted by Fleet`. Issue and pull request bodies Fleet writes are not comments and carry no signature.
 
-Every reader strips a trailing signature first, so rulings, `Resets:` on line two, `Evidence:` first lines, verdict markers, canonical verdict findings, CI skip reasons and retry matching read signed and older unsigned comments alike. The author and the trusted associations are unchanged.
+Readers that compare a whole body or read its end remove one trailing signature first. Readers of a first or second line, such as rulings, `Resets:`, `Evidence:` and verdict markers, are unaffected by it. Signed comments and older unsigned ones therefore read the same, and a retry finds its earlier comment. The author and the trusted associations are unchanged.

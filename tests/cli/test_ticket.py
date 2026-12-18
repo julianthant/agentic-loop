@@ -36,6 +36,7 @@ TRACKING = {
     "projects": [{"repository": "team/project", "board": 5}],
     "milestones": {"stale": False, "data": {"2": {"number": 2, "title": "First cut", "state": "open"},
                                             "3": {"number": 3, "title": "Done cut", "state": "closed"}}},
+    "issues": {"data": {}},
 }
 
 TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/xhigh"], "top": ["claude/c/medium"], "ui": ["claude/d/low"],

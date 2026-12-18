@@ -14,7 +14,7 @@ class IssueDeltaTest(unittest.TestCase):
         second = {"number": 2, "node_id": "two", "state": "open"}
         github.serve(ISSUES, [first, second], '"initial"')
         poller.poll()
-        page = "/repos/sample/first/issues?per_page=100&page={}&state=all&since=1970-01-01T02%3A46%3A39Z"
+        page = "/repos/sample/first/issues?per_page=100&page={}&state=all&since=1970-01-01T02%3A45%3A40Z"
         closed = first | {"state": "closed"}
         pulls = [{"number": i, "pull_request": {}} for i in range(3, 102)]
         github.serve(page.format(1), [closed, *pulls], '"changed"')
@@ -82,7 +82,7 @@ class IssueDeltaTest(unittest.TestCase):
         poller.poll()
         self.assertEqual(poller.snapshot(REPOSITORY)["issues"]["budget"], "rest")
         new = {"number": 8, "state": "open", "node_id": "new"}
-        page = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A47%3A39Z"
+        page = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A40Z"
         github.serve(page, [new], '"new"')
         clock.now += 3528
         poller.poll()

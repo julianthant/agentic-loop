@@ -69,7 +69,7 @@ class PollerTest(unittest.TestCase):
 
         rows = [rows[1] | {"milestone": {"open_issues": 3}},
                 rows[0] | {"body": "after", "updated_at": "later"}, rows[2]]
-        delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
+        delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A45%3A40Z"
         self.github.serve(delta, rows, '"changed"')
         self.clock.now += 3
         self.poller.poll()

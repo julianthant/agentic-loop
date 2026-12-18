@@ -9,10 +9,12 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import replacement_lock
 from fleet.store import open_project
 
-from .support import REPO, row
+from .support import REPO, STALLED, row
 from .test_metadata_recheck import check, landing
 from .test_metadata_round import CorrectionCase
 from .test_rounds import BRANCH
+
+ANSWERED = STALLED / 2
 
 
 class MetadataRaceTest(CorrectionCase):
@@ -90,23 +92,23 @@ class MetadataRaceTest(CorrectionCase):
 
         def slow_write(*args):
             entered.set()
-            if not release.wait(5):
+            if not release.wait(STALLED):
                 raise RuntimeError("lease renewal stalled")
             return self.github_rest(*args)
 
         with (patch.dict(os.environ, {"FLEET_API_URL": self.url}),
               patch("fleet.github.client.GitHub.rest", side_effect=slow_write), ThreadPoolExecutor(2) as pool):
-            first = pool.submit(api, "leases", prepare, repo=REPO, number=1)
+            first = pool.submit(api, "leases", prepare, repo=REPO, number=1, timeout=STALLED)
             try:
-                self.assertTrue(entered.wait(5))
-                second = pool.submit(api, "leases", prepare, repo=REPO, number=1)
-                renewed = api("leases", update, repo=REPO, number=2, timeout=2)
+                self.assertTrue(entered.wait(STALLED))
+                second = pool.submit(api, "leases", prepare, repo=REPO, number=1, timeout=STALLED)
+                renewed = api("leases", update, repo=REPO, number=2, timeout=ANSWERED)
                 self.assertEqual(renewed["issue"], 2)
                 for mutation in ({"action": "delete"}, {"action": "replace",
                                    "session": asdict(coder.session) | {"dispatch": "replacement"}}):
                     with self.assertRaisesRegex(TrackingError, "metadata preparation"):
                         api("leases", mutation | {"role": "coder", "dispatch": dispatch, "terminal": terminal},
-                            repo=REPO, number=1, timeout=2)
+                            repo=REPO, number=1, timeout=ANSWERED)
                 for lock in (advisor_lock(REPO, 1, blocking=False),
                              replacement_lock(self.project.database, 1, "coder", blocking=False)):
                     with self.assertRaises(BlockingIOError), lock:

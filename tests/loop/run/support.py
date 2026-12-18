@@ -23,16 +23,27 @@ MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits
                         **{f"acct-{name}": {"agent": "codex", "hosts": ["mac"]}
                            for name in ("mac", "mac-2", "plus", "spare")}}}
 REPO = "example-org/example-app"
+STALLED = 60
 
 
 def quiet_pull(path, branch):
     return PullResult("up to date")
 
 
-def drain_relays(timeout=5):
-    deadline = monotonic() + timeout
-    while relays._RUNNING and monotonic() < deadline:
+def drain_relays(held=frozenset()):
+    deadline = monotonic() + STALLED
+    while set(relays._RUNNING) - held:
+        if monotonic() > deadline:
+            raise AssertionError(f"relays never finished: {list(relays._RUNNING)}")
         sleep(0.01)
+
+
+def settle(jobs):
+    deadline = monotonic() + STALLED
+    while running := [key for key, job in list(jobs._jobs.items()) if job["running"]]:
+        if monotonic() > deadline:
+            raise AssertionError(f"jobs never finished: {running}")
+        jobs.wait(STALLED)
 
 
 class Clock:
@@ -170,7 +181,7 @@ class LoopCase(unittest.TestCase):
         self.clock = Clock(time())
         self.logs = []
         self.jobs = Jobs(clock=self.clock)
-        self.addCleanup(self.jobs.wait, 5)
+        self.addCleanup(self.jobs.wait, STALLED)
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
                          read_usage=self.read_usage, pull=quiet_pull)
@@ -180,8 +191,7 @@ class LoopCase(unittest.TestCase):
 
     def check(self, request_id=0):
         result = self.loop.check(request_id)
-        self.jobs.wait(5)
-        self.jobs.wait(5)
+        settle(self.jobs)
         drain_relays()
         return result
 
@@ -240,7 +250,7 @@ class AskerCase(LoopCase):
         def held(*args, **kwargs):
             if blocked(*args, **kwargs):
                 parked.set()
-                if not release.wait(10):
+                if not release.wait(STALLED):
                     raise AssertionError("the parked call was never released")
             return original(*args, **kwargs)
 

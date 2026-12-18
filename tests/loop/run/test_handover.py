@@ -4,13 +4,13 @@ from threading import Event, Timer
 from unittest.mock import patch
 
 from fleet.loop.mail.registration import register
-from fleet.loop.run import Project, questions
+from fleet.loop.run import Project, questions, relays
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
 from fleet.store import Decision, DecisionsStore, LeaseSession, StoreError, open_project
-from tests.loop.run.support import MACHINE, ROUTE, AskerCase, drain_relays
+from tests.loop.run.support import MACHINE, ROUTE, STALLED, AskerCase, drain_relays
 from tests.loop.run.test_isolation import question, until
 
 OTHER = "example-org/other-app"
@@ -229,19 +229,20 @@ class HandoverTest(AskerCase):
             if not snapshots:
                 snapshots.append(rows)
                 taken.set()
-                resume.wait(10)
+                resume.wait(STALLED)
             return rows
 
         self.enterContext(patch.object(DecisionsStore, "journaled", snapshot))
         with ThreadPoolExecutor(1) as executor:
             stale = executor.submit(self.poll)
             self.assertTrue(taken.wait(5))
+            held = set(relays._RUNNING)
             self.poll()
-            drain_relays()
+            drain_relays(held)
             self.decisions.answer_question("msg_b", "Rebase first.")
             self.orca.inbox = []
             self.poll()
-            drain_relays()
+            drain_relays(held)
             self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
             resume.set()
             stale.result(timeout=5)

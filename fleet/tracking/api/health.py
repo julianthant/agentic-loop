@@ -1,5 +1,3 @@
-"""Read local diagnostics without requesting a tick, polling GitHub or repairing state."""
-
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE
@@ -19,7 +17,7 @@ TICKETS = "Tickets"
 DATABASE_HELP = "Check file access and free disk space. Verify the backup before any repair."
 
 
-def check(name, detail, recovery=None, *, critical=False, group):
+def check(name, detail, recovery=None, *, critical=False, group="Service"):
     level = "critical" if critical else "degraded" if recovery else "healthy"
     return {"name": name, "group": group, "status": level, "detail": detail, "recovery": recovery}
 

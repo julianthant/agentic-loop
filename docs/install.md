@@ -37,6 +37,12 @@ Use `roadmap health` to check just the server, code and GitHub tracking. Both co
 all checks and `--json` for automation. Exit codes are 0 for healthy, 1 for degraded and 2 for critical.
 The Roadmap header opens the same Fleet report and refreshes every 30 seconds.
 
+Checks fall into four groups: Service, Loop, GitHub and Accounts. A group is as healthy as its worst check, and the
+report leads with how many groups are healthy. An unhealthy group names each failing check and its recovery.
+Expired leases, stuck tickets, unconfirmed replacements and failed handoffs are ticket alerts. They never change the
+status or exit code. `fleet health` counts them on one line, `--verbose` lists them, and `--json` returns them in `alerts`.
+Roadmap shows each one on its ticket: a late lease in the Worker column and the rest as a Fleet warning.
+
 Roadmap-only mode expects the scheduler to be off. An enabled loop still needs a recent heartbeat while paused.
 A possible orphan means an old, unsettled worker dispatch has no matching live lease. Verify the worker in Orca
 before taking action. Availability uses the last account readings. Configured slots show limits.

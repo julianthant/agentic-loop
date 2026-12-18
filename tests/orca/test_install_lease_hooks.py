@@ -34,7 +34,7 @@ class ManagedHooksTest(unittest.TestCase):
         claude_hooks = json.loads(drop_in.read_text(encoding="utf-8"))["hooks"]
         self.assertIn("PostToolUseFailure", claude_hooks)
         command_string = claude_hooks["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(command_string, f"'{command}' lease hook")
+        self.assertEqual(command_string, f"[ -z \"$ORCA_TERMINAL_HANDLE\" ] || '{command}' lease hook")
         with redirect_stdout(io.StringIO()):
             install_worker_hooks(command, root=root, platform="linux", remove=True)
         self.assertEqual(codex.read_text(encoding="utf-8"), original)

@@ -83,8 +83,8 @@ def loop_checks(loop, roadmap_only, now):
 def pull_checks(records, repositories):
     for row in blocked_checkouts(records, repositories):
         yield check("Checkout pull", f"{row['repository']} {row['branch']} · {row['reason']} · {row['blocked']} checks in a row",
-                    "Commit, move or discard the changes in that checkout yourself. Fleet never cleans it, and the "
-                    "next successful pull clears this.")
+                    "Check that checkout's tracked edits, base branch and remote access. Fleet never cleans it, and "
+                    "the next successful pull clears this.")
 
 
 def worker_checks(leases, moves, pending, stuck, usage, machine, scheduling, now):

@@ -127,7 +127,7 @@ function waitingReason(row: Row) {
       ((DEPENDENCY_WAIT.test(step.replaceAll('`', '')) && !stepEnded) || SEAT_WAIT.test(step) || CUSTODY_WAIT.test(step))) return step
   const open = row.leases.length ? [] : (row.blocked_by ?? []).filter(refOpen).map((ref) => ({ repository: ref.repository?.nameWithOwner ?? '', number: ref.number }))
   const refs = row.attention?.state === 'waiting' ? row.attention.blockers : open
-  if (refs.length) return `Waiting for ${refs.map((ref) => `${ref.repository}#${ref.number}`).join(', ')}`
+  if (refs.length) return `Waits on ${refs.map((ref) => `${ref.repository}#${ref.number}`).join(', ')}`
   return !row.leases.length && !round && !stepEnded && row.attention?.state !== 'answered' && row.card?.stage?.name === 'Waiting' ? step ?? 'Waiting' : null
 }
 

@@ -157,12 +157,7 @@ hours in amber.
 
 ## Loop-routed review
 
-Green task CI on the handed-off head starts one reviewer in the saved
-worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's
-model unless no other seat is free, which is the same-model fallback. A UI ticket
-skips review: green CI marks it ready to land. The reviewer finishes with
-`fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop
-publishes it and retires the reviewer.
+Green task CI on the handed-off head starts one reviewer in the saved worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's model unless no other seat is free, which is the same-model fallback. A UI ticket gets a reviewer the same way, on the tier's Claude routes; its brief loads the `ui-review` skill and asks it to judge the interface as rendered, through the project's own preview or screenshot instructions and read-only, and the coder's recorded decisions. With `ui_review = false` under `[tickets]` in `fleet.toml`, green CI marks a UI ticket ready to land instead. The reviewer finishes with `fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop publishes it and retires the reviewer.
 
 ### Review attempts
 

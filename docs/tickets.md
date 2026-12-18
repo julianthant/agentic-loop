@@ -70,7 +70,7 @@ stand alone above their lists.
 | `Checks:` | The commands or CI that prove the outcome | Task, Bug |
 | `Skills:` | Skill names, or `none` | Task, Bug |
 | `Tier:` | A configured tier. `top` only advises, so no coder starts on it | Task, Bug |
-| `Kind:` | `backend` or `ui`. `ui` needs a tier with a Claude route | Task, Bug |
+| `Kind:` | `backend` or `ui`. `ui` needs a tier with a Claude route, and its reviewer loads `ui-review` ([review](rounds.md#loop-routed-review)) | Task, Bug |
 | `Gate:` | The proof a round must clear, or `none` | Task, Bug |
 | `Acceptance:` | One or more completion criteria. Name the seam for work | Feature, Task, Bug |
 | `Parent:` | An open Feature (`owner/name#n` or `#n`) or `none` with standalone approval | Manual Task, Bug. Optional on Feature |

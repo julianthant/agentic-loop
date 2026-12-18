@@ -1,3 +1,4 @@
+import { syncingWait } from './ticket-plan.ts'
 import { awaitsOperator, decisionsOf, fleetWait, isMerged, isOpen, personWait, type Row } from './model.ts'
 import { kindOf, liveBlock, statusOf, type Kind } from './roadmap.ts'
 
@@ -78,15 +79,6 @@ function trustWarning(row: Row) {
   const unsure = fleetWait(row) !== null
   if (row.attention?.state === 'stale') return unsure || awaitsOperator(row) ? ['The issue data is out of date, so this may already be settled'] : []
   return row.attention?.state === 'unknown' || (!row.attention && unsure) ? ['Tracking cannot confirm who has to act on this ticket'] : []
-}
-
-const SYNC_SECONDS = 90
-
-function syncingWait(row: Row, now: number) {
-  if (row.attention?.state !== 'unknown' || row.unknownSince == null || now - row.unknownSince >= SYNC_SECONDS ||
-      row.round?.hold || row.round?.blocked || row.waiting?.question_hold || awaitsOperator(row)) return false
-  const fresh = row.leases.some(lease => lease.harness?.liveness === 'live' && now - lease.updated_at < SYNC_SECONDS)
-  return fresh && (row.waiting?.questions.some(q => !q.text) || row.labels?.some(label => label.name === 'wait:operator'))
 }
 
 export function headlineOf(row: Row, halt?: string | null, now = Date.now() / 1000): Headline {

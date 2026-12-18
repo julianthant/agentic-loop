@@ -1,8 +1,8 @@
 import { awaitsOperator, holdLabel, isFeature, isOpen, isTicket, personWait, settled, type Ref, type Row } from './model.ts'
 import { decisionNotes, excerptOf, headlineOf, type DecisionNote, type Headline } from './attention.ts'
-import { activeTicket, plannedKind, readiness } from './ticket-plan.ts'
+import { activeTicket, displayKind, plannedKind, readiness } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
-import { KIND_LABEL, statusOf } from './roadmap.ts'
+import { KIND_LABEL, statusOf, ticketKind } from './roadmap.ts'
 
 export type BoardStatus = 'Todo' | 'Blocked' | 'Active' | 'Waiting' | 'Held' | 'Done'
 export const BUCKETS = ['Available', 'Blocked', 'Held'] as const
@@ -27,14 +27,18 @@ export function boardStatus(row: Row): BoardStatus {
 }
 
 export function ticketStatus(row: Row, head = headlineOf(row)): Pick<Headline, 'kind' | 'label'> {
-  if (boardStatus(row) !== 'Active') {
-    const kind = isOpen(row) ? readiness(row) : 'done'
-    return { kind, label: kind === 'done' ? 'Done' : KIND_LABEL[kind] }
-  }
-  if (head.kind === 'you') return { kind: 'you', label: 'Waiting on operator' }
-  if (head.kind === 'ready') return { kind: 'run', label: 'In progress' }
-  if (head.kind === 'run' && row.round?.state === 'ci_failed') return { kind: 'blk', label: head.label }
-  return { kind: head.kind, label: head.label }
+  if (!isOpen(row) || head.kind === 'done') return { kind: 'done', label: 'Done' }
+  const kind = displayKind(row, head.kind)
+  if (!activeTicket(row)) return { kind, label: KIND_LABEL[kind] }
+  if (kind === 'you') return { kind, label: 'Waiting on operator' }
+  return { kind, label: head.kind === 'ready' ? KIND_LABEL[kind] : head.label }
+}
+
+export function featureReadiness(feature: Row, tickets: Row[]) {
+  const open = tickets.filter(isOpen)
+  if (!open.length) return tickets.length || !isOpen(feature) ? 'done' : ticketKind(feature)
+  const kinds = open.map(ticketKind)
+  return (['you', 'run', 'wait', 'ready', 'blk', 'held'] as const).find(kind => kinds.includes(kind)) ?? 'held'
 }
 
 const refName = (ref: Ref, repo: string) => {

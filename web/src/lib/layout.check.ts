@@ -53,6 +53,8 @@ assert.doesNotMatch(details, /Waits on nothing/, 'a grouped issue can have a Git
 assert.doesNotMatch(part(board, 'function Waves', 'function note'), /<Closed /)
 const ticket = part(details, 'export function TicketButton', '\nexport function ')
 assert.match(ticket, /<Evidence [^>]*>\s*<Mark kind=\{kind\} \/>\s*<\/Evidence>[\s\S]*<IssueLink[\s\S]*<TicketName/, 'the left status icon opens evidence separately from the issue link and explanation')
+assert.match(ticket, /ticketStatus\(row, head\)/, 'the milestone icon uses live ticket status')
+assert.match(part(ui, 'export function StatusBar', 'export const card'), /KINDS\.map/, 'the milestone bar includes all live states')
 assert.equal(ticket.match(/<Evidence /g)?.length, 1)
 assert.doesNotMatch(part(details, 'export function Evidence', '\nexport function '), /ChevronDown/)
 assert.doesNotMatch(ticket, /sm:grid-cols|sm:truncate/, 'the title can use the entire row after the icon')

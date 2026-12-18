@@ -66,7 +66,7 @@ assert.equal(leadOf('The log says:\n> did it fail?\n```\nretry?\n```\nShip v1.2 
 const report = `Rebased and reran the suite at 4f9557cb82. ${'The second stall is fixed and pushed. '.repeat(12)}`.trim()
 const excerpt = leadOf(report)
 assert.ok(excerpt.lead.length <= 201 && excerpt.lead.endsWith('…'))
-assert.ok(report.startsWith(excerpt.lead.slice(0, -1)), 'with no decision the lead is an exact excerpt')
+assert.ok(report.replace('4f9557cb82', '4f9557c').startsWith(excerpt.lead.slice(0, -1)), 'with no decision the lead is an exact excerpt, apart from its shortened commit hash')
 assert.equal(excerpt.full, report)
 
 const reason = 'Waiting on: ticket:3160. Installed build exited 1 before attachment.'

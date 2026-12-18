@@ -20,3 +20,11 @@ export function parseHealth(report: SystemHealth): SystemHealth {
   }
   return report
 }
+
+export function healthView(report: SystemHealth) {
+  const rank = (row: SystemHealth['checks'][number]) => levels.indexOf(row.status)
+  const attention = report.checks.filter((row) => row.status !== 'healthy').sort((a, b) => rank(b) - rank(a))
+  const healthy = report.checks.filter((row) => row.status === 'healthy').map((row) => row.name)
+  const summary = attention.length ? `${healthy.length} of ${report.checks.length} checks healthy` : `All ${healthy.length} checks healthy`
+  return { attention, healthy, summary }
+}

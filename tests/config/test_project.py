@@ -162,6 +162,13 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.name_in_pr_body"):
                 self.load(EXAMPLE + f"\n[tickets]\nname_in_pr_body = {bad}\n")
 
+    def test_tickets_person_gates_lists_gate_names(self):
+        valid = self.load(EXAMPLE + '\n[tickets]\nperson_gates = ["operator preview", "store review"]\n')
+        self.assertEqual(valid["tickets"]["person_gates"], ["operator preview", "store review"])
+        for bad in ('"operator preview"', '[1]', '[""]', '["  "]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.person_gates"):
+                self.load(EXAMPLE + f"\n[tickets]\nperson_gates = {bad}\n")
+
     def test_full_suite_needs_a_command_a_limit_and_the_runner_checkout(self):
         wsl = '\n[hosts.wsl]\ncheckout = "app"\n'
         table = '\n[full_suite]\ncommand = ["run"]\n'

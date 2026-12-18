@@ -72,6 +72,14 @@ class MachineConfigTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "loop.gate_hold_minutes"):
                 self.load(f"[loop]\ngate_hold_minutes = {invalid}\n")
 
+    def test_wait_minutes_defaults_and_rejects_invalid_minutes(self):
+        self.assertEqual(self.load()["wait_minutes"], 30)
+        for minutes in (0, 45):
+            self.assertEqual(self.load(f"[loop]\nwait_minutes = {minutes}\n")["wait_minutes"], minutes)
+        for invalid in ("-1", "true", '"soon"', "1.5"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "loop.wait_minutes"):
+                self.load(f"[loop]\nwait_minutes = {invalid}\n")
+
     def test_example_overrides_only_what_it_names(self):
         config = self.load(EXAMPLE)
         self.assertEqual(config["tiers"]["normal"], ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"])

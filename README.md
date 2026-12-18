@@ -223,6 +223,7 @@ acts on the lease's turn and process state. Legacy leases use 10-minute prompt a
 The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open, for at most `[loop] wait_minutes` (default 30; 0 turns the clock off).
 When a live coder's oldest unanswered question, or its recorded `Waiting on: operator` step, is older than that, the loop mails the coder once to proceed on its own recommendation, settles the question with a logged reason and applies the liveness rules again.
 A question or wait that names `operator sign-in`, `operator live run`, `operator production release` or `operator preview` has no clock, and neither has a wait on a ticket, CI, review, the base or a custody queue ([coding rounds](docs/rounds.md)).
+A round parked with `fleet done --blocked "Waiting on: operator ..."` and no coder lease gets the same clock: once the wait is overdue, the loop clears it and starts one coder round in the same worktree that proceeds on its own recommendation. A second operator park in that stretch stays on the operator's list with both wait texts.
 An ended coder restarts with its saved answer. Every restart keeps the coder tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX

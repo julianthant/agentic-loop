@@ -74,11 +74,8 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
-  For a coder it first appends `- <UTC date and minute> <state>: <step>` to the `## Journal` section of
-  `$FLEET_PROJECT/roadmap/tickets/<n>/progress.md`, the file `fleet done` reads, on the host where it runs. An entry
-  that repeats the last one is skipped and existing lines are never rewritten. Every restarted, handed-off, promoted
-  or cold-started coder's brief lists the journal's last 12 lines (`fleet.journal.BRIEF_LINES`), the branch's commits
-  beyond `origin/<base_branch>` and whether the worktree has uncommitted changes, ahead of the pointer to progress.md.
+  For a coder it first appends `- <UTC date and minute> <state>: <step>` to the `## Journal` section of `$FLEET_PROJECT/roadmap/tickets/<n>/progress.md`, the file `fleet done` reads, on the host where it runs. An entry that repeats the last one is skipped and existing lines are never rewritten.
+  Every restarted, handed-off, promoted or cold-started coder's brief lists the journal's last 12 lines (`fleet.journal.BRIEF_LINES`), the branch's commits beyond `origin/<base_branch>` and whether the worktree has uncommitted changes, ahead of the pointer to progress.md.
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
   hold through the card API, naming the question it waits on. Coders and reviewers request a decision with `fleet ask`.
 - [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.

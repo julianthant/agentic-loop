@@ -6,6 +6,7 @@ from uuid import uuid4
 from fleet.config.project import DAILY_TICKET_CAP, NEWLY_RED_LIMIT
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
+from fleet.post_signature import FLEET
 from fleet.github.tickets import (
     TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse, was_unlabelled,
 )
@@ -176,7 +177,7 @@ class _Filing:
             if receipt is None:
                 rejected.append(issue)
             elif not receipt["posted"]:
-                self.github.comment(self.repo, issue, f"{body}\n\n{marker}")
+                self.github.comment(self.repo, issue, f"{body}\n\n{marker}", by=FLEET)
 
         self._step(step, post)
         return not rejected

@@ -9,6 +9,7 @@ from fleet.cli.review import SHA
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.branches import worker_branch_problem
+from fleet.post_signature import lease_signature
 from fleet.loop.decide.ci_steps import before_check
 from fleet.loop.escalation import RED, trusted
 from fleet.loop.issue import decision_issue
@@ -67,9 +68,9 @@ def rerun(args, owner, github):
     issue = decision_issue(track, repo, number)
     ticket, info = read_ticket(issue)
     leases = issue.get("leases") or []
-    if not ticket.open or not any(row["role"] == "coder" and
-                                  all(row["session"].get(key) == value for key, value in owner.items())
-                                  for row in leases):
+    mine = next((row for row in leases if row["role"] == "coder" and
+                 all(row["session"].get(key) == value for key, value in owner.items())), None)
+    if not ticket.open or mine is None:
         raise TrackingError(f"this session does not hold the coder lease for open ticket #{number}")
 
     marker = f"CI rerun reserved: {commit}"
@@ -97,7 +98,7 @@ def rerun(args, owner, github):
         if github.branch_head(repo, info.branch) != commit:
             raise TrackingError(f"{commit} is not the pushed task head of #{number}")
     audit = github.comment(repo, number, f"{marker}\n\nRun: https://github.com/{repo}/actions/runs/{run_id}"
-                           f"\n\nReason: {args.reason}")
+                           f"\n\nReason: {args.reason}", by=lease_signature(mine))
     try:
         github.rerun_failed_jobs(repo, run_id)
     except GitHubError as error:

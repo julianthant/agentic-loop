@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Every comment Fleet posts ends with a signature line: `Posted by <Agent> (<role>)` from the session's lease, or `Posted by Fleet` when the loop posts on its own. The author stays the operator's account, and every comment reader ignores the signature, so retries still find their earlier comment. See [comment signatures](docs/comment-signatures.md).
 - The roadmap groups tickets by their tracked classification. Standalone tickets have their own row, and a ticket with a missing, closed, wrong or unconfirmed parent, or no issue type, sits in a row that names the problem and the repair. Coordination records have their own list and no longer count as tickets or add waves. The ticket popover shows the tracked `Summary:` bullets, and `held` now reads as Held everywhere `later` does.
 - An investigation ticket can continue into one approved fix. A trusted `Ruling: approved follow-up for #n` comment names the outcome and paths, every brief carries it, and `fleet done --pushed` holds the push to it. Without a current grant the coder stays read-only and sends its findings once with `fleet ask --findings`. See [ticket briefs](docs/tickets.md#investigations-and-follow-ups).
 - An operator `Ruling:` that names a coder's question now wakes the coder once even when it is posted before the coder records `Waiting on: operator`. The operator's list shows the question's message ID beside the wait, and an early ruling that names no question leaves the wait there. See [coding rounds](docs/rounds.md).

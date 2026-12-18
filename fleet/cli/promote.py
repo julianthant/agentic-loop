@@ -10,6 +10,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
+from fleet.post_signature import lease_signature, unsigned
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
 from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.custody import stop_confirmed
@@ -111,10 +112,10 @@ def handoff(args, owner, issue, coder, *, locked=False):
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))
     reason = "handoff to hard after two failed rounds following advice"
-    latest = comments.get(ordinal, {}).get("body", "")
+    latest = unsigned(comments.get(ordinal, {}).get("body", ""))
     if latest != f"Escalation {ordinal}: {reason}\n{TRANSITION}":
         ordinal += 1
-        GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}")
+        GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}", by=lease_signature(coder))
     try:
         api("leases", {"action": "promote", "role": "coder", "session": asdict(started),
                        "number": ordinal, "reason": reason, **owner,

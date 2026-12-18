@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass, replace
 
+from fleet.post_signature import unsigned
 from fleet.github.tickets import TicketRefused, owned_pathspecs, ref, ticket_fields
 from fleet.loop.decide.approval import approvals
 from fleet.loop.escalation import timestamp, trusted
@@ -105,7 +106,7 @@ def named(row):
 
 
 def approves_head(row):
-    return (changed_at(row) == timestamp(row.get("created_at")) and len(row["body"].strip().splitlines()) == 1
+    return (changed_at(row) == timestamp(row.get("created_at")) and len(unsigned(row["body"]).strip().splitlines()) == 1
             and any(approvals([row])))
 
 

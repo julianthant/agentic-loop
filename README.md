@@ -24,6 +24,8 @@ Both print the version in `VERSION`. Add the repository's `bin` directory to you
 
 The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency.
 
+Fleet posts as the operator's GitHub account and ends every comment it posts with `Posted by <Agent> (<role>)` or `Posted by Fleet`. See [comment signatures](docs/comment-signatures.md).
+
 ## Tracking service
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from

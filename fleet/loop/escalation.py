@@ -2,6 +2,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from fleet.post_signature import unsigned
+
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 NEXT_TIER = {"normal": "hard", "hard": "top"}
 ESCALATION = re.compile(r"Escalation ([1-9][0-9]{0,18}): ")
@@ -23,6 +25,10 @@ def trusted(comments):
 
 def escalations(comments):
     return {int(match[1]): row for row in comments if (match := ESCALATION.match(row["body"]))}
+
+
+def transitioned(row):
+    return unsigned(row["body"]).splitlines()[-1:] == ["Transition: hard"]
 
 
 def has_ci_reset(comments, since):

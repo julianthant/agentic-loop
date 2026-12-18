@@ -84,7 +84,7 @@ class UnlistedIssueTest(unittest.TestCase):
         github.serve(f"{ROOT}/9", {"number": 9, "node_id": "issue-9", "state": "open"}, '"nine"')
         poller = Poller([PROJECT], github, clock=self.clock)
         poller.poll()
-        self.assertTrue(poller.snapshot(REPOSITORY)["issue_details"]["data"][2].get("blocked_by_stale"))
+        self.assertEqual(set(self.issues(poller)), {2})
         self.clock.now += 3
         poller.poll()
         self.assertEqual(set(self.issues(poller)), {2, 9})

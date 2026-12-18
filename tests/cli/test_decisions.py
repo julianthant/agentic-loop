@@ -54,7 +54,7 @@ class DecisionsSettleTest(ControlsCase):
                 mail.add(Decision(name, "question", sender, "Question", name + "?", 1, "forward-" + name))
             store.settle_hold(7, store.begin_link(7, "first"), True)
             before = attention()
-            self.assertEqual(before["decisions"], [{"id": "first", "text": "first?"}])
+            self.assertEqual(before["decisions"], [{"id": "first", "text": "first?"}, {"id": "second", "text": "second?"}])
             reply = {"id": "reply", "thread_id": "forward-first", "body": "Defer"}
             mail.journal(mail.read_request("read"), [reply])
             self.refuse("first")

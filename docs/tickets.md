@@ -215,7 +215,7 @@ Any other wording stays read-only, also when it mentions a push: `Report why the
 An investigation's coder edits nothing and pushes nothing. It posts its diagnosis as one issue comment whose first
 line is `Evidence: diagnosis`, with the full SHA of the base commit it read. Then it runs `fleet ask --findings`
 once with the cause and the smallest fix, as an outcome and exact paths. See [findings mail](mail.md#findings).
-The orchestrator decides the next step and brings the operator only a consequential or ambiguous choice.
+The question is listed for the operator, who decides the next step.
 
 ### Approve one bounded follow-up
 

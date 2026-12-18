@@ -47,7 +47,9 @@ def question_sample(store, leases, decisions, now):
             item.delivery = "saved"
         for key in asked:
             message = mail.get(key)
-            if message and (message.kind not in ("question", "stop") or message.sender.removeprefix("dispatch:") not in
+            if message and message.kind == "stop":
+                continue
+            if message and (message.kind != "question" or message.sender.removeprefix("dispatch:") not in
                             (lease.session.dispatch, lease.session.terminal)):
                 message = None
             if message is None:
@@ -98,6 +100,8 @@ def operator_decisions(row, item, reasons):
         decisions.append({"id": f"hold:{hold['op']}", "text": step or None})
     elif not hold and not item.settled and (card.get("stage") or {}).get("name") == HOLD_STATE:
         decisions.append({"id": "card", "text": step or None})
+    decisions.extend({"id": key, "text": item.open[key]} for key in sorted(item.open)
+                     if item.open[key] and key != linked)
 
     if item.gate:
         decisions.append({"id": f"gate:{item.gate}", "text": item.gate})
@@ -106,7 +110,7 @@ def operator_decisions(row, item, reasons):
     if not (decisions or hold or item.answered or item.delivery or item.settled or item.unknown):
         redirected = (row.get("round") or {}).get("waits_on") and not row["leases"]
         for reason in (reasons[:1] if redirected else reasons):
-            if PERSON_STEP.match(reason) and not re.match(r"Waiting on:\s*orchestrator\b", reason, re.I):
+            if PERSON_STEP.match(reason):
                 asked = "".join(f" (asked in {question['id']})" for question in wait_question(reason, item.asked)
                                 if question["id"].startswith("msg_"))
                 decisions.append({"id": f"wait:{reason}", "text": reason + asked})
@@ -178,14 +182,10 @@ def attention(row, repo, item, sources, lookup):
         state = "operator"
     elif item.unknown or missing:
         state = "unknown"
-    elif item.open:
-        state = "orchestrator"
     elif refs:
         state = "waiting"
     elif item.answered or item.delivery or item.settled:
         state = "answered"
-    elif any(re.match(r"Waiting on:\s*orchestrator\b", reason, re.I) for reason in reasons):
-        state = "orchestrator"
     elif any(label.get("name") == "wait:operator" for label in row.get("labels") or []):
         state = "unknown"
     else:

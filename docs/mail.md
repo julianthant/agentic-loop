@@ -31,7 +31,7 @@ recorded `Waiting on: operator` (see [rounds](rounds.md)).
 A live coder's question also leaves the list when its [wait clock](rounds.md) runs out: after `[loop] wait_minutes`
 (default 30; 0 turns it off) without an answer, the loop mails the coder to proceed on its own recommendation
 and settles the question with the log line `settled: no answer in N minutes; the coder proceeds on its own
-recommendation`. An answer stored after that is not relayed. A question that names `operator sign-in`,
+recommendation`. The question has then left the list, so `fleet decisions answer` refuses it; send a later ruling as a `Ruling:` comment. A question that names `operator sign-in`,
 `operator live run`, `operator production release` or `operator preview` waits for a person, has no clock, and
 stays listed until the operator answers it.
 
@@ -43,8 +43,10 @@ no live lease, and a held stop notice whose worker records a purposeful `Waiting
 
 ## Decision kinds
 
-Nothing on the list waits for an orchestrator, and an item whose ticket has closed is settled at the next check,
-whether or not it was ever forwarded. The ticket is read from the item's `#<n>` subject and its repository.
+Nothing on the list waits for an orchestrator. An item whose ticket has closed is settled at the next check, whether or
+not it was ever forwarded. The exception is a `stuck` item the loop raises about a closed ticket, such as a pull request
+still open, a merge on another head or a failed cleanup: it stays until that problem clears. An open question also shows
+under **Needs action** on its ticket in the roadmap page, with its text and message ID.
 
 | Kind | Raised when | What happens now |
 | --- | --- | --- |
@@ -52,7 +54,7 @@ whether or not it was ever forwarded. The ticket is read from the item's `#<n>` 
 | `failed report` | A worker reports `failed` | Listed as a notice. Restart rules handle the worker. Settled when the ticket closes or the worker's lease ends. |
 | `stop` / `idle stop` | Orca reports `Worker stopped without reporting` | Settled at once for a handed-back round, otherwise held as an `idle stop` notice. Restart rules handle the worker. Settled when the ticket closes, the lease ends, or the worker records a purposeful wait. |
 | `stop rate` | A forward-rate marker from before this change | Settled with its worker. New ones are not raised. |
-| `stuck` | A loop check flags a ticket (conditions below) | Listed while the condition holds; the loop removes it when the condition clears. Settled when the ticket closes. |
+| `stuck` | A loop check flags a ticket (conditions below) | Listed while the condition holds; the loop removes it when the condition clears. |
 | `custody` | A custody hold outlives its limit | Listed for the operator; removed when the hold ends. Settled when the ticket closes. |
 | `replacement` | A coder replacement is uncertain or has no seat | Listed for the operator; removed once no coder lease of its project matches it. Flagged `coder-replacement` while one does. Settled when the ticket closes. |
 | `worktree` | A ticket's worktree drifted from its branch | Listed for the operator; removed when the drift clears. Settled when the ticket closes. |

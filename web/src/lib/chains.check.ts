@@ -40,11 +40,23 @@ assert.equal(chained.you, 1, 'the gated blocker is counted in need you')
 assert.equal(chained.blocksText(chained.by.get(2744)!), 'blocks 2: #2875, #3160')
 assert.equal(chained.blocksText(chained.by.get(2875)!), 'blocks 1: #3200')
 assert.equal(chained.blocksText(chained.by.get(3300)!), null)
-assert.equal(chained.waitsText(chained.by.get(2875)!), 'waits on #2744 (Held)')
-assert.equal(chained.waitsText(chained.by.get(3200)!), 'waits on #2875 (Blocked)')
+assert.equal(chained.waitsText(chained.by.get(2875)!), 'waits on #2744 (Needs action)')
+assert.equal(chained.waitsText(chained.by.get(3200)!), 'waits on #2875 (Waiting)')
 assert.equal(chained.waitsText(chained.by.get(3300)!), null, 'a closed blocker is not waited on')
 assert.deepEqual([2744, 2875, 3200, 3300].map((n) => chained.waveOf(chained.by.get(n)!)), [1, 1, 2, 1], 'a chain of two adds a wave and a closed blocker adds none')
 assert.equal(build([T(1, { blocked_by: [ref(2)] }), T(2), T(3), T(4), T(5, { blocked_by: [ref(1), ref(2), ref(3), ref(4)] })], [], REPO).blocksText(T(2)), 'blocks 2: #1, #5')
 const many = build([T(1), ...[2, 3, 4, 5, 6].map((n) => T(n, { blocked_by: [ref(1)] }))], [], REPO)
 assert.equal(many.blocksText(many.by.get(1)!), 'blocks 5: #2, #3, #4 and 2 more')
 console.log('chains ok')
+
+const mixed = build([
+  operatorGate, T(1, { leases: [lease('Coding')] }), T(2, { round: round('ci_pending') }),
+  T(3, { round: round('ci_failed') }), T(4, { blocked_by: [ref(1)] }),
+  blockedBy(5, 'Waiting on: ticket:2744'), T(6, { labels: [{ name: 'held' }] }), T(7),
+  T(8, { state: 'closed' }),
+], [M(1, 'A')], REPO)
+const [card] = mixed.milestones
+assert.deepEqual(card.open, { total: 9, done: 1, remaining: 8, you: 1, run: 2, blk: 2, wait: 1, held: 1, ready: 1 })
+assert.deepEqual(card.tickets.map(g => [g.kind, g.rows.map(t => t.number)]), [
+  ['you', [2744]], ['run', [1, 2]], ['blk', [3, 4]], ['wait', [5]], ['held', [6]], ['ready', [7]],
+], 'milestones count each open ticket once using the status shown on its wave')

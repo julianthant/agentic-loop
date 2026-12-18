@@ -130,9 +130,12 @@ const waves = build([
   work(43, contract('standalone'), { card: { stage: { name: 'Coding' } }, leases: [{ role: 'coder', stage: 'Coding', restarts: 0, updated_at: 1 }] }),
   work(44, contract('standalone'), { card: { status: { name: 'Held' } } }),
   work(45, contract('standalone'), { blocked_by: [link(41)] }),
-], [], REPO)
+], [{ ...A, state: 'open', open_issues: 6, closed_issues: 0 }], REPO)
 assert.deepEqual(waves.graph([1]).rows.filter(r => r.held).map(r => r.group?.title), ['Lane 44'],
   'hiding held features keeps active standalone tickets and features with CI in progress')
+const [waveMilestone] = waves.milestones
+assert.deepEqual(waveMilestone.tickets.map(g => [g.kind, g.rows.map(r => r.number)]),
+  [['run', [41, 43]], ['blk', [45]], ['held', [42, 44]]])
 const waveStatus = (n: number) => ticketStatus(waves.by.get(n)!)
 assert.deepEqual([41, 42, 43, 44, 45].map(waveStatus).map(s => s.kind), ['run', 'held', 'run', 'held', 'blk'])
 assert.deepEqual([41, 43].map(waveStatus).map(s => s.label), ['Task CI running', 'Coding'])

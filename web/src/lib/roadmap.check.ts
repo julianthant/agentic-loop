@@ -189,7 +189,7 @@ const only = build([
   T(4, { round: round('coding', { blocked: 'no access' }) }), T(5),
 ], [M(1, 'A')], REPO)
 assert.deepEqual(only.now.map((t) => t.number), [3, 2, 1, 4], 'a stored round is work in Now without a lease or a live card')
-assert.deepEqual(only.milestones[0].tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['ready', [5]], ['blk', [4]], ['held', [1, 2, 3]]])
+assert.deepEqual(only.milestones[0].tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['run', [1, 2, 3]], ['blk', [4]], ['ready', [5]]])
 assert.deepEqual(statusOf(only.by.get(4)!), { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
 
 const chain = [

@@ -35,7 +35,7 @@ The service starts `fleet loop` again within two minutes of seeing that loop exi
 
 ## Lease heartbeat
 
-Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
+Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host. The hook command starts Fleet only when `ORCA_TERMINAL_HANDLE` is set, and `bin/fleet` exits before loading Fleet when that terminal has no lease binding in its environment or the accounts store. Rerun the install after upgrading so the installed command gains the shell check.
 Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
 shell call so the hook sees its deadline. For an overdue tool, Fleet tries one interrupt if the worker has an Orca Dispatch.
 A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),

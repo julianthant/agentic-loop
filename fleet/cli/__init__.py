@@ -84,6 +84,8 @@ def main(argv=None):
     ):
         heartbeat = args.verb == "lease" and args.role == "advisor"
         diagnosis = args.verb == "verdict" and args.verdict == "DIAGNOSIS"
+        if args.verb == "lease" and args.action == "hook" and not heartbeat:
+            return 0
         if not (heartbeat or diagnosis):
             print("fleet: an advisor is read-only. Use fleet lease update or fleet verdict DIAGNOSIS.", file=sys.stderr)
             return 1

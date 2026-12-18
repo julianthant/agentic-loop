@@ -14,10 +14,16 @@ AGAIN = "Waiting on: operator to name the vendor"
 
 class ParkedWaitClockTest(RoundCase):
     def park(self, wait=HOLD, owner=None):
+        if not self.progress.exists():
+            self.progress.write_text("Parked on the operator.\n", encoding="utf-8")
         self.assertEqual(self.invoke("--blocked", wait, owner=owner)[0], 0)
 
+    def age(self, minutes):
+        with open_project(self.project.database) as store, store._connection as db:
+            db.execute("UPDATE tickets SET updated_at = updated_at - ? WHERE blocked IS NOT NULL", (minutes * MINUTE,))
+
     def later(self, minutes):
-        self.clock.now += minutes * MINUTE
+        self.age(minutes)
         for _ in range(4):
             result = self.check()
         return [flag["reason"] for flag in result["decisions"] if flag["issue"] == 1]
@@ -33,7 +39,7 @@ class ParkedWaitClockTest(RoundCase):
         self.assertEqual(self.starts(), [])
         self.assertEqual(self.later(2), [])
         [started] = self.starts()
-        self.assertEqual(started["worktree"], str(self.worktree))
+        self.assertEqual(started["worktree"], str(self.worktree.resolve()))
         brief = started["brief"]
         self.assertIn("Chose the parser layout.", brief)
         self.assertIn("No answer arrived in 30 minutes", brief)
@@ -60,7 +66,7 @@ class ParkedWaitClockTest(RoundCase):
 
     def test_a_cleared_wait_resumes_once_after_a_loop_restart(self):
         self.park()
-        self.clock.now += 31 * MINUTE
+        self.age(31)
         self.check()
         self.assertTrue(self.ticket().notes.startswith(parked_wait.HEAD))
         self.loop = type(self.loop)([self.project], self.tracking, self.orcas, self.accounts, MACHINE,

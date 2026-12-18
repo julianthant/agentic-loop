@@ -13,6 +13,7 @@ CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 DEFAULT_SESSIONS = 4
 DEFAULT_PARK_MINUTES = {"claude": 55, "codex": 23 * 60}
 DEFAULT_GATE_HOLD_MINUTES = 120
+DEFAULT_WAIT_MINUTES = 30
 DEFAULT_SPLIT = {"hard": 2, "top": 2, "normal": 1, "reviewer": 1, "advisor": 1, "orchestrator": 2, "planner": 2}
 UNLEASED_ROLES = ("orchestrator", "planner")
 
@@ -186,6 +187,9 @@ def machine_baseline(environ=os.environ):
     gate_hold = loop.get("gate_hold_minutes", DEFAULT_GATE_HOLD_MINUTES)
     if type(gate_hold) is not int or gate_hold < 0:
         raise ConfigError(f"{path}: 'loop.gate_hold_minutes' must be a nonnegative integer")
+    wait = loop.get("wait_minutes", DEFAULT_WAIT_MINUTES)
+    if type(wait) is not int or wait < 0:
+        raise ConfigError(f"{path}: 'loop.wait_minutes' must be a nonnegative integer")
     paused = loop.get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
@@ -239,6 +243,7 @@ def machine_baseline(environ=os.environ):
         "paused": paused,
         "park_minutes": DEFAULT_PARK_MINUTES | parking,
         "gate_hold_minutes": gate_hold,
+        "wait_minutes": wait,
         "hosts": hosts,
         "goal_first": goal_first,
         "orca_route": orca_route,

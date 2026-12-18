@@ -219,7 +219,9 @@ The `later` label and the `Needs you` Agent state hold a ticket. The orchestrato
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
-The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open.
+The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open, for at most `[loop] wait_minutes` (default 30; 0 turns the clock off).
+When a live coder's oldest unanswered question, or its recorded `Waiting on: operator` step, is older than that, the loop mails the coder once to proceed on its own recommendation, settles the question with a logged reason and applies the liveness rules again.
+A question or wait that names `operator sign-in`, `operator live run`, `operator production release` or `operator preview` has no clock, and neither has a wait on a ticket, CI, review, the base or a custody queue ([coding rounds](docs/rounds.md)).
 An ended coder restarts with its saved answer. Every restart keeps the coder tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
@@ -248,8 +250,8 @@ An off-base branch or tracked edits skip the merge. Git refuses updates that wou
 Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
 one decision for the orchestrator, which clears when the pull succeeds.
 
-Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts
-and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
+Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts,
+wait-clock mails and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
 to resume, or run `fleet start <n>` for a manual start. A project in a [landing transition](docs/landing-batches.md) keeps finishing that landing work while paused. The CLI flag `--paused` lasts until restart.
 On reload failure, the loop keeps the last good config and reports `result.config_error` on
 `/api/loop`. Changing the local host or a bound Orca target requires a restart.

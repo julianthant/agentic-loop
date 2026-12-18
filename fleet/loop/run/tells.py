@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.accounts.worker_limits import HANDOFF, PROJECT
 from fleet.loop.decide.liveness import answered_idle
+from fleet.loop.decide.wait_clock import clocked
 from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
 from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
@@ -21,7 +22,7 @@ def parked_reason(row, state, lease=None):
     for text in (blocked, step):
         if text:
             reason = text.replace("`", " ").strip()
-            if lease and PERSON_STEP.match(reason) and answered_idle(lease):
+            if lease and PERSON_STEP.match(reason) and (answered_idle(lease) or clocked(lease, reason)):
                 continue
             if recorded_wait(reason):
                 return reason

@@ -170,3 +170,8 @@ export const custodyLines = (resources: CustodyResource[] | undefined, rows: Row
       queue: r.queue.map(named),
     }
   })
+
+export function custodyView<L extends { holder: unknown; queue: unknown[] }>(lines: L[]) {
+  const busy = lines.filter((line) => line.holder || line.queue.length)
+  return { busy, free: lines.filter((line) => !busy.includes(line)), idle: busy.length === 0 }
+}

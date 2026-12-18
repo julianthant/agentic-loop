@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fleet.loop.run.gate_proof import PERSON_GATES, gate_reason
 
 from .test_landing import LandingCase
-from .test_landing_gate import LandingGateTest
+from . import test_landing_gate
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 TWIN = "fedcba9876543210fedcba9876543210fedcba98"
@@ -64,7 +64,7 @@ class GateReasonTest(unittest.TestCase):
 
 
 class ProvenGateLandingTest(LandingCase):
-    gated_round = LandingGateTest.gated_round
+    gated_round = test_landing_gate.LandingGateTest.gated_round
 
     def handed_back(self):
         row, head = self.gated_round()
@@ -106,7 +106,8 @@ class ProvenGateLandingTest(LandingCase):
         row, head = self.handed_back()
         row["comments"].append(comment(f"Evidence: copy proof at {head}"))
         self.assertNotIn("merge", self.landing_calls())
-        self.assertIn(f"gate pending: copy proof (head {head[:10]})",
-                      [item["reason"] for item in self.check()["decisions"]])
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")):
+            self.assertIn(f"gate pending: copy proof (head {head[:10]})",
+                          [item["reason"] for item in self.check()["decisions"]])
         row["comments"].append(comment(f"Ruling: copy proof gate cleared for {head}."))
         self.assertEqual(self.landing_calls(), ["checks", "ready", "merge"])

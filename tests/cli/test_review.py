@@ -364,18 +364,6 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (0, []))
         self.assertIn("already has a verdict", output)
 
-    def test_a_ui_ticket_has_no_reviewer(self):
-        self.tracking.body = "Kind: UI\nTier: normal"
-        code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (0, []))
-        self.assertIn("no reviewer", output)
-
-    def test_a_legacy_ui_tier_line_has_no_reviewer(self):
-        self.tracking.body = "Tier: UI, simple"
-        code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (0, []))
-        self.assertIn("no reviewer", output)
-
     def test_three_fixes_without_advice_do_not_interrupt_review(self):
         self.tracking.comments += [verdict("FIX", char * 40) for char in "bcd"]
         code, output = self.invoke("review", SHA)

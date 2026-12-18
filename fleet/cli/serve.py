@@ -8,7 +8,7 @@ from time import sleep, time
 
 from fleet.cli.loop import load_saved_project
 from fleet.config.machine import config_dir, load_machine
-from fleet.config.project import ConfigError
+from fleet.config.project import ConfigError, ui_review
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
 from fleet.orca import Orca
@@ -60,7 +60,7 @@ def projects_at(roots):
             create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
             config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
             config["production_branch"], config.get("pr_ci_workflow"), allow_ci_rerun=allow_ci_rerun,
-            hosts=tuple(config["hosts"]),
+            hosts=tuple(config["hosts"]), ui_review=ui_review(config),
         )
     return projects, configs
 

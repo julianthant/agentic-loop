@@ -31,12 +31,12 @@ def resume_lines(progress, worktree, base_branch, *, orca=None):
         state = _remote(orca, progress, worktree, base) if orca is not None else _local(progress, worktree, base)
     except (OrcaError, OSError, GitTimeout, ValueError, TypeError, KeyError):
         state = {"progress": "", "log": [1, ""], "status": [1, ""]}
-    tail = journal.tail(state["progress"])
+    tail = journal.tail(state.get("progress", ""))
     lines = ["Where the last session stopped, from its journal in progress.md:", *tail] if tail else [
         "progress.md has no journal lines yet."]
     if worktree is None:
         return lines
-    (log_code, log), (status_code, status) = state["log"], state["status"]
+    (log_code, log), (status_code, status) = state.get("log", (1, "")), state.get("status", (1, ""))
     if log_code or status_code:
         return [*lines, "The branch's commits and the worktree state could not be read; check them with git."]
     commits = log.strip().splitlines()
@@ -65,4 +65,7 @@ def _remote(orca, progress, worktree, base):
                                          str(COMMIT_LINES)], timeout=30)
     if code:
         raise OrcaError("the remote worker's journal could not be read")
-    return json.loads(output)
+    state = json.loads(output)
+    if not isinstance(state, dict):
+        raise ValueError("the remote journal reply is not an object")
+    return state

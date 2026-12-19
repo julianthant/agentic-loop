@@ -79,7 +79,7 @@ The `stuck` conditions, each listed while it holds and removed by the check that
 | `resume hold`, `stale-wait` | A dependency wait outlived its blocker | Mechanical: the next resume or a new step clears it. |
 | `cleanup` | A closed ticket's cleanup failed | Mechanical: the loop retries the cleanup. |
 | `coder-replacement` | Mirrors a `replacement` item | As `replacement`. |
-| `model_drift:<role>` | A session runs a model other than its route | Operator, unless the session ends. |
+| `model_drift:<role>` | A live coder or reviewer runs a model other than its route and re-seating cannot fix it: no other account of that agent on the session's host serves the model, the reviewer limit for the head is reached, or the account serves the model in another session. The reason names which | Operator, unless the session ends or a seat frees. |
 | `worktree_drift` | Mirrors a `worktree` item | As `worktree`. |
 
 The same endpoint includes stuck tickets from the loop's latest check. While the

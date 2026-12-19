@@ -1,9 +1,10 @@
 from dataclasses import dataclass, replace
 from functools import partial
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import pick_seat, unserved_reason
 from fleet.accounts.usage import configured_usage
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
+from fleet.loop.decide.model_drift import drifted
 from fleet.loop.run import actions
 from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
@@ -83,6 +84,8 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_ca
                                        or (life is None and now - lease.updated_at >= DEAD_AGE),
                                        terminated=lease.exited or life == "dead",
                                        recheck=partial(_startup_candidate, project, loop.accounts))
+        if not reason and account and (models := drifted(lease, now)) and models[0] in account.unserved_models:
+            reason = unserved_reason(session.route)
         saved = actions.saved_seat(loop.accounts, previous.request) if previous else None
         kind = "switch"
         sent_at = loop._last_calls.get(session.dispatch)

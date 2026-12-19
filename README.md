@@ -273,7 +273,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
 - Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
-  the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
+  the lease's start time and attempt. The replacement waits for a seat on the existing lease's host. A coder or reviewer running a model other than its route is re-seated on another account ([model drift](docs/replacements.md#model-drift)).
 - Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
 - Release: close a held or non-work ticket's coder session, delete its lease and requeue its card: Status `Todo`, no Agent, no Agent state (a `Needs you` hold stays). The next check reports `released: held` and a `card` action, and
   requeues any In Progress card with no lease, round or start in flight. A ticket closed without a merge gets the same card and keeps its task worktree and branch.

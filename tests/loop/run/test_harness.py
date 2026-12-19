@@ -29,7 +29,7 @@ class HarnessLivenessTest(LoopCase):
             store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
                                event={"kind": "tool-start", "id": "call", "timeout": timeout})
 
-    def test_live_model_drift_is_listed_once_without_session_actions(self):
+    def test_live_model_drift_no_other_account_serves_is_listed_once_without_session_actions(self):
         self.tracking.rows[0]["card"]["status"]["name"] = "In Progress"
         self.open_lease(age=60)
         self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock)
@@ -43,7 +43,9 @@ class HarnessLivenessTest(LoopCase):
         self.assertEqual((flag["kind"], flag["issue"], flag["role"]), ("model_drift", 1, "coder"))
         self.assertEqual((flag["lease_model"], flag["session_model"]), ("gpt-sol", "gpt-luna"))
         self.assertEqual(flag["at"], first["checked_at"])
-        self.assertEqual(first["actions"] + second["actions"], [])
+        self.assertIn("not re-seated: no other codex account serves gpt-sol", flag["reason"])
+        self.assertEqual({(action["kind"], action["state"].split(";")[0]) for action in first["actions"] + second["actions"]},
+                         {("switch", "waiting: does not serve gpt-sol")})
         self.assertEqual((self.orcas["mac"].workers, self.sent("stop_worker"), self.sent("send_text")), ([], [], []))
         self.assertEqual(self.accounts.check_state("loop")["result"]["decisions"], [flag])
 

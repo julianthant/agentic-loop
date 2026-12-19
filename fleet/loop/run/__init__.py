@@ -12,7 +12,7 @@ from fleet.config.worker_settings import WorkerSettingsError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import custody_wake, full_suite, project_check, restart, tells, worktree_drift
+from fleet.loop.run import custody_wake, full_suite, project_check, restart, tells, unserved_models, worktree_drift
 from fleet.loop.run import log as decision_log
 from fleet.loop.run.actions import Project
 from fleet.loop.run.backstop import STUCK_SECONDS
@@ -26,7 +26,7 @@ from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restar
 from fleet.loop.run.release import release_held
 from fleet.loop.run.auto_select import check_intake
 from fleet.loop.run.switch import switch_limited
-from fleet.store import StoreError, execution, lease_activity, open_project, ticket_capacity
+from fleet.store import StoreError, execution, lease_activity, open_project, ticket_capacity, unserved
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.parked import WAKING_STAGE
 
@@ -175,6 +175,9 @@ class Loop:
         live_seats = [lease for lease in self._live if not lease.exited]
         seats.extend([*live_seats, *self._in_flight.values()])
         accounts = configured_usage(self.accounts, self.machine, now=now)
+        served, changed = unserved_models.note(self.accounts, self._live, accounts, now)
+        if changed:
+            accounts = configured_usage(self.accounts, self.machine, now=now)
         threshold_seats = [replace(lease, updated_at=now)
                            if lease.role == "coder" and lease.session.dispatch in self._last_calls
                            and lease_activity(lease.harness, now) == "idle"
@@ -219,7 +222,7 @@ class Loop:
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        decisions = [*model_drift(self._live, now), *restart.replacement_flags(self.accounts.path, project_leases, now)]
+        decisions = [*model_drift(self._live, accounts, now, served), *restart.replacement_flags(self.accounts.path, project_leases, now)]
         decisions.extend([*restart_mail_flags(self.accounts.path, self._live), *worktree_drift.flags(self.accounts.path)])
         self.jobs.join(("mail",), MAIL_JOIN)
         for project, rows in prepared:
@@ -232,6 +235,7 @@ class Loop:
             down = sorted(self.hosts_down)
         result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
                   "hosts_down": down, "paused": self.paused, "decisions": decisions, "uncertain_replacements": uncertain,
+                  "unserved_models": self.accounts.reservations(unserved.listed, now),
                   "over_threshold": [{"agent": agent, "account": account, "reason": reason}
                                      for (agent, account), reason in sorted(over.items())]}
         if needed:

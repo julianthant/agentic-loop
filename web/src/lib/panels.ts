@@ -1,4 +1,5 @@
 import { awaitsOperator, isMerged, isOpen, type Row } from './model.ts'
+import { queuedText } from './standing.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
@@ -70,8 +71,7 @@ export function refState({ repository, number }: IssueRef, row: Row, rows: Row[]
 export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) {
   const round = row.round
   if (!round || !isOpen(row) || isMerged(row) || awaitsOperator(row)) return null
-  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
-  const queued = resource ? `Queued for ${resource.resource}, #${resource.queue.findIndex((entry) => entry.issue === row.number) + 1}` : null
+  const queued = queuedText(row, resources)
   if (row.leases.length) return queued
   const waitsOnOpen = round.waits_on?.some((ref) => refState(ref, row, rows, repo, otherProjects) === 'open')
   const blocked = round.blocked?.trim()

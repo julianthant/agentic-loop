@@ -3,6 +3,7 @@ import { decisionNotes, excerptOf, headlineOf, questionsOf, type DecisionNote, t
 import { activeTicket, displayKind, plannedKind } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
 import { KIND_LABEL, statusOf, ticketKind, type Kind } from './roadmap.ts'
+import { stepNow } from './standing.ts'
 
 export type BoardStatus = 'Todo' | 'Blocked' | 'Active' | 'Waiting' | 'Held' | 'Done'
 export type Entry = { row: Row; reason: string; decisions?: DecisionNote[] }
@@ -56,6 +57,7 @@ function reasonOf(row: Row, kind: Kind, repo: string, queue: ReturnType<typeof n
     const open = row.fleet_ticket?.blockers.join(', ') || openBlockers(row, repo)
     return open ? `Waits on ${open}` : row.fleet_ticket?.reasons.join(' · ') || step || KIND_LABEL.blk
   }
+  if (kind === 'wait' && row.parked) return row.parked
   if (kind === 'you') return decisionNotes(row)[0]?.lead ?? questionsOf(row)[0]?.lead ?? statusOf(row).label
   if (kind === 'run') return step || statusOf(row).label
   if ((kind === 'held' || kind === 'wait') && row.card?.status?.name === 'Waiting') return step || decisionNotes(row)[0]?.lead || statusOf(row).label
@@ -63,13 +65,14 @@ function reasonOf(row: Row, kind: Kind, repo: string, queue: ReturnType<typeof n
     const hold = holdLabel(row)
     return hold ? `Labelled ${hold}` : step || row.fleet_ticket?.reasons.join(' · ') || row.fleet_ticket?.pulls.join(', ') || KIND_LABEL[kind]
   }
+  if (row.not_started) return excerptOf(row.not_started).lead
   const next = queue.next.indexOf(row)
   if (next >= 0) return `Starts next, #${next + 1} in the queue`
   return queue.waiting.find((w) => w.row === row)?.reason ?? 'In the queue'
 }
 
 const briefStep = (row: Row) => {
-  const step = row.card?.step?.text?.trim()
+  const step = stepNow(row, row.card?.step?.text?.trim())
   return step ? excerptOf(step).lead : undefined
 }
 

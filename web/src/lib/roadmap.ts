@@ -3,6 +3,7 @@ import { groupRows, placementOf as place, type Placement } from './explain.ts'
 import { awaitsOperator, decisionsOf, fleetWait, holdLabel, isCoordination, isFailed, isFeature, isMerged, isOpen, isTicket, personWait, settled, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 import { displayKind, plannedKind, ticketRows, unlistedRow } from './ticket-plan.ts'
 import { nextUp } from './next-up.ts'
+import { custodyWait, isCustodyWait, stepNow, withStanding } from './standing.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
@@ -77,7 +78,6 @@ const heldLabel = (row: Row) => (isFailed(row) ? 'Failed' : row.batch ? `Held in
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
 const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
 const SEAT_WAIT = /^(?:base conflict:\s*)?(?:waiting (?:on|for)\s*:?\s*(?:an? |the )?(?:free )?(?:coder|reviewer|advisor|seat)\b|(?:waiting:\s*)?no free (?:(?:coder|reviewer|advisor) )?(?:seats?|sessions?)\b)/i
-const CUSTODY_WAIT = /^waiting on:\s*custody\b/i
 
 const ISSUE_REF = /([\w.-]+\/[\w.-]+)#(\d+)|github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)|(?:issue|ticket)\s*:\s*#?(\d+)|#(\d+)/gi
 const refsIn = (text: string): IssueRef[] =>
@@ -108,7 +108,7 @@ const ended = (row: Row, refs: IssueRef[]) => refs.length > 0 && refs.every((ref
 const endedText = (row: Row, text: string | null | undefined) => ended(row, dependencyRefs(text))
 export const liveBlock = (row: Row) => {
   const round = settled(row).round
-  return round?.blocked && !ended(row, dependencyRefs(round.blocked, round.waits_on)) ? round.blocked : null
+  return round?.blocked && !ended(row, dependencyRefs(round.blocked, round.waits_on)) && !isCustodyWait(round.blocked) ? round.blocked : null
 }
 
 function waitingReason(row: Row) {
@@ -120,11 +120,11 @@ function waitingReason(row: Row) {
     const reason = round.blocked.replaceAll('`', '').trim()
     const refs = dependencyRefs(round.blocked, round.waits_on)
     return (refs.length > 0 || (!round.waits_on && DEPENDENCY_WAIT.test(reason))) && !ended(row, refs) ||
-      SEAT_WAIT.test(reason) || CUSTODY_WAIT.test(reason) ? round.blocked : null
+      SEAT_WAIT.test(reason) || custodyWait(row, reason) ? round.blocked : null
   }
   const stepEnded = endedText(row, step)
   if (step && (!round || round.state === 'coding') &&
-      ((DEPENDENCY_WAIT.test(step.replaceAll('`', '')) && !stepEnded) || SEAT_WAIT.test(step) || CUSTODY_WAIT.test(step))) return step
+      ((DEPENDENCY_WAIT.test(step.replaceAll('`', '')) && !stepEnded) || SEAT_WAIT.test(step) || custodyWait(row, step))) return step
   const open = row.leases.length ? [] : (row.blocked_by ?? []).filter(refOpen).map((ref) => ({ repository: ref.repository?.nameWithOwner ?? '', number: ref.number }))
   const refs = row.attention?.state === 'waiting' ? row.attention.blockers : open
   if (refs.length) return `Waits on ${refs.map((ref) => `${ref.repository}#${ref.number}`).join(', ')}`
@@ -182,14 +182,14 @@ function baseStatus(row: Row): Status {
   if (fleet) return { label: fleet, step: questionOf(row) ?? [row.round?.blocked, recorded].find(personWait) ?? recorded, counters, blocked: null }
   const kind = kindOf(row)
   const { round, card, leases } = settled(row)
-  const step = card?.step?.text ?? null
+  const step = stepNow(row, card?.step?.text)
   const shown = endedText(row, step) ? null : step
   const blocked = liveBlock(row)
   const reason = waitingReason(row)
   if (row.attention?.state === 'answered' && kind !== 'held' && !reason && !blocked && (!round || round.state === 'coding')) return { label: 'Answered', step: shown, counters, blocked: null }
   if (kind === 'wait') return { label: KIND_LABEL.wait, step: reason, counters, blocked: null }
   if (kind === 'held') return { label: heldLabel(row), step: null, counters, blocked: null }
-  if (!round) return { label: plannedKind(row) ? KIND_LABEL[kind] : card?.stage?.name ?? KIND_LABEL[kind], step: shown, counters: null, blocked: null }
+  if (!round) return { label: plannedKind(row) ? KIND_LABEL[kind] : card?.stage?.name ?? KIND_LABEL[kind], step: row.not_started ?? shown, counters: null, blocked: null }
   const coding = round.state === 'coding' && leases.some((l) => l.role === 'coder')
   return { label: kind === 'blk' ? KIND_LABEL.blk : ROUND_STAGES[round.state]?.[1] ?? round.state, step: coding && !blocked ? shown : null, counters, blocked }
 }
@@ -245,7 +245,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
       return state ? [[refKey(ref), state] as const] : []
     }))
     const marked = refs.length ? { ...own, states } : own
-    return parked ? { ...marked, parked } : marked
+    return withStanding(parked ? { ...marked, parked } : marked, custody, live.loop?.result, repo, (row) => kindOf(row) === 'ready')
   })
   const listed = new Set(feed.map((row) => row.number))
   const unlisted = [...leased].filter(([n]) => !listed.has(n)).map(([n, leases]) => unlistedRow(repo, n, leases))

@@ -115,7 +115,7 @@ for (const row of waiting(idle)) {
   assert.deepEqual([statusOf(row).label, statusOf(row).blocked], ['Waiting', null])
   assert.ok(!trackOf(row)!.includes('failed') && !trackOf(row)!.includes('active'))
 }
-assert.equal(waiting(idle)[0].parked, 'Queued for test copy, #1')
+assert.equal(waiting(idle)[0].parked, 'Queued for test copy')
 assert.equal(waiting(idle)[1].parked, 'Waiting on: issue:2554')
 
 const parkedIn = (row: Row, others: Row[] = [], projects: Record<string, Row[]> = {}) =>

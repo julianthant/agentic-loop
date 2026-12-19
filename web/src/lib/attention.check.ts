@@ -97,7 +97,7 @@ assert.deepEqual(warned(R(13, { round: round(), leases: [lease({ harness: idle }
 
 const custody = [{ resource: 'timing-window', host: null, retired: false, holder: null, queue: [{ issue: 14, since: 1 }] }]
 const queued = build([R(14, { round: round(), leases: [lease({ harness: idle })] })], [], REPO, custody).by.get(14)!
-assert.equal(headlineOf(queued).notes[0].lead, 'Queued for timing-window, #1')
+assert.equal(headlineOf(queued).notes[0].lead, 'Queued for timing-window')
 assert.deepEqual([times(queued), warned(queued)], [['mac', 'On ticket 4h', 'Waiting', 'Last activity 2h ago'], []], 'the queue wait shows once, in the status, not again under Who')
 assert.equal(headlineOf(asking).question, true, 'a worker question is marked as one')
 assert.equal(headlineOf(failure).question, false, 'a Fleet warning is not a worker question')

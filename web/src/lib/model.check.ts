@@ -20,6 +20,7 @@ import './action.check.ts'
 import './execution.check.ts'
 import './present.check.ts'
 import './system-health.check.ts'
+import './standing.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({

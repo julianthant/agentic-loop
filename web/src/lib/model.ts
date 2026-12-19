@@ -32,7 +32,7 @@ export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string; body?: string | null
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; holds?: string; not_started?: string; start_problem?: string | null; batch?: number | null; states?: Record<string, string>
   waiting?: Waiting | null; attention?: Attention; signals?: string[]; contract?: Contract
 }
 export type Milestone = { number: number; title: string; state: 'open' | 'closed'; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }

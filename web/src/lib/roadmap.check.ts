@@ -278,9 +278,9 @@ const gate = (n: number, row: Partial<Row> = {}) => blockedBy(n, 'gate pending: 
 const gated = build([gate(9, { leases: [lease('Coding', 1)] }), gate(11, { leases: [lease('Coding', 1)] }), gate(10), gate(12)], [M(1, 'A')], REPO, gateQueue)
 const byNum = (n: number) => gated.by.get(n)!
 assert.equal(kindOf(byNum(9)), 'wait')
-assert.equal(byNum(9).parked, 'Queued for timing-window, #2')
+assert.equal(byNum(9).parked, 'Queued behind #1 for timing-window')
 assert.deepEqual([statusOf(byNum(9)).label, statusOf(byNum(9)).blocked], ['Waiting', null])
-assert.equal(byNum(10).parked, 'Queued for timing-window, #3')
+assert.equal(byNum(10).parked, 'Queued behind #1 for timing-window')
 assert.equal(kindOf(byNum(11)), 'blk')
 assert.equal(statusOf(byNum(11)).label, 'Blocked')
 assert.equal(kindOf(byNum(12)), 'blk')

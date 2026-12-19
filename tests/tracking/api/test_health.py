@@ -125,6 +125,14 @@ class HealthTest(TestCase):
         self.assertEqual(result[-1]["status"], "degraded")
         self.assertNotIn("confidential", str(result))
 
+    def test_an_unserved_model_names_the_account_and_the_model_it_ran(self):
+        held = {"host": "mac", "agent": "codex", "account": "acct", "model": "gpt-astra", "session_model": "gpt-terra",
+                "role": "reviewer", "issue": 4}
+        [row] = [row for row in loop_checks({"checked_at": 100, "unserved_models": [held]}, False, 101)
+                 if row["name"] == "Unserved model"]
+        self.assertEqual((row["status"], row["group"]), ("degraded", "Accounts"))
+        self.assertEqual(row["detail"], "codex acct on mac does not serve gpt-astra: its reviewer on #4 ran gpt-terra")
+
     def test_old_unmatched_dispatch_expiry_and_stuck_decisions(self):
         row = SimpleNamespace(exited=False, session=SimpleNamespace(dispatch="one"), harness=None,
                               updated_at=10, repository=REPO, issue=4, role="coder")

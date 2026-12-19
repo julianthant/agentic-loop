@@ -3,6 +3,7 @@ from typing import NamedTuple
 
 from fleet.config.machine import orca_account
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.decide.model_drift import REVIEWER_LIMIT
 from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
 from fleet.loop.run.blocked import resolve_close
@@ -20,7 +21,6 @@ PENDING = "pending"
 REPLAY = "replay"
 UNKNOWN = "unknown"
 UNRESOLVED_DISPATCH = "unresolved launch dispatch"
-REVIEWER_LIMIT = 3
 
 
 class Replay(NamedTuple):

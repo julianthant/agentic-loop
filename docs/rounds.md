@@ -190,7 +190,11 @@ Settlement failures appear in the loop's actions and are retried with backoff.
 The loop log includes the exception class and any allowlisted error message on the failed action line.
 A live reviewer gets the answer first. The loop replaces a dead reviewer with
 such an answer, or a dead reviewer before its verdict, in place on the same head
-so the replacement can receive the answer. A `Needs you` hold linked to the
+so the replacement can receive the answer. A live reviewer whose session runs a
+model other than its route counts as dead too, while fewer than three reviewers
+have run on the head: the loop records that its account does not serve the model,
+stops it and seats the replacement on another account (see
+[model drift](replacements.md#model-drift)). A `Needs you` hold linked to the
 reviewer's answered question allows this. Operator holds and unanswered links
 block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and

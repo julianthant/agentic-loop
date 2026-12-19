@@ -5,7 +5,7 @@ from dataclasses import astuple, dataclass, field, replace
 from math import inf
 from time import gmtime, strftime, time
 
-from fleet.store import seats
+from fleet.store import seats, unserved
 from fleet.store.account_idle import confirm_idle
 from fleet.store.database import connect
 
@@ -67,6 +67,7 @@ class AccountUsage:
     failure: str | None = None
     unreachable_kind: str | None = None
     standalone_routes: tuple[str, ...] = ()
+    unserved_models: tuple[str, ...] = ()
 
     def fresh_at(self, now, windows=None):
         if self.confirmed_at is not None and self._open(now, windows):
@@ -167,9 +168,7 @@ class AccountsStore:
 
     @staticmethod
     def _check_row(connection, kind):
-        row = connection.execute(
-            "SELECT requested, completed, result FROM fleet_checks WHERE kind = ?", (kind,)
-        ).fetchone()
+        row = connection.execute("SELECT requested, completed, result FROM fleet_checks WHERE kind = ?", (kind,)).fetchone()
         if row is None:
             return {"request_id": 0, "pending": False, "result": None}
         return {"request_id": row["requested"], "pending": row["requested"] > row["completed"],
@@ -253,9 +252,9 @@ class AccountsStore:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
             hosts = {row["host"] for row in rows}
             probes = {host: self._check_row(connection, f"usage_probe:{host}")["result"] for host in hosts}
-            standalone = seats.standalone_routes(connection)
-        return [_account_usage(row, now, standalone.get((row["agent"], row["account"]), ()), probes[row["host"]])
-                for row in rows]
+            standalone, held = seats.standalone_routes(connection), unserved.active(connection, now)
+        return [replace(_account_usage(row, now, standalone.get((row["agent"], row["account"]), ()), probes[row["host"]]),
+                        unserved_models=held.get(tuple(row)[:3], ())) for row in rows]
 
     def record_sign_in_hold(self, key, *, at, until=None):
         held = at if until is None else until

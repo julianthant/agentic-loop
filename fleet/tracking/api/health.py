@@ -77,6 +77,11 @@ def loop_checks(loop, roadmap_only, now):
     if uncertain := loop.get("uncertain_replacements"):
         yield check("Worker ownership", f"{len(uncertain)} unconfirmed replacements",
                     "Verify worker ownership in Orca before retrying.", critical=True, group=TICKETS)
+    for held in loop.get("unserved_models") or []:
+        yield check("Unserved model", f"{held['agent']} {held['account']} on {held['host']} does not serve {held['model']}: "
+                    f"its {held['role']} on #{held['issue']} ran {held['session_model']}",
+                    "Fleet skips this account for the model until a session on it runs the model or the hold expires.",
+                    group="Accounts")
     if needed := loop.get("handoffs_needed"):
         yield check("Handoffs", f"{needed} choices required", "Choose the workers to hand off in Fleet settings.", group="Accounts")
     for action in loop.get("actions", []):

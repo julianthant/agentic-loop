@@ -1,5 +1,3 @@
-"""Choose seats from account and lease snapshots without probing a provider."""
-
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -130,7 +128,6 @@ def fill_pace(account, rule, family, now):
 
 
 def account_limit(account, route, now):
-    """Why a lease's account is at its limit for the route's model family (a hold or a 100% window), or None."""
     if account.reason == SIGN_IN_REQUIRED:
         return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
@@ -139,8 +136,11 @@ def account_limit(account, route, now):
     return next((f"{window.name} {window.used_percent:g}%" for window in windows if window.exhausted(now)), None)
 
 
+def unserved_reason(route):
+    return f"does not serve {route.split('/')[1]}"
+
+
 def zero_sessions(rule, route):
-    """Whether an account's limit rule allows the route's model family no sessions at all."""
     limit = rule.get("sessions")
     if isinstance(limit, dict):
         family = model_family(account_route(route, rule))
@@ -149,7 +149,6 @@ def zero_sessions(rule, route):
 
 
 def model_family(route):
-    """Return the normalized model family for a route string."""
     parts = route.split("/")
     model = parts[1] if len(parts) > 1 else parts[0]
     token = re.split(r"[-_./\s]+", model.casefold(), maxsplit=1)[0]
@@ -164,7 +163,6 @@ def account_route(route, rule):
 
 
 def _window_families(name):
-    """Return the model families a bucket window covers, or None for an account-wide window."""
     if "·" in name:
         group = name.split("·", 1)[0]
     elif ":" in name:
@@ -178,7 +176,6 @@ def _window_families(name):
 
 
 def _windows_for_family(windows, family):
-    """Return the windows applying to family, and whether any window was scoped to a model family."""
     scoped = False
     matched = []
     for window in windows:
@@ -236,6 +233,9 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
         effective = account_route(route, rule)
         if effective.split("/")[1] in blocked_models:
             blockers.append("same model as the coder")
+            continue
+        if effective.split("/")[1] in account.unserved_models:
+            blockers.append(f"{key.account}: {unserved_reason(effective)}")
             continue
         family = model_family(effective)
         route_windows, scoped = _windows_for_family(account.windows, family)
@@ -296,7 +296,6 @@ def _weight(weights, route):
 
 
 def window_kind(name):
-    """session for a 5-hour window and weekly for a weekly one, read from a bucket's period too, else None."""
     if name in WINDOW_NAMES:
         return name
     period = name.casefold()
@@ -306,8 +305,6 @@ def window_kind(name):
 
 
 def over_threshold(account, thresholds, now, family=None):
-    """The first live usage window at or over `<window>`, or over `<window>_above`, as text, or None; with a
-    model family, only the windows that apply to its routes."""
     thresholds = thresholds or {}
     windows = account.windows if family is None else _windows_for_family(account.windows, family)[0]
     for window in windows:
@@ -324,8 +321,6 @@ def over_threshold(account, thresholds, now, family=None):
 
 
 def extra_sessions(accounts, leases, limits, now):
-    """Accounts over their one-session threshold; every live lease on them but the oldest whose model family's
-    windows are over it, with the reason; and the oldest, with the window, once its windows reach 98%."""
     by_seat, over = {}, {}
     for account in accounts:
         seat = (account.key.agent, account.key.account)
@@ -354,7 +349,6 @@ def pick_from_stores(
     tier, kind, role, machine, accounts_store, project_stores, *,
     now=None, host=None, coder_route=None, override=None,
 ):
-    """Pick a seat from the stores' last usage reading and leases; callers read usage first."""
     now = time() if now is None else now
     return pick_seat(
         tier, kind, role, machine["tiers"], accounts_store.list_accounts(now=now),

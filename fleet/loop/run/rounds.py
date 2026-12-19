@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, approval, base_red, held_or_nonwork
+from fleet.loop.decide.model_drift import REVIEWER_LIMIT, drifted
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import gates, ladder, landing, landing_cycle, landing_tracking, parking, settlement
@@ -124,6 +125,8 @@ def dead_reviewer(state, leases, now, answered=False):
     [lease] = leases
     if (lease.role, lease.commit) != ("reviewer", state.head_sha) or lease.stage == VERDICT_STAGE and not answered:
         return None
+    if drifted(lease, now) and lease.restarts + 1 < REVIEWER_LIMIT:
+        return lease
     return None if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) else lease
 
 

@@ -43,3 +43,28 @@ class BranchAllocationTest(unittest.TestCase):
                                               "restart-request"), ok({}))
         with self.assertRaisesRegex(OrcaError, "allocated task/a-2.*request restart-request"):
             Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1)
+
+    def test_a_resume_start_links_its_pull_request_so_orca_reuses_the_remote_branch(self):
+        runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a", "branch": "refs/heads/task/a",
+                                                            "head": self.head}}, "resume-request"))
+        receipts = []
+        path = Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="origin/task/a", issue=1,
+                                            pr=56, on_create=lambda path: None,
+                                            on_receipt=lambda *receipt: receipts.append(receipt))
+        self.assertEqual(path, "/wt/a")
+        self.assertEqual(receipts, [("/wt/a", "task/a", self.head)])
+        create = runner.calls[1]
+        self.assertEqual(create[create.index("--base-branch") + 1], "origin/task/a")
+        self.assertEqual(create[create.index("--pr") + 1], "56")
+
+    def test_a_resume_start_still_refuses_a_suffixed_branch(self):
+        runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}},
+                                              "resume-request"), ok({}))
+        with self.assertRaisesRegex(OrcaError, "allocated task/a-2"):
+            Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="origin/task/a", issue=1, pr=56)
+
+    def test_a_fresh_start_links_no_pull_request(self):
+        runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a", "branch": "task/a"}}, "fresh"))
+        Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1,
+                                     on_create=lambda path: None)
+        self.assertNotIn("--pr", runner.calls[1])

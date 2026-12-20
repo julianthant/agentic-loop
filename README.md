@@ -270,6 +270,11 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   key, so Orca replays the first worker; a ticket that comes back to Todo claims again under a new
   key. While a coder's lease exists and its card is still in Todo, each check writes the route and
   In Progress again. A start or restart that is still running holds its seat in later checks.
+  A selected ticket that resumes its own open draft pull request starts from `origin/<branch>` with that pull
+  request linked to the new worktree, because Orca gives an unlinked create a `-2` branch when the name already has an
+  open pull request. The coder then works on the existing branch at the saved resume head and its pushes continue the
+  pull request. Any other branch Orca allocates is refused under `branch-allocation`, and a head other than the saved
+  resume head starts no coder.
 - Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry

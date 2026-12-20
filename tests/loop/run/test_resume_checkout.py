@@ -5,11 +5,13 @@ from fleet.loop.run.inputs import read_ticket
 from .support import row
 
 HEAD = "2b1c33c85e" + "0" * 30
+PROPOSAL = {"issues": [1], "feature": "auth", "milestone": "M1", "batch_label": None, "branch": "task/a",
+            "pr_title": "Ticket", "pr_body": "Closes #1", "commits": []}
 
 
 def selected(pull, resume_head=HEAD):
     return row(body="Tier: normal\nKind: backend\nBranch: `task/a`") | {
-        "pull_request": pull, "fleet_ticket": {"selected": True, "issues": [1], "resume_head": resume_head}}
+        "pull_request": pull, "fleet_ticket": PROPOSAL | {"selected": True, "resume_head": resume_head}}
 
 
 class ResumeCheckoutTest(unittest.TestCase):

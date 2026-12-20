@@ -74,7 +74,7 @@ The `stuck` conditions, each listed while it holds and removed by the check that
 | `idle-round`, `ci-round`, `landing-round`, `landing-gate`, `review` | A round has not moved, records a blocker such as a cancelled landing CI run, or lacks the route or gate it needs | Operator, unless the round moves. |
 | `landing` | Landing cannot advance: a changed head, a conflict, missing admission evidence, a batch stage or a held landing slot | Operator, unless landing advances. |
 | `review-start` | A replacement reviewer waits for proof that the old one exited or its launch happened | Operator, unless the proof arrives. |
-| `launch-hold`, `unprovable-pane`, `branch-allocation` | A start cannot be proven or allocated | Operator, unless the start settles. |
+| `launch-hold`, `unprovable-pane`, `branch-allocation` | A start cannot be proven, or Orca allocated a branch other than the ticket's (a resume start links its open pull request so Orca keeps the name) | Operator, unless the start settles. |
 | `custody:<resource>` | A custody queue holds the ticket too long | Operator, unless the hold ends. |
 | `resume hold`, `stale-wait` | A dependency wait outlived its blocker | Mechanical: the next resume or a new step clears it. |
 | `cleanup` | A closed ticket's cleanup failed | Mechanical: the loop retries the cleanup. |

@@ -59,10 +59,7 @@ again. A different head starts a new review.
 Save the continuation point in `progress.md` and run `fleet done --blocked "Waiting on: issue:<n>"`
 when a round discovers a dependency. `ticket:<n>` also works. Fleet releases the coder lease,
 links each confirmed open dependency in GitHub and sets the card to Waiting with the blocker in Step.
-Once the blockers close, a coder resumes from the saved progress in the same worktree. A selected ticket whose only
-worktree is gone but whose open draft pull request is saved as its resume head starts in a new worktree on that exact
-branch at that head: Fleet creates it from `origin/<branch>` with the pull request linked, so Orca reuses the branch
-name instead of allocating `<branch>-2`, and the coder's pushes continue the same pull request.
+Once the blockers close, a coder resumes from the saved progress in the same worktree. A selected ticket whose only worktree is gone but whose open draft pull request is saved as its resume head starts in a new worktree on that exact branch at that head: Fleet creates it from `origin/<branch>` with the pull request linked, so Orca reuses the branch name instead of allocating `<branch>-2`, and the coder's pushes continue the same pull request.
 The roadmap shows dependency waits, seat waits and custody queues as Waiting. Operator waits appear as Needs you.
 
 After resolving an operator wait, link the open blocker in the same repository. From the project checkout

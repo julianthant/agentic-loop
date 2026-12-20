@@ -96,9 +96,10 @@ def allocation_refusal(allocation):
     return error
 
 
-def create_worktree(orca, repo, branch, base, issue, on_create, on_receipt):
+def create_worktree(orca, repo, branch, base, issue, on_create, on_receipt, pr=None):
     create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-              "--base-branch", base, "--no-parent", "--setup", "skip", "--issue", str(issue))
+              "--base-branch", base, "--no-parent", "--setup", "skip", "--issue", str(issue),
+              *(("--pr", str(pr)) if pr else ()))
     try:
         created, request = orca.call(*create, envelope=True)
     except OrcaError as error:

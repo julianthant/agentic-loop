@@ -207,7 +207,7 @@ class FakeOrca:
             raise OrcaError("terminal not found", "terminal_not_found")
         return {"terminal": {"connected": self.terminal_alive(terminal)}}
 
-    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
+    def ensure_worktree(self, *, repo, branch, base, issue, pr=None, on_create=None, on_receipt=None):
         self.record("ensure_worktree", repo=repo, branch=branch, base=base, issue=issue)
         if branch not in self.worktrees:
             self.worktrees[branch] = f"{repo}-worktrees/{branch}"

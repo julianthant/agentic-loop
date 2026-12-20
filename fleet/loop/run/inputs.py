@@ -235,9 +235,12 @@ class TicketInfo:
     plan: dict | None = None
     selection_key: str | None = None
     resume_head: str | None = None
+    resume_pull: int | None = None
 
-    def checkout_base(self, default):
-        return f"origin/{self.branch}" if self.resume_head else default
+    def checkout(self, default):
+        if self.resume_head:
+            return {"base": f"origin/{self.branch}", "pr": self.resume_pull}
+        return {"base": default, "pr": None}
 
 
 def _line(body, name):
@@ -299,7 +302,8 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     info = TicketInfo(number, row.get("title") or "", kind, branch,
                       status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
                       issue_comments(row), row.get("body") or "", linked_pulls(row), plan, selection_key,
-                      proposal.get("resume_head") if selection_key else None)
+                      proposal.get("resume_head") if selection_key else None,
+                      pull.get("number") if selection_key and proposal.get("resume_head") else None)
     return ticket, info
 
 

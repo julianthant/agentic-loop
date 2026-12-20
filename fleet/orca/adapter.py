@@ -362,7 +362,7 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
+    def ensure_worktree(self, *, repo, branch, base, issue, pr=None, on_create=None, on_receipt=None):
         repo = checkout_path(self, repo)
         try:
             row = ticket_worktree(self, repo, branch, issue)
@@ -371,7 +371,7 @@ class Orca:
                 raise
             repo = prepared_checkout(self, repo)
             try:
-                path = create_worktree(self, repo, branch, base, issue, on_create, on_receipt)
+                path = create_worktree(self, repo, branch, base, issue, on_create, on_receipt, pr)
             except OrcaError as failure:
                 failure.args = (f"{branch} issue {issue}: {failure}",)
                 raise
